@@ -34,11 +34,14 @@ class RetiredCostWiringTest {
 
     @Test fun costControlsCannotReturnAndAddButtonPrecedesDefaults() {
         val ui = source("ui/settings/ModelGroupDetailScreen.kt")
-        assertFalse(Regex("CostTier|costTier|cheapestFirst|MoreVert").containsMatchIn(ui))
+        assertFalse(Regex("CostTier|costTier|cheapestFirst").containsMatchIn(ui))
         assertEquals(1, Regex("onClick = onAddModels").findAll(ui).count())
         assertTrue(ui.indexOf("itemsIndexed(memberIds") < ui.indexOf("onClick = onAddModels"))
         assertTrue(ui.indexOf("onClick = onAddModels") < ui.indexOf("// ── Session Defaults"))
-        assertTrue(ui.contains("IconButton(onClick = { entryToRemove = entryId })"))
+        assertTrue(ui.contains("Icons.Default.MoreVert"))
+        assertTrue(ui.contains("MinisMenu("))
+        assertEquals(1, Regex("DropdownMenuItem\\(").findAll(ui).count())
+        assertTrue(ui.contains("entryToRemove = entryId"))
         assertTrue(ui.contains("updateGroup(currentGroup().copy(memberEntryIds = newIds.toMutableList()))"))
         assertTrue(ui.contains("longPressReorder(isDragging)"))
         assertTrue(ui.contains("reorderAccessibilityActions("))
