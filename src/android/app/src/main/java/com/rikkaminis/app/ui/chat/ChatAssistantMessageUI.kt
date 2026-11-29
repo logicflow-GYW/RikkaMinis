@@ -249,7 +249,7 @@ internal fun AssistantMessageView(
         // self-contained 44dp card with its own padding, so nothing collapses.
         if (message.role != "system") {
             AssistantHeader()
-            if (compactProcess && processStatus != null && (processStatus.hasDetails || message.isStreaming) && onOpenProcess != null) {
+            if (compactProcess && processStatus != null && processStatus.canOpenChatProcess(message.isStreaming) && onOpenProcess != null) {
                 ChatProcessEntry(
                     status = processStatus,
                     isStreaming = message.isStreaming,

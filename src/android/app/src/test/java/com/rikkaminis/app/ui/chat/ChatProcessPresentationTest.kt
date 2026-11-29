@@ -69,6 +69,20 @@ class ChatProcessPresentationTest {
         assertTrue(legacy.copy(thinkingLevel = ThinkingLevel.MEDIUM).canShowProcessThinking())
     }
 
+    @Test fun `status row and swipe share availability for empty live and settled rounds`() {
+        for (blocks in listOf(emptyList(), listOf(text("text")), listOf(thinking("h")), listOf(tool("t")))) {
+            for (showThinking in listOf(false, true)) {
+                val status = chatProcessStatus(blocks, showThinking)
+                assertTrue(status.canOpenChatProcess(isStreaming = true))
+            }
+        }
+        assertFalse(chatProcessStatus(emptyList(), true).canOpenChatProcess(false))
+        assertFalse(chatProcessStatus(listOf(text("text")), true).canOpenChatProcess(false))
+        assertFalse(chatProcessStatus(listOf(thinking("h")), false).canOpenChatProcess(false))
+        assertTrue(chatProcessStatus(listOf(thinking("h")), true).canOpenChatProcess(false))
+        assertTrue(chatProcessStatus(listOf(tool("t")), false).canOpenChatProcess(false))
+    }
+
     @Test fun `floating bar cannot claim its old padding in compact mode`() {
         for (hasTools in listOf(false, true)) for (enabled in listOf(false, true)) {
             assertFalse(showsLegacyToolBar(compactProcess = true, enabled = enabled, hasTools = hasTools))
