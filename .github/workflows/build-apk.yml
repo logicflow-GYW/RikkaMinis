@@ -363,7 +363,16 @@ jobs:
           # execs it — fatal on Android because those dirs are mounted noexec
           # (dead terminal, status=1, no output). Missing loader => broken APK.
           test -s jniLibs/arm64-v8a/libproot-loader.so
-          test -s assets/proot-aarch64
+          # [apk-size 2026-11-29] assets/proot-aarch64 must NOT exist. It was a
+          # byte-identical copy of libproot.so stored uncompressed (~322 KB of
+          # dead weight per APK); the runtime only executes
+          # nativeLibraryDir/libproot.so. A stale copy in a working tree would
+          # be packaged silently, so its absence is now a build-time assertion
+          # instead of a file-existence check.
+          if [ -e assets/proot-aarch64 ]; then
+            echo "::error::assets/proot-aarch64 is back — it duplicates libproot.so and adds ~322 KB to the APK."
+            exit 1
+          fi
           test -s assets/alpine-minirootfs.tar
           echo "7f454c46" > /tmp/elf_magic
           for so in jniLibs/arm64-v8a/*.so; do
@@ -477,7 +486,12 @@ jobs:
         run: |
           APK=src/android/app/build/outputs/apk/release/app-release.apk
           ls -la "$APK"
-          unzip -l "$APK" | grep -E 'libproot\.so|proot-aarch64|alpine-minirootfs'
+          unzip -l "$APK" | grep -E 'libproot\.so|alpine-minirootfs'
+          # The retired duplicate must not reappear inside the artifact either.
+          if unzip -l "$APK" | grep -q 'assets/proot-aarch64'; then
+            echo "::error::APK contains the retired assets/proot-aarch64 duplicate (~322 KB dead weight)."
+            exit 1
+          fi
           EXPECTED=$(sha256sum src/android/app/src/main/jniLibs/arm64-v8a/libproot.so | cut -d' ' -f1)
           unzip -p "$APK" lib/arm64-v8a/libproot.so > /tmp/apk_libproot.so
           ACTUAL=$(sha256sum /tmp/apk_libproot.so | cut -d' ' -f1)

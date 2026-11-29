@@ -3,7 +3,12 @@
 # Prepare Android sandbox assets:
 #   1. Download Alpine Linux aarch64 minirootfs
 #   2. Download PRoot aarch64 static binary from Termux packages
-#   3. Place both into src/android/app/src/main/assets/
+#   3. Place the rootfs into src/android/app/src/main/assets/ and proot into
+#      src/android/app/src/main/jniLibs/arm64-v8a/libproot.so
+#
+# NOTE [apk-size 2026-11-29]: proot is installed as a native library only. The
+# former assets/proot-aarch64 copy was byte-identical and never executed; it
+# added ~322 KB to every APK. The supported source build is deps/build_proot.sh.
 #
 # Usage: ./scripts/prepare_android_sandbox.sh
 #
@@ -25,7 +30,8 @@ PROOT_DEB_URL="https://packages.termux.dev/apt/termux-main/pool/main/p/proot/pro
 mkdir -p "$ASSETS_DIR"
 
 ROOTFS_FILE="$ASSETS_DIR/alpine-minirootfs.tar.gz"
-PROOT_FILE="$ASSETS_DIR/proot-aarch64"
+JNILIBS_DIR="$PROJECT_ROOT/src/android/app/src/main/jniLibs/arm64-v8a"
+PROOT_FILE="$JNILIBS_DIR/libproot.so"
 
 # --- Alpine rootfs ---
 if [ -f "$ROOTFS_FILE" ]; then
@@ -74,6 +80,7 @@ else
         exit 1
     fi
 
+    mkdir -p "$JNILIBS_DIR"
     cp "$PROOT_BIN" "$PROOT_FILE"
     chmod +x "$PROOT_FILE"
     cd "$PROJECT_ROOT"

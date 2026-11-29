@@ -6,8 +6,8 @@ set -e
 # ============================================================================
 # Cross-compiles a statically-linked libtalloc and the OpenMinis/proot fork
 # for Android aarch64 using the Android NDK. Produces a single self-contained
-# proot binary with the loader bundled, and installs it into
-# `src/android/app/src/main/assets/proot-aarch64`.
+# proot binary with the loader bundled, and installs it as the native library
+# `jniLibs/arm64-v8a/libproot.so` — the ONLY copy the app ever executes.
 #
 # Repository: https://github.com/OpenMinis/proot (fork of termux/proot)
 #
@@ -22,7 +22,7 @@ set -e
 #   ./build_proot.sh distclean # also remove vendored talloc source
 #
 # Output:
-#   src/android/app/src/main/assets/proot-aarch64
+#   src/android/app/src/main/jniLibs/arm64-v8a/libproot.so (+ loaders)
 # ============================================================================
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -31,9 +31,13 @@ PROOT_DIR="$SCRIPT_DIR/proot"
 TALLOC_DIR="$SCRIPT_DIR/talloc"
 BUILD_DIR="$SCRIPT_DIR/build/proot-android"
 ASSETS_DIR="$PROJECT_ROOT/src/android/app/src/main/assets"
-OUTPUT_BIN="$ASSETS_DIR/proot-aarch64"
-# The APK also ships proot as a native library (extracted to
-# app's nativeLibraryDir at install time). Keep both in sync.
+# [apk-size 2026-11-29] The binary is NOT shipped as an asset any more. It used
+# to be installed to BOTH assets/proot-aarch64 (ZIP_STORED, 322,312 B) and
+# jniLibs/libproot.so; the two files were byte-identical and the runtime only
+# ever executes nativeLibraryDir/libproot.so (RootfsManager.prootBinary), so the
+# asset was ~322 KB of pure dead weight in every APK. Kept as a variable only so
+# install_asset() can delete a stale copy left by an older checkout.
+STALE_ASSET_BIN="$ASSETS_DIR/proot-aarch64"
 JNILIBS_DIR="$PROJECT_ROOT/src/android/app/src/main/jniLibs/arm64-v8a"
 JNILIBS_BIN="$JNILIBS_DIR/libproot.so"
 # Standalone PRoot loaders, shipped as native libs alongside libproot.so.
@@ -329,10 +333,16 @@ install_asset() {
     # No .bak of the previous binary: anything left in assets/ is packaged
     # into the APK, so a backup silently added ~260K of dead weight to every
     # build. The binary is reproducible from source — rerun this script.
-    rm -f "$OUTPUT_BIN.bak"
+    rm -f "$STALE_ASSET_BIN.bak"
 
-    install -m 0755 "$BUILT_PROOT" "$OUTPUT_BIN"
-    log_success "Installed: $OUTPUT_BIN ($(du -h "$OUTPUT_BIN" | awk '{print $1}'))"
+    # Remove the retired duplicate. A stale copy in a working tree would
+    # otherwise be packaged again and quietly restore the 322 KB dead weight
+    # this change exists to delete (git does not track it, so it survives
+    # branch switches).
+    if [ -f "$STALE_ASSET_BIN" ]; then
+        rm -f "$STALE_ASSET_BIN"
+        log_info "Removed retired asset duplicate: $STALE_ASSET_BIN"
+    fi
 
     mkdir -p "$JNILIBS_DIR"
     install -m 0755 "$BUILT_PROOT" "$JNILIBS_BIN"
@@ -385,7 +395,7 @@ main() {
     build_proot
     install_asset
 
-    log_success "All done. proot binary ready at $OUTPUT_BIN"
+    log_success "All done. proot binary ready at $JNILIBS_BIN"
 }
 
 main "$@"

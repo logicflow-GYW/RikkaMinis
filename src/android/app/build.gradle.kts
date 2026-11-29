@@ -95,7 +95,8 @@ android {
     // AGP's CMake block instead would produce a binary that fails at runtime
     // with execve("/bin/sh"): Permission denied — so the supported source path
     // is build_proot.sh, not CMake. It regenerates jniLibs/arm64-v8a/libproot.so
-    // and assets/proot-aarch64 on every CI run.
+    // (and its loaders) on every CI run — that is the only copy shipped; the
+    // former assets/proot-aarch64 duplicate was retired on 2026-11-29.
     //
     // Leaving the CMake block enabled would also make AGP compile pty_bridge.c,
     // crash_handler.cpp and jieba_jni.cpp and then OVERWRITE the vendored
@@ -209,7 +210,12 @@ android {
     }
 
     androidResources {
-        noCompress += listOf("tar.gz", "proot-aarch64")
+        // [apk-size 2026-11-29] "proot-aarch64" used to be listed here to keep a
+        // second, byte-identical copy of libproot.so stored uncompressed in
+        // assets/ (~322 KB of dead weight — the runtime only executes
+        // nativeLibraryDir/libproot.so). The asset is retired; leaving the name
+        // here would keep the next stray copy uncompressed.
+        noCompress += listOf("tar.gz")
     }
 
     packaging {
