@@ -40,7 +40,7 @@ class ChatProcessSwipeRenderTest {
     private lateinit var horizontal: androidx.compose.foundation.ScrollState
     private lateinit var vertical: androidx.compose.foundation.ScrollState
 
-    private fun show(scrollContent: Boolean = false) {
+    private fun show(scrollContent: Boolean = false, markdown: String? = null) {
         compose.setContent {
             MaterialTheme {
                 drawer = rememberDrawerState(DrawerValue.Closed)
@@ -57,7 +57,7 @@ class ChatProcessSwipeRenderTest {
                     Text("top outside", Modifier.fillMaxWidth().height(48.dp).testTag("top"))
                     ModalNavigationDrawer(
                         drawerState = drawer,
-                        drawerContent = { ModalDrawerSheet(Modifier.width(300.dp)) { Text("History", Modifier.testTag("history")) } },
+                        drawerContent = { ModalDrawerSheet(Modifier.width(300.dp).testTag("history")) { Text("History") } },
                         modifier = Modifier.weight(1f),
                     ) {
                         Box(Modifier.fillMaxSize().testTag("viewport").processSwipe(
@@ -70,7 +70,9 @@ class ChatProcessSwipeRenderTest {
                             },
                             open = { if (opened == null) { opened = it.message; opens++ } },
                         )) {
-                            if (scrollContent) Column(Modifier.fillMaxSize().verticalScroll(vertical)) {
+                            if (markdown != null) CompositionLocalProvider(LocalMarkdownUrlClickHandler provides { _ -> taps++ }) {
+                                StreamingMarkdownText(markdown, false, Modifier.fillMaxSize().testTag("markdown"))
+                            } else if (scrollContent) Column(Modifier.fillMaxSize().verticalScroll(vertical)) {
                                 Row(Modifier.fillMaxWidth().height(150.dp).testTag("code").horizontalScroll(horizontal)) {
                                     Text("wide code ".repeat(200), Modifier.width(2500.dp))
                                 }
@@ -104,11 +106,25 @@ class ChatProcessSwipeRenderTest {
         show(true)
         left("code")
         compose.runOnIdle { assertTrue(horizontal.value > 0); assertEquals(0, opens) }
-        repeat(8) { left("code") }
+        repeat(24) { left("code") }
         compose.runOnIdle { assertEquals(horizontal.maxValue, horizontal.value); assertEquals(0, opens) }
         // Same stroke starts at the horizontal scroll boundary, still belongs to its child.
         left("code")
         compose.runOnIdle { assertEquals(0, opens) }
+    }
+    @Test fun real_markdown_code_and_table_keep_horizontal_drag_even_at_boundary() {
+        show(markdown = "```text\n" + "wideCode".repeat(100) + "\n```\n\n| Column A | Column B |\n|---|---|\n| " + "wideCell".repeat(80) + " | data |")
+        val rows = compose.onAllNodes(hasScrollAction() and hasAnyAncestor(hasTestTag("markdown")), useUnmergedTree = true)
+        assertTrue(rows.fetchSemanticsNodes().size >= 2)
+        for (index in 0..1) repeat(30) {
+            rows[index].performTouchInput { swipe(percentOffset(0.8f, 0.5f), percentOffset(0.2f, 0.5f), 240L) }
+        }
+        compose.runOnIdle { assertEquals(0, opens) }
+    }
+    @Test fun real_markdown_link_tap_routes_once_without_opening_process() {
+        show(markdown = "[Open link](https://example.com)")
+        compose.onNodeWithText("Open link", useUnmergedTree = true).performTouchInput { click() }
+        compose.runOnIdle { assertEquals(1, taps); assertEquals(0, opens) }
     }
     @Test fun real_vertical_scroll_and_diagonal_do_not_open_process() {
         show(true)
