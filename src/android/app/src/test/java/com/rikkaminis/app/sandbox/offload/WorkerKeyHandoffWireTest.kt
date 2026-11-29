@@ -191,19 +191,18 @@ class WorkerKeyHandoffWireTest {
     }
 
     private fun attachesKey(code: String): Boolean {
-        val dirExtra = code.indexOf("putExtra(ModelExecutionService.EXTRA_REQUEST_DIR")
-        if (dirExtra < 0) return false
-        // The attach must belong to THIS Intent block, not to some earlier one.
-        val attach = code.indexOf("WorkerKeyHandoff.attachKey(this, apiKey)", dirExtra)
-        if (attach < 0) return false
-        // [fix/model-worker-accept-1129] Dispatch now goes through the shared
-        // acceptance gate, which starts the service itself. The invariant is
-        // unchanged and still enforced by identity: the SAME `intent` that got
-        // the key is the one handed to the dispatcher.
-        val publish = code.indexOf("ModelServiceAcceptance.publish(context, dir, intent,", attach)
-        val legacyStart = code.indexOf("startService(intent)", attach)
-        val dispatch = listOf(publish, legacyStart).filter { it > attach }.minOrNull() ?: return false
-        return dispatch - dirExtra < 1_500
+        val dispatch = Regex("ModelServiceAcceptance\\.publish\\(context, dir, (\\w+), acceptBudget, recovery = (true|false)[,)]")
+        if (code.contains("startService(intent)")) return false
+        val constructor = "val intent = Intent(context, ModelExecutionService::class.java).apply"
+        val start = code.indexOf(constructor)
+        if (start < 0) return false
+        val body = bodyOf(code, constructor)
+        if (!body.contains("putExtra(ModelExecutionService.EXTRA_REQUEST_DIR, dir.absolutePath)") ||
+            countOf(body, "WorkerKeyHandoff.attachKey(this, apiKey)") != 1
+        ) return false
+        return dispatch.findAll(code.substring(start + constructor.length + body.length)).map {
+            it.groupValues[1] to it.groupValues[2]
+        }.toList() == listOf("intent" to "false", "intent" to "true")
     }
 
     private fun countOf(hay: String, needle: String): Int {

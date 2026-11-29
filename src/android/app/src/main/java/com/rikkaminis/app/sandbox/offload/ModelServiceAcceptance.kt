@@ -30,25 +30,26 @@ object ModelServiceAcceptance {
         intent: Intent,
         budget: ModelServiceAcceptBudget,
         recovery: Boolean,
+        isCancelled: () -> Boolean = { false },
     ): Boolean {
         while (!budget.expired()) {
             currentCoroutineContext().ensureActive()
+            if (isCancelled()) throw kotlinx.coroutines.CancellationException("model call cancelled")
             val lease = ModelExecutionHandoff.tryLock(dir.parentFile!!)
             if (lease != null) {
                 lease.use {
                     currentCoroutineContext().ensureActive()
+                    if (isCancelled()) throw kotlinx.coroutines.CancellationException("model call cancelled")
                     if (budget.expired() || ModelExecutionHandoff.stopped(dir)) return false
                     if (recovery && ModelExecutionHandoff.accepted(dir)) return false
                     ModelExecutionHandoff.publishLease(dir, budget.deadlineMs)
-                    if (!recovery) {
-                        context.startService(intent)
-                    } else if (!AgentForegroundService.startWorkerIfForeground(intent)) {
-                        val state = ActivityManager.RunningAppProcessInfo()
-                        ActivityManager.getMyMemoryState(state)
-                        if (state.importance != ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND) return false
-                        context.startService(intent)
+                    if (!recovery) return context.startService(intent) != null
+                    val state = ActivityManager.RunningAppProcessInfo()
+                    ActivityManager.getMyMemoryState(state)
+                    if (state.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND) {
+                        return context.startService(intent) != null
                     }
-                    return true
+                    return AgentForegroundService.startWorkerIfForeground(intent) ?: false
                 }
             }
             delay(POLL_MS)

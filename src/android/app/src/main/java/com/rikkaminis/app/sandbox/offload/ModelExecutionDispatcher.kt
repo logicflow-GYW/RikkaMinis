@@ -12,8 +12,10 @@ import com.rikkaminis.app.data.model.ProviderInstance
 import com.rikkaminis.app.data.model.ThinkingLevel
 import com.rikkaminis.app.provider.thinking.ThinkingRuleCoding
 import com.rikkaminis.app.provider.thinking.ThinkingRuleResolver
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
@@ -358,9 +360,12 @@ object ModelExecutionDispatcher {
         // retried while a timeout may not (the invariant is documented on
         // ModelExecutionRetryPolicy, not re-derived here).
         val acceptBudget = ModelServiceAcceptance.snapshot()
+        val isCancelled = { offloadContext?.isCancelled == true }
         val outcome = dispatchWithRetry(
             attempt = {
-                val one = dispatchOnce(context, requestJson, apiKey, acceptBudget)
+                val one = withContext(Dispatchers.IO) {
+                    dispatchOnce(context, requestJson, apiKey, acceptBudget, isCancelled)
+                }
                 ModelDispatchAttempt(one.result, one.workerDied)
             },
             onRetry = { attemptsMade, errorCode, delayMs ->
@@ -379,8 +384,9 @@ object ModelExecutionDispatcher {
     private suspend fun dispatchOnce(
         context: Context,
         requestJson: String,
-        apiKey: String = "",
+        apiKey: String,
         acceptBudget: ModelServiceAcceptBudget,
+        isCancelled: () -> Boolean,
     ): DispatchOutcome {
         val dir = try {
             val root = File(context.cacheDir, STAGING_ROOT)
@@ -405,7 +411,7 @@ object ModelExecutionDispatcher {
             WorkerKeyHandoff.attachKey(this, apiKey)
         }
         try {
-            ModelServiceAcceptance.publish(context, dir, intent, acceptBudget, recovery = false)
+            ModelServiceAcceptance.publish(context, dir, intent, acceptBudget, recovery = false, isCancelled = isCancelled)
         } catch (e: kotlinx.coroutines.CancellationException) {
             ModelExecutionMailbox.writeCancel(dir)
             throw e
@@ -442,7 +448,7 @@ object ModelExecutionDispatcher {
                 var read: String? = null
                 while (true) {
                     kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                    if (NativeOffloadServer.currentCallContext()?.isCancelled == true) {
+                    if (isCancelled()) {
                         throw kotlinx.coroutines.CancellationException("model call cancelled")
                     }
                     if (resultFile.exists()) {
@@ -454,15 +460,18 @@ object ModelExecutionDispatcher {
                         }
                         break
                     }
-                    when (acceptBudget.decide(
+                    val awaitingAcceptance = acceptBudget.needsAcceptance(dir.name)
+                    val acceptAction = acceptBudget.decide(
                         dir.name,
-                        finished = resultFile.isFile || ModelExecutionRunDir.terminalPresent(dir),
-                        accepted = ModelExecutionHandoff.accepted(dir),
+                        finished = ModelExecutionHandoff.finished(dir),
+                        accepted = awaitingAcceptance && ModelExecutionHandoff.accepted(dir),
                         hasOutput = false,
-                    )) {
+                    )
+                    when (acceptAction) {
                         ModelServiceAcceptBudget.Action.EXPIRED -> {
-                            // Re-read result at the deadline boundary before closing this run.
-                            if (resultFile.isFile) continue
+                            // Re-read terminal/acceptance at the boundary before cancellation.
+                            if (ModelExecutionHandoff.finished(dir) || ModelExecutionHandoff.accepted(dir)) continue
+                            kotlinx.coroutines.currentCoroutineContext().ensureActive()
                             ModelExecutionMailbox.writeCancel(dir)
                             acceptExpired = true
                             val failure = ModelServiceAcceptance.failure(context, acceptBudget, dir.name)
@@ -472,10 +481,13 @@ object ModelExecutionDispatcher {
                         }
                         ModelServiceAcceptBudget.Action.REDISPATCH -> {
                             try {
-                                val sent = ModelServiceAcceptance.publish(context, dir, intent, acceptBudget, recovery = true)
+                                val sent = ModelServiceAcceptance.publish(context, dir, intent, acceptBudget, recovery = true, isCancelled = isCancelled)
                                 Log.i(TAG, "accept recovery runId=${dir.name} elapsed=${acceptBudget.elapsedMs()}ms sent=$sent redispatch=1")
                             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
                             catch (e: Exception) { Log.w(TAG, "accept recovery refused runId=${dir.name} type=${e.javaClass.simpleName}") }
+                        }
+                        ModelServiceAcceptBudget.Action.ACCEPTED -> if (awaitingAcceptance) {
+                            Log.i(TAG, "accepted runId=${dir.name} elapsed=${acceptBudget.elapsedMs()}ms redispatch=${acceptBudget.redispatches()}")
                         }
                         else -> Unit
                     }
@@ -486,7 +498,8 @@ object ModelExecutionDispatcher {
                     // output). Waiting out the full 3-minute timeout would stall
                     // the caller for nothing; exit the poll immediately so the
                     // gateway-level retry can re-dispatch onto a fresh process.
-                    if (workerDiedWithoutResult(dir)) {
+                    // A heartbeat with no matching claim/identity cannot start the old death retry.
+                    if (acceptAction == ModelServiceAcceptBudget.Action.ACCEPTED && workerDiedWithoutResult(dir)) {
                         Log.w(TAG, "worker died without a result (beat stale, no result.json) — ending poll early, dir=${dir.name}")
                         workerDied = true
                         break
@@ -505,6 +518,14 @@ object ModelExecutionDispatcher {
                 try {
                     ModelExecutionMailbox.writeClientAck(dir)
                 } catch (_: Exception) {}
+                if (result.contains(ModelServiceAcceptance.ERROR) &&
+                    ModelExecutionRetryPolicy.errorCodeOf(result) == ModelServiceAcceptance.ERROR
+                ) {
+                    // The worker could not publish acceptance. Acknowledge its result,
+                    // but do not let terminal/reap waits extend this local failure.
+                    val failure = ModelServiceAcceptance.failure(context, acceptBudget, dir.name)
+                    return DispatchOutcome(ModelServiceAcceptance.expiredResultJson(failure.message.orEmpty()), false)
+                }
             } else if (workerDied) {
                 // [T-stale-apikey-worker-cache] Confirmed dead worker: no cancel
                 // (nobody left to read it) and no cleanup waits (nothing can still

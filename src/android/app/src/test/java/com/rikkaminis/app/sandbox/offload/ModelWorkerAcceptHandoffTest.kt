@@ -21,11 +21,38 @@ class ModelWorkerAcceptHandoffTest {
 
     private fun root(): File = Files.createTempDirectory("handoff").toFile()
 
-    private fun runDir(root: File, id: String = "abc"): File {
+    private fun runDir(root: File, id: String = "abc", published: Boolean = true): File {
         val d = File(root, "run-$id")
         d.mkdirs()
         File(d, ModelExecutionMailbox.FILE_REQUEST).writeText("{}")
+        if (published) ModelExecutionHandoff.publishLease(d, 30_000L)
         return d
+    }
+
+    private fun claim(dir: File): Boolean = ModelExecutionHandoff.tryClaim(dir) { 1_000L }
+
+    @Test
+    fun `a late delivery without a cancel tombstone cannot create an owner`() {
+        val d = runDir(root())
+        assertFalse(ModelExecutionHandoff.tryClaim(d) { 30_000L })
+        assertFalse(File(d, ModelExecutionHandoff.CLAIM).exists())
+    }
+
+    @Test
+    fun `a delivery that expires during claim cannot proceed to provider`() {
+        val d = runDir(root())
+        val ticks = listOf(29_999L, 30_000L).iterator()
+        assertFalse(ModelExecutionHandoff.tryClaim(d) { ticks.next() })
+        assertFalse(ModelExecutionHandoff.canAccept(d, 30_000L))
+        assertFalse("no takeover after an ambiguous claim", claim(d))
+    }
+
+    @Test
+    fun `second publication cannot renew the deadline`() {
+        val d = runDir(root())
+        ModelExecutionHandoff.publishLease(d, 30_000L)
+        assertTrue(runCatching { ModelExecutionHandoff.publishLease(d, 40_000L) }.isFailure)
+        assertFalse(ModelExecutionHandoff.canAccept(d, 30_000L))
     }
 
     // ── one owner per run ────────────────────────────────────────────────
@@ -33,8 +60,8 @@ class ModelWorkerAcceptHandoffTest {
     @Test
     fun `the same run delivered twice only claims once`() {
         val d = runDir(root())
-        assertTrue(ModelExecutionHandoff.tryClaim(d))
-        assertFalse("a second intent for the same run must not execute", ModelExecutionHandoff.tryClaim(d))
+        assertTrue(claim(d))
+        assertFalse("a second intent for the same run must not execute", claim(d))
     }
 
     @Test
@@ -42,7 +69,7 @@ class ModelWorkerAcceptHandoffTest {
         val d = runDir(root())
         // Simulate an owner that died before its first beat: claim on disk, no beat.
         File(d, ModelExecutionHandoff.CLAIM).createNewFile()
-        assertFalse(ModelExecutionHandoff.tryClaim(d))
+        assertFalse(claim(d))
         assertFalse("claim alone is not acceptance", ModelExecutionHandoff.accepted(d))
     }
 
@@ -50,13 +77,13 @@ class ModelWorkerAcceptHandoffTest {
     fun `cancel before a late delivery kills the claim`() {
         val d = runDir(root())
         ModelExecutionMailbox.writeCancel(d)
-        assertFalse(ModelExecutionHandoff.tryClaim(d))
+        assertFalse(claim(d))
     }
 
     @Test
     fun `cancel after claim stops it before provider work`() {
         val d = runDir(root())
-        assertTrue(ModelExecutionHandoff.tryClaim(d))
+        assertTrue(claim(d))
         ModelExecutionMailbox.writeCancel(d)
         assertTrue(ModelExecutionHandoff.stopped(d))
     }
@@ -65,7 +92,7 @@ class ModelWorkerAcceptHandoffTest {
     fun `a terminal run never claims again`() {
         val d = runDir(root())
         assertTrue(ModelExecutionRunDir.writeTerminal(d))
-        assertFalse(ModelExecutionHandoff.tryClaim(d))
+        assertFalse(claim(d))
     }
 
     // ── acceptance needs identity + claim + fresh beat ───────────────────
@@ -73,7 +100,7 @@ class ModelWorkerAcceptHandoffTest {
     @Test
     fun `acceptance needs the run-bound pid ref and a fresh beat`() {
         val d = runDir(root(), "xyz")
-        assertTrue(ModelExecutionHandoff.tryClaim(d))
+        assertTrue(claim(d))
         assertFalse("claim only", ModelExecutionHandoff.accepted(d))
 
         assertTrue(ModelExecutionRunDir.writeWorkerPid(d, ModelExecutionRunDir.WorkerProcessRef(
@@ -88,7 +115,7 @@ class ModelWorkerAcceptHandoffTest {
     @Test
     fun `a stale beat is not acceptance`() {
         val d = runDir(root(), "old")
-        assertTrue(ModelExecutionHandoff.tryClaim(d))
+        assertTrue(claim(d))
         ModelExecutionRunDir.writeWorkerPid(d, ModelExecutionRunDir.WorkerProcessRef(
             pid = 4243, runId = "old", nonce = "n", processName = "", startedAtMs = 1L, procStartTicks = 1L,
         ))
@@ -103,7 +130,7 @@ class ModelWorkerAcceptHandoffTest {
     @Test
     fun `a published-unaccepted run defers the reap within its deadline`() {
         val r = root()
-        val d = runDir(r)
+        val d = runDir(r, published = false)
         assertFalse("no lease yet: not a published run", ModelExecutionHandoff.hasUnacceptedRun(r, 1_000L))
         ModelExecutionHandoff.publishLease(d, 30_000L)
         assertTrue("published, unaccepted, in budget", ModelExecutionHandoff.hasUnacceptedRun(r, 1_000L))
@@ -114,7 +141,7 @@ class ModelWorkerAcceptHandoffTest {
     fun `an accepted run does not block the reap`() {
         val r = root()
         val d = runDir(r, "live")
-        assertTrue(ModelExecutionHandoff.tryClaim(d))
+        assertTrue(claim(d))
         ModelExecutionRunDir.writeWorkerPid(d, ModelExecutionRunDir.WorkerProcessRef(
             pid = 4244, runId = "live", nonce = "n", processName = "", startedAtMs = 1L, procStartTicks = 1L,
         ))
@@ -155,21 +182,26 @@ class ModelWorkerAcceptHandoffTest {
     }
 
     @Test
-    fun `fifty rapid rounds publish then claim with no dropped run`() {
-        val r = root()
-        repeat(50) { i ->
-            val d = runDir(r, "r$i")
-            val lease = ModelExecutionHandoff.tryLock(r)
-            assertNotNull("round $i could not publish (lock contention)", lease)
-            lease!!.use {
-                ModelExecutionHandoff.publishLease(d, 30_000L)
-                assertTrue("round $i claim", ModelExecutionHandoff.tryClaim(d))
+    fun `fifty rounds in each dispatch window block a concurrent reap then claim once`() {
+        for (spacing in listOf(listOf(0L, 10L, 25L, 50L), listOf(50L, 75L, 120L, 200L))) {
+            val r = root()
+            var finishedAt = 0L
+            repeat(50) { i ->
+                val now = finishedAt + spacing[i % spacing.size]
+                val d = runDir(r, "r$i", published = false)
+                ModelExecutionHandoff.tryLock(r)!!.use {
+                    ModelExecutionHandoff.publishLease(d, now + 30_000L)
+                    assertNull("reaper overlaps publication in round $i", ModelExecutionHandoff.tryLock(r))
+                }
+                ModelExecutionHandoff.tryLock(r)!!.use {
+                    assertTrue("reaper in the same tick missed round $i", ModelExecutionHandoff.hasUnacceptedRun(r, now))
+                }
+                assertTrue("round $i claim", ModelExecutionHandoff.tryClaim(d) { now })
+                assertFalse("round $i duplicate", ModelExecutionHandoff.tryClaim(d) { now })
+                assertTrue(ModelExecutionRunDir.writeTerminal(d))
+                finishedAt = now + 1L
             }
-            if (i % 10 == 0) Thread.sleep(5) // 0–50ms-class spacing only; not a scheduler proof
         }
-        assertEquals("every created run dir kept its claim", 50, r.listFiles()!!.count {
-            it.isDirectory && File(it, ModelExecutionHandoff.CLAIM).isFile
-        })
     }
 
     // ── one bounded budget per logical request ──────────────────────────

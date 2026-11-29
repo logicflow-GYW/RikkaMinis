@@ -3,7 +3,6 @@ package com.rikkaminis.app.sandbox.offload
 import java.io.Closeable
 import java.io.File
 import java.io.RandomAccessFile
-import java.nio.channels.FileLock
 import java.nio.channels.OverlappingFileLockException
 
 /** Shared by client publication and the worker's LAST reap check. Never unlink this lock file. */
@@ -42,20 +41,35 @@ object ModelExecutionHandoff {
     }
 
     /** Persistent one-owner claim. Never take over a dead owner's run (provider may have executed). */
-    fun tryClaim(dir: File): Boolean {
-        if (!dir.isDirectory || !File(dir, ModelExecutionMailbox.FILE_REQUEST).isFile || stopped(dir)) return false
+    fun tryClaim(dir: File, nowMs: () -> Long): Boolean = runCatching {
+        if (!dir.isDirectory || !File(dir, ModelExecutionMailbox.FILE_REQUEST).isFile ||
+            stopped(dir) || !leaseActive(dir, nowMs())) return false
         if (!File(dir, CLAIM).createNewFile()) return false
-        return !stopped(dir)
-    }
+        !stopped(dir) && leaseActive(dir, nowMs())
+    }.getOrDefault(false)
 
-    fun stopped(dir: File): Boolean =
-        File(dir, ModelExecutionMailbox.FILE_CANCEL).exists() ||
-            File(dir, ModelExecutionMailbox.FILE_RESULT).exists() ||
-            ModelExecutionRunDir.terminalPresent(dir)
+    fun finished(dir: File): Boolean =
+        File(dir, ModelExecutionMailbox.FILE_RESULT).exists() || ModelExecutionRunDir.terminalPresent(dir)
+
+    fun stopped(dir: File): Boolean = File(dir, ModelExecutionMailbox.FILE_CANCEL).exists() || finished(dir)
+
+    internal fun canAccept(dir: File, nowMs: Long): Boolean =
+        !stopped(dir) && runCatching { leaseActive(dir, nowMs) }.getOrDefault(false)
+
+    private fun leaseActive(dir: File, nowMs: Long): Boolean =
+        File(dir, LEASE).takeIf { it.isFile }?.readText()?.trim()?.toLongOrNull()?.let { nowMs < it } == true
 
     /** Called under the publication lock, BEFORE startService, using a cross-process monotonic clock. */
     fun publishLease(dir: File, deadlineMs: Long) {
-        File(dir, LEASE).writeText(deadlineMs.toString())
+        val target = File(dir, LEASE)
+        // The retry uses the same deadline. Never tear or extend the first lease.
+        if (target.isFile) {
+            check(target.readText().trim().toLongOrNull() == deadlineMs) { "dispatch lease changed" }
+            return
+        }
+        val tmp = File(dir, "$LEASE.tmp")
+        tmp.writeText(deadlineMs.toString())
+        check(tmp.renameTo(target)) { "dispatch lease publication failed" }
     }
 
     /** Under the SAME lock held until process death. Unknown listing/read => defer, not kill. */
@@ -66,7 +80,7 @@ object ModelExecutionHandoff {
             val lease = File(dir, LEASE)
             if (!lease.isFile) return@any false // unpublished staging is protected by the publication lock
             val deadline = lease.readText().trim().toLongOrNull() ?: return@any true
-            nowMs <= deadline && !accepted(dir)
+            nowMs < deadline && !accepted(dir)
         }
     }
 
@@ -87,6 +101,7 @@ class ModelServiceAcceptBudget(val timeoutMs: Long, private val nowMs: () -> Lon
     fun elapsedMs(): Long = (nowMs() - startedMs).coerceAtLeast(0)
     fun expired(): Boolean = nowMs() >= deadlineMs
     fun redispatches(): Int = if (redispatched) 1 else 0
+    fun needsAcceptance(run: String): Boolean = acceptedRun != run
 
     /** Caller checks cancellation first and re-reads evidence at each boundary, before this decision. */
     fun decide(run: String, finished: Boolean, accepted: Boolean, hasOutput: Boolean): Action {

@@ -90,6 +90,13 @@ class AgentForegroundService : Service() {
             }
         }
 
+        /** No live foreground instance ⇒ null; a submitted start is not a worker ACK. */
+        fun startWorkerIfForeground(intent: Intent): Boolean? {
+            val instance = liveInstance ?: return null
+            if (!instance.foregroundStarted) return null
+            return instance.startService(intent) != null
+        }
+
         /**
          * [R4-U F-04] Re-render the ongoing notification of an ALREADY RUNNING
          * instance.
@@ -106,14 +113,6 @@ class AgentForegroundService : Service() {
          *   is nothing to refresh (caller must not fall back to a start while
          *   invisible — that is the crash this guards).
          */
-        /** Dispatch only through an ALREADY foreground instance; never starts a new FGS. */
-        fun startWorkerIfForeground(intent: Intent): Boolean {
-            val instance = liveInstance ?: return false
-            if (!instance.foregroundStarted) return false
-            instance.startService(intent)
-            return true
-        }
-
         fun refreshIfRunning(sessionCount: Int, toolStatus: String): Boolean {
             val instance = liveInstance ?: return false
             if (!instance.foregroundStarted) return false
