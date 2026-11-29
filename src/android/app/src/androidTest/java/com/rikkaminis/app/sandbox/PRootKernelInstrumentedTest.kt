@@ -108,8 +108,10 @@ class PRootKernelInstrumentedTest {
 
         val cmd = PRootKernel.buildProotCommand("echo hello")
 
-        // Should contain proot binary path
-        assertTrue("Should start with proot binary", cmd[0].endsWith("proot-aarch64"))
+        // Should contain proot binary path. The executed binary is
+        // nativeLibraryDir/libproot.so (never the retired assets/proot-aarch64),
+        // so this asserts the path the runtime really builds.
+        assertTrue("Should start with proot binary", cmd[0].endsWith("libproot.so"))
 
         // Should have -0 flag (fake root)
         assertTrue("Should contain -0 flag", cmd.contains("-0"))
@@ -265,8 +267,12 @@ class PRootKernelInstrumentedTest {
     private fun canBoot(): Boolean {
         return try {
             context.assets.open("alpine-minirootfs.tar.gz").use { }
-            context.assets.open("proot-aarch64").use { }
-            true
+            // [apk-size 2026-11-29] Probe the binary the app actually executes
+            // (extracted from jniLibs to nativeLibraryDir at install time).
+            // The former assets/proot-aarch64 duplicate is retired, so probing
+            // it would now silently skip every boot-dependent test.
+            val proot = java.io.File(context.applicationInfo.nativeLibraryDir, "libproot.so")
+            proot.exists() && proot.canExecute()
         } catch (_: Exception) {
             false
         }

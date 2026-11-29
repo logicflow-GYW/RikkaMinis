@@ -149,8 +149,8 @@ class RootfsManagerInstrumentedTest {
 
     @Test
     fun installProotIfNeededExtractsBinary() = runBlocking {
-        if (!hasAsset("proot-aarch64")) {
-            println("SKIP: proot-aarch64 not in assets")
+        if (!prootBinaryAvailable()) {
+            println("SKIP: libproot.so not extracted to nativeLibraryDir")
             return@runBlocking
         }
 
@@ -163,8 +163,8 @@ class RootfsManagerInstrumentedTest {
 
     @Test
     fun installProotIfNeededIsIdempotent() = runBlocking {
-        if (!hasAsset("proot-aarch64")) {
-            println("SKIP: proot-aarch64 not in assets")
+        if (!prootBinaryAvailable()) {
+            println("SKIP: libproot.so not extracted to nativeLibraryDir")
             return@runBlocking
         }
 
@@ -300,6 +300,17 @@ class RootfsManagerInstrumentedTest {
     }
 
     // ==================== Helpers ====================
+
+    /**
+     * [apk-size 2026-11-29] The proot binary ships ONLY as
+     * jniLibs/arm64-v8a/libproot.so and is extracted to nativeLibraryDir at
+     * install time. assets/proot-aarch64 was a byte-identical duplicate and is
+     * retired; gating on it would skip these tests forever.
+     */
+    private fun prootBinaryAvailable(): Boolean {
+        val proot = java.io.File(context.applicationInfo.nativeLibraryDir, "libproot.so")
+        return proot.exists() && proot.canExecute()
+    }
 
     private fun hasAsset(name: String): Boolean {
         return try {
