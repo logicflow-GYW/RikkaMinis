@@ -138,6 +138,10 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.systemGestures
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.filled.Undo
@@ -3239,6 +3243,27 @@ fun ChatScreen(
                 val processBlocks = remember(processMessage?.toolBlocks, processMessage?.thinkingLevel) {
                     processMessage?.let { chatProcessBlocks(it.toolBlocks, it.canShowProcessThinking()) }.orEmpty()
                 }
+                // A single actual execution round, not the last round with useful tools.
+                // Structural index is stable across token updates and ignores queued prompts.
+                val processSwipeRound = remember(messages) { processSwipeRoundIndex(messages) }
+                val processSwipeView = LocalView.current
+                val processSwipeLifecycle = LocalLifecycleOwner.current.lifecycle
+                val processSwipeDensity = LocalDensity.current
+                val processSwipeDirection = if (LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl) 1f else -1f
+                val processSwipeDistance = with(processSwipeDensity) { ProcessSwipeDistanceDp.dp.toPx() }
+                val processSwipeLeft = maxOf(WindowInsets.systemGestures.getLeft(processSwipeDensity) + with(processSwipeDensity) { 8.dp.toPx() }, with(processSwipeDensity) { 24.dp.toPx() })
+                val processSwipeRight = maxOf(WindowInsets.systemGestures.getRight(processSwipeDensity) + with(processSwipeDensity) { 8.dp.toPx() }, with(processSwipeDensity) { 24.dp.toPx() })
+                val processSwipeAccessibility = remember(context) {
+                    context.getSystemService(android.content.Context.ACCESSIBILITY_SERVICE) as android.view.accessibility.AccessibilityManager
+                }
+                val processSwipeHistory = remember(historyDrawerState, processSwipeDensity) { ProcessSwipeHistoryGate() }
+                val processSwipeHistoryClosed = historyDrawerState.isClosed
+                val processSwipeHistoryTargetClosed = historyDrawerState.targetValue == DrawerValue.Closed
+                val processSwipeHistoryAnimating = historyDrawerState.isAnimationRunning
+                val processSwipeHistoryOffset = historyDrawerState.currentOffset
+                SideEffect {
+                    processSwipeHistory.observe(processSwipeHistoryClosed, processSwipeHistoryTargetClosed, processSwipeHistoryAnimating, processSwipeHistoryOffset)
+                }
                 val detailTools = if (processMessage != null) {
                     remember(processBlocks) { processBlocks.filter { it.kind == "tool_use" } }
                 } else legacyToolBlocks
@@ -3769,7 +3794,36 @@ fun ChatScreen(
                 // card isn't. If anything upstream ever clips us, the result
                 // degrades to the old straight cut rather than smearing content
                 // over the card.
-                Box {
+                // Gates are read at down, claim and real release; never key the
+                // pointer coroutine on streaming content. A new epoch/assistant cancels.
+                val processSwipeTarget: () -> ProcessSwipeTarget? = {
+                    val available = processFoldEnabled && processMessageId == null && !anyOverlayOpen &&
+                        !showChatMenu && !slashMenuOpen && !mentionMenuOpenForSpy &&
+                        selectionController.selection.value == null &&
+                        markdownToolbar.status != androidx.compose.ui.platform.TextToolbarStatus.Shown &&
+                        processSwipeView.hasWindowFocus() &&
+                        processSwipeLifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) &&
+                        !processSwipeAccessibility.isTouchExplorationEnabled &&
+                        processSwipeHistory.ready(historyDrawerState.isClosed,
+                            historyDrawerState.targetValue == DrawerValue.Closed,
+                            historyDrawerState.isAnimationRunning, historyDrawerState.currentOffset)
+                    if (!available) null else {
+                        processSwipeMessage(mergedMessages, viewModel.isStreaming.value, processSwipeRound)?.let {
+                            ProcessSwipeTarget(viewModel.currentSessionId, viewModel.currentStreamEpoch(), it.id)
+                        }
+                    }
+                }
+                Box(Modifier.processSwipe(
+                    session = sessionId,
+                    direction = processSwipeDirection,
+                    distancePx = processSwipeDistance,
+                    leftInsetPx = processSwipeLeft,
+                    rightInsetPx = processSwipeRight,
+                    target = processSwipeTarget,
+                    open = { target ->
+                        if (processMessageId == null && processSwipeTarget() == target) processMessageId = target.message
+                    },
+                )) {
                 // The extension and the clip ride the scroll container, NOT the
                 // enclosing Box: the FABs, the selection hosts and the drag
                 // tracker below are siblings inside that Box, so extending it
