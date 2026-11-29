@@ -34,6 +34,7 @@ import com.rikkaminis.app.conversation.preflightContextBudget
 import com.rikkaminis.app.provider.LLMProvider
 import com.rikkaminis.app.sandbox.offload.TranscriptCommit
 import com.rikkaminis.app.sandbox.offload.TranscriptCommitHandle
+import com.rikkaminis.app.sandbox.toolOutputForStorage
 import com.rikkaminis.app.tools.AgentTraceRecorder
 import android.os.SystemClock
 import android.util.Log
@@ -4913,7 +4914,19 @@ internal class AgentLoopEngine(
                     } else {
                         result.output
                     }
-                    val finalContent = if (existingContent.length > resultContent.length) existingContent else resultContent
+                    // [stdout-spike-1130] The "longer wins" rule is unchanged, but a
+                    // shell block is display content and must never persist an
+                    // unbounded row: one 300,021-character row was laid out by
+                    // StaticLayout and grew native RSS by 2.4 GB. Non-shell tools
+                    // keep their previous selection untouched. The model-facing
+                    // result (outputForLLM below) is a separate string.
+                    val finalContent = if (name == "shell_execute") {
+                        toolOutputForStorage(existingContent, resultContent)
+                    } else if (existingContent.length > resultContent.length) {
+                        existingContent
+                    } else {
+                        resultContent
+                    }
                     val finalStatus = when {
                         result.success -> ToolBlockStatus.SUCCESS
                         result.timedOut -> ToolBlockStatus.TIMEOUT
