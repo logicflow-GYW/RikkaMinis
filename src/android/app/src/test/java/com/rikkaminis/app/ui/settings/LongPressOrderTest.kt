@@ -183,10 +183,15 @@ class LongPressOrderTest {
         assertTrue(rows[0].contains("R.string.model_group_model_unavailable"))
         assertTrue(rows[0].contains("Icons.Default.Delete"))
         assertTrue(rows[1].contains("text = entry.model.displayName"))
-        assertTrue(rows[1].contains("Icons.Default.Delete"))
-        assertTrue(rows[1].contains("IconButton(onClick = { entryToRemove = entryId })"))
+        assertTrue(rows[1].contains("Icons.Default.MoreVert"))
+        assertTrue(rows[1].contains("R.string.model_group_detail_more_options"))
+        assertTrue(rows[1].contains("IconButton(onClick = { showMenu = true })"))
+        assertTrue(rows[1].contains("MinisMenu("))
+        assertEquals("only removal belongs in the member menu", 1, Regex("DropdownMenuItem\\(").findAll(rows[1]).count())
+        assertTrue(rows[1].contains("entryToRemove = entryId"))
         assertTrue(rows[1].contains("R.string.model_group_detail_remove_from_group"))
-        assertFalse(rows[1].contains("Icons.Default.MoreVert"))
+        assertFalse(rows[1].contains("Icons.Default.Delete"))
+        assertFalse(rows[1].contains("CostTier") || rows[1].contains("costTier"))
     }
 
     @Test

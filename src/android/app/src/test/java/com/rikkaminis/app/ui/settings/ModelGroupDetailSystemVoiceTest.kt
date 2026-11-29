@@ -157,11 +157,15 @@ class ModelGroupDetailSystemVoiceTest {
 
     /** Removal remains available for both virtual and persisted members. */
     @Test
-    fun s3_directRemovalUsesExistingConfirmation() {
+    fun s3_removalMenuUsesExistingConfirmation() {
         val code = screen()
-        assertTrue(code.contains("IconButton(onClick = { entryToRemove = entryId })"))
-        assertTrue(code.contains("R.string.model_group_detail_remove_from_group"))
-        assertFalse(code.contains("MoreVert"))
+        assertTrue("normal members must resolve before the menu", code.contains("val entry = SystemVoiceEntries.resolveIn(config.modelEntries, entryId)"))
+        val normal = code.substringAfter("val providerDisabled =", "").substringBefore("R.string.model_group_detail_add_models")
+        assertTrue(normal.contains("IconButton(onClick = { showMenu = true })"))
+        assertTrue(normal.contains("MinisMenu("))
+        assertTrue(normal.contains("entryToRemove = entryId"))
+        assertTrue(normal.contains("R.string.model_group_detail_remove_from_group"))
+        assertTrue(normal.contains("Icons.Default.MoreVert"))
         assertFalse(code.contains("CostTier"))
         assertFalse(code.contains("providerRepository.updateEntry("))
     }

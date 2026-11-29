@@ -3,6 +3,7 @@ package com.rikkaminis.app.ui.chat
 import com.rikkaminis.app.data.model.ThinkingLevel
 import org.junit.Assert.*
 import org.junit.Test
+import java.io.File
 
 /** Real production selector/drag state; literal expectations, no fallback helper in the test. */
 class ChatProcessSwipeTest {
@@ -16,8 +17,8 @@ class ChatProcessSwipeTest {
     @Test fun idle_uses_latest_assistant_process() {
         assertEquals("recent", processSwipeMessage(listOf(old, ChatMessage("u", "user", "go"), assistant("recent")), false)?.id)
     }
-    @Test fun new_running_placeholder_never_falls_back_to_old_process() {
-        assertNull(processSwipeMessage(listOf(old, ChatMessage("u", "user", "go"), assistant("new", true, emptyList())), true))
+    @Test fun new_running_placeholder_opens_current_round_without_falling_back() {
+        assertEquals("new", processSwipeMessage(listOf(old, ChatMessage("u", "user", "go"), assistant("new", true, emptyList())), true)?.id)
     }
     @Test fun new_user_waiting_without_assistant_never_opens_old_process() {
         assertNull(processSwipeMessage(listOf(old, ChatMessage("u", "user", "go")), true))
@@ -34,25 +35,31 @@ class ChatProcessSwipeTest {
     @Test fun queued_injection_ends_old_round_and_empty_new_round_blocks_fallback() {
         val live = assistant("running", true)
         assertEquals("running", processSwipeMessage(listOf(old, live), true)?.id)
-        assertNull(processSwipeMessage(listOf(old, live.copy(isStreaming = false), ChatMessage("u2", "user", "next"), assistant("next", true, emptyList())), true))
+        assertEquals("next", processSwipeMessage(listOf(old, live.copy(isStreaming = false), ChatMessage("u2", "user", "next"), assistant("next", true, emptyList())), true)?.id)
+        assertNull(processSwipeMessage(listOf(old, live.copy(isStreaming = false), ChatMessage("u2", "user", "next"), assistant("next", false, emptyList())), false))
     }
     @Test fun bridge_and_system_rows_do_not_create_a_fake_round() {
         val bridge = ChatMessage("bridge", "assistant", "(Interrupted mid-task to handle your new message. Will return to the prior task after.)")
         assertEquals("old", processSwipeMessage(listOf(old, bridge, ChatMessage("sys", "system", "internal")), false)?.id)
     }
-    @Test fun disabled_thinking_and_info_or_text_are_not_processes() {
+    @Test fun disabled_thinking_and_info_or_text_follow_the_same_live_entry_rule() {
         val hidden = assistant("new", true, listOf(AssistantBlock("think", "thinking", content = "hidden"))).copy(thinkingLevel = ThinkingLevel.OFF)
-        assertNull(processSwipeMessage(listOf(old, hidden), true))
-        assertNull(processSwipeMessage(listOf(old, assistant("new", true, listOf(AssistantBlock("info", "info"), AssistantBlock("text", "text")))), true))
+        val textOnly = assistant("new", true, listOf(AssistantBlock("info", "info"), AssistantBlock("text", "text")))
+        for (message in listOf(hidden, textOnly)) {
+            assertEquals("new", processSwipeMessage(listOf(old, message), true)?.id)
+            assertNull(processSwipeMessage(listOf(old, message.copy(isStreaming = false)), false))
+        }
     }
     @Test fun real_stream_overlay_first_tool_makes_only_current_round_available() {
         val waiting = assistant("new", true, emptyList())
         val list = listOf(old, waiting)
-        assertNull(processSwipeMessage(list, true))
+        assertEquals("new", processSwipeMessage(list, true)?.id)
         val merged = mergeStreamingOverlay(list, mapOf("new" to StreamingDelta("", listOf(tool), false, 7L)), 7L)
         assertEquals("new", processSwipeMessage(merged, true)?.id)
         val stale = mergeStreamingOverlay(list, mapOf("new" to StreamingDelta("", listOf(tool), false, 6L)), 7L)
-        assertNull(processSwipeMessage(stale, true))
+        assertEquals("new", processSwipeMessage(stale, true)?.id)
+        assertTrue("an old epoch must not contribute tools", stale.last().toolBlocks.isEmpty())
+        assertEquals(listOf("tool"), merged.last().toolBlocks.map { it.id })
     }
     @Test fun running_claim_with_only_completed_assistant_is_unavailable() {
         assertNull(processSwipeMessage(listOf(old), true))
@@ -132,9 +139,31 @@ class ChatProcessSwipeTest {
         val base = listOf(old, assistant("live", true, emptyList()), ChatMessage("q", "user", "queue", isQueued = true))
         val index = processSwipeRoundIndex(base)
         assertEquals(1, index)
-        assertNull(processSwipeMessage(base, true, index))
+        assertEquals("live", processSwipeMessage(base, true, index)?.id)
         val live = mergeStreamingOverlay(base, mapOf("live" to StreamingDelta("", listOf(tool), false, 7L)), 7L)
         assertEquals("live", processSwipeMessage(live, true, index)?.id)
+    }
+    @Test fun status_row_and_swipe_are_wired_to_the_shared_predicate() {
+        fun source(name: String): String {
+            val rel = "src/android/app/src/main/java/com/rikkaminis/app/ui/chat/$name"
+            var dir: File? = File(".").absoluteFile
+            while (dir != null) {
+                for (prefix in listOf("", "src/android/app/")) {
+                    val file = File(dir, prefix + rel)
+                    if (file.isFile) return file.readLines().filterNot {
+                        it.trimStart().let { line -> line.startsWith("//") || line.startsWith("*") || line.startsWith("/*") }
+                    }.joinToString("\n")
+                }
+                dir = dir.parentFile
+            }
+            error("cannot locate $name")
+        }
+        val row = source("ChatAssistantMessageUI.kt")
+        assertTrue(row.contains("processStatus.canOpenChatProcess(message.isStreaming)"))
+        assertFalse(row.contains("processStatus.hasDetails || message.isStreaming"))
+        val swipe = source("ChatProcessSwipe.kt")
+        assertTrue(swipe.contains("chatProcessStatus(it.toolBlocks, it.canShowProcessThinking()).canOpenChatProcess(it.isStreaming)"))
+        assertFalse(swipe.contains("chatProcessBlocks(it.toolBlocks, it.canShowProcessThinking()).isNotEmpty()"))
     }
     @Test fun completed_same_round_can_open_at_release() {
         val d = drag()

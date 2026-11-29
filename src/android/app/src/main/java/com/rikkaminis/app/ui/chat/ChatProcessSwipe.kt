@@ -29,7 +29,7 @@ internal fun processSwipeMessage(
     val current = messages.getOrNull(roundIndex)
     return current?.takeIf {
         it.role == "assistant" && (!running || it.isStreaming) &&
-            chatProcessBlocks(it.toolBlocks, it.canShowProcessThinking()).isNotEmpty()
+            chatProcessStatus(it.toolBlocks, it.canShowProcessThinking()).canOpenChatProcess(it.isStreaming)
     }
 }
 
