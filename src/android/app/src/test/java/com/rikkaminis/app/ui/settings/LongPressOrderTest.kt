@@ -183,7 +183,10 @@ class LongPressOrderTest {
         assertTrue(rows[0].contains("R.string.model_group_model_unavailable"))
         assertTrue(rows[0].contains("Icons.Default.Delete"))
         assertTrue(rows[1].contains("text = entry.model.displayName"))
-        assertTrue(rows[1].contains("Icons.Default.MoreVert"))
+        assertTrue(rows[1].contains("Icons.Default.Delete"))
+        assertTrue(rows[1].contains("IconButton(onClick = { entryToRemove = entryId })"))
+        assertTrue(rows[1].contains("R.string.model_group_detail_remove_from_group"))
+        assertFalse(rows[1].contains("Icons.Default.MoreVert"))
     }
 
     @Test
