@@ -3246,6 +3246,7 @@ fun ChatScreen(
                 // A single actual execution round, not the last round with useful tools.
                 // Structural index is stable across token updates and ignores queued prompts.
                 val processSwipeRound = remember(messages) { processSwipeRoundIndex(messages) }
+                val processSwipeEpoch = viewModel.currentStreamEpoch()
                 val processSwipeView = LocalView.current
                 val processSwipeLifecycle = LocalLifecycleOwner.current.lifecycle
                 val processSwipeDensity = LocalDensity.current
@@ -3808,10 +3809,14 @@ fun ChatScreen(
                         processSwipeHistory.ready(historyDrawerState.isClosed,
                             historyDrawerState.targetValue == DrawerValue.Closed,
                             historyDrawerState.isAnimationRunning, historyDrawerState.currentOffset)
-                    if (!available) null else {
-                        processSwipeMessage(mergedMessages, viewModel.isStreaming.value, processSwipeRound)?.let {
-                            ProcessSwipeTarget(viewModel.currentSessionId, viewModel.currentStreamEpoch(), it.id)
-                        }
+                    if (!available || processSwipeEpoch != viewModel.currentStreamEpoch()) null else {
+                        val candidate = processSwipeMessage(mergedMessages, viewModel.isStreaming.value, processSwipeRound)
+                        // uiMessages is asynchronously projected. Refuse a stale round
+                        // during the frame before a queued prompt/placeholder is rendered.
+                        val currentMessages = viewModel.messages.value
+                        val currentRound = processSwipeRoundIndex(currentMessages)
+                        if (candidate == null || currentMessages.getOrNull(currentRound)?.id != candidate.id) null
+                        else ProcessSwipeTarget(viewModel.currentSessionId, processSwipeEpoch, candidate.id)
                     }
                 }
                 Box(Modifier.processSwipe(
