@@ -90,6 +90,16 @@ class WorkerFinalizerReapDecisionTest {
         assertTrue(locked >= 0 && gen > locked && idle > gen && queue > idle && ack > queue && reap > ack)
     }
 
+    @Test fun final_reap_requires_a_real_process_and_cache_before_staging() {
+        val reap = body("selfReap", "private fun scheduleDeferredReap(")
+        val pid = reap.indexOf("val pid = android.os.Process.myPid()")
+        val guard = reap.indexOf("if (pid <= 0) return")
+        val cache = reap.indexOf("val cache = cacheDir ?: return")
+        val root = reap.indexOf("File(cache, StreamOwnership.STAGING_ROOT)")
+        assertTrue(pid >= 0 && guard > pid && cache > guard && root > cache)
+        assertTrue(reap.contains("android.os.Process.killProcess(pid)"))
+    }
+
     @Test fun final_reap_does_not_unlock_between_a_clear_scan_and_exit() {
         val reap = body("selfReap", "private fun scheduleDeferredReap(")
         val lock = reap.indexOf("ModelExecutionHandoff.tryLock(root)")

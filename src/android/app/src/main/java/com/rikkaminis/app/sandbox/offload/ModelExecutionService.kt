@@ -783,7 +783,12 @@ class ModelExecutionService : Service() {
     /** Last reap barrier covers published-but-not-yet-delivered starts, not just onStartCommand. */
     private fun selfReap() {
         check(Thread.holdsLock(lifecycleLock)) { "process reap requires the lifecycle lock" }
-        val root = File(cacheDir, StreamOwnership.STAGING_ROOT)
+        // Reaping requires a real process and an attached service's cache. Never
+        // turn a missing cache into a relative staging path or commit an exit.
+        val pid = android.os.Process.myPid()
+        if (pid <= 0) return
+        val cache = cacheDir ?: return
+        val root = File(cache, StreamOwnership.STAGING_ROOT)
         // A client may create the root between a missing-directory check and exit.
         // There is no unlocked kill path, including the first dispatch after a clear.
         if (!root.isDirectory && !root.mkdirs() && !root.isDirectory) return
@@ -809,7 +814,7 @@ class ModelExecutionService : Service() {
         }
         // After committing to exit only the OS releases the lock. Client recovery
         // still covers a stale ActivityManager ProcessRecord or an external kill.
-        android.os.Process.killProcess(android.os.Process.myPid())
+        android.os.Process.killProcess(pid)
         kotlin.system.exitProcess(0)
     }
 

@@ -12,8 +12,8 @@ import org.junit.Test
 
 /**
  * Invokes the real private Service methods on two receivers. CI's existing
- * returnDefaultValues Android jar makes killProcess a no-op; SELF_REAP in the
- * real per-run log observes the decision immediately before that platform leaf.
+ * returnDefaultValues Android jar provides no process identity or cache; SELF_REAP
+ * in the real per-run log observes the decision before the platform boundary.
  * No copied lifecycle predicate or live Android Service is used here.
  */
 class WorkerProcessOwnershipTest {
