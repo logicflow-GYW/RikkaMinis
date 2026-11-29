@@ -1873,4 +1873,8 @@
     <string name="scheduled_saved_disabled">Saved. The task is off — turn it on with the switch in the list.</string>
     <string name="scheduled_saved_global_off">Saved. The global scheduled-tasks switch is off — nothing runs until it is on.</string>
     <string name="provider_detail_refresh_catalog_failed">Refresh failed: %1$s</string>
+    <string name="runtime_limits_model_service_accept">Model service acceptance timeout</string>
+    <string name="runtime_limits_model_service_accept_desc">Maximum wait for the local model service to confirm acceptance. Excludes queueing, network response and generation. Applies to new requests only.</string>
+    <string name="runtime_limits_seconds_value">%1$d s</string>
+    <string name="model_service_not_accepted">The local model service did not confirm acceptance within %1$d seconds. Request stopped; retry manually.</string>
 </resources>

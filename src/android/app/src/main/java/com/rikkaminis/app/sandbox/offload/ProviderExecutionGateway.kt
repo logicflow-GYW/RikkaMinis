@@ -177,6 +177,11 @@ object ProviderExecutionGateway {
             return SendResult.Unavailable("result JSON unparseable")
         }
         val errorCode = obj.optString("error", "")
+        if (errorCode == ModelServiceAcceptance.ERROR) {
+            // Escape non-streaming fallback wrappers (notably compaction) before
+            // they can turn this LOCAL failure into another provider/run budget.
+            throw ModelServiceNotAcceptedException(obj.optString("message", ""), "non-streaming")
+        }
         if (errorCode.isNotEmpty()) {
             return SendResult.RemoteFailure(
                 code = errorCode,

@@ -243,6 +243,8 @@ object ChatStreamOffloadHandler {
         // Declared here for the same reason as the vars above: the finally
         // reads it, the throw site (inside withTimeoutOrNull) sets it.
         var deathCleanup = false
+        var acceptExpired = false
+        val acceptBudget = ModelServiceAcceptance.snapshot()
         val runId = ModelExecutionDispatcher.runIdOf(dir)
         var lastGrowAtMs = System.currentTimeMillis()
         // [generation-total-timeout] The client-side total-stream ceiling is the
@@ -290,19 +292,15 @@ object ChatStreamOffloadHandler {
                 throw RuntimeException("write stream request failed", e)
             }
 
+            val intent = Intent(context, ModelExecutionService::class.java).apply {
+                putExtra(ModelExecutionService.EXTRA_REQUEST_DIR, dir.absolutePath)
+                WorkerKeyHandoff.attachKey(this, apiKey)
+            }
             try {
-                val intent = Intent(context, ModelExecutionService::class.java).apply {
-                    putExtra(ModelExecutionService.EXTRA_REQUEST_DIR, dir.absolutePath)
-                    // [T-worker-key-intent-handoff] Streaming sibling of the
-                    // dispatcher's extra: a key replaced mid-session reaches
-                    // this request without waiting for the worker to die, so
-                    // the freshness abort (which only frees an idle worker)
-                    // never has to fire under multi-session load.
-                    WorkerKeyHandoff.attachKey(this, apiKey)
-                }
-                context.startService(intent)
-            } catch (e: Exception) {
-                throw RuntimeException("start model service failed", e)
+                ModelServiceAcceptance.publish(context, dir, intent, acceptBudget, recovery = false)
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) {
+                Log.w(TAG, "start not accepted runId=$runId type=${e.javaClass.simpleName}")
             }
 
             val timedOut = withTimeoutOrNull(streamTimeoutMs + queueExtensionMs) {
@@ -373,6 +371,30 @@ object ChatStreamOffloadHandler {
                                 // No complete line yet — keep polling; lastRead unchanged.
                             }
                         }
+                    }
+                    when (acceptBudget.decide(
+                        dir.name,
+                        finished = terminalSeen || File(dir, ModelExecutionMailbox.FILE_RESULT).isFile || ModelExecutionRunDir.terminalPresent(dir),
+                        accepted = ModelExecutionHandoff.accepted(dir),
+                        hasOutput = emittedChunks,
+                    )) {
+                        ModelServiceAcceptBudget.Action.EXPIRED -> {
+                            // A frame/result racing the last read must win over timeout.
+                            if (streamFile.length() > lastRead || File(dir, ModelExecutionMailbox.FILE_RESULT).isFile || ModelExecutionHandoff.accepted(dir)) continue
+                            ensureActive()
+                            ModelExecutionMailbox.writeCancel(dir)
+                            acceptExpired = true
+                            Log.w(TAG, "accept expired runId=$runId elapsed=${acceptBudget.elapsedMs()}ms redispatch=${acceptBudget.redispatches()}")
+                            throw ModelServiceAcceptance.failure(context, acceptBudget, runId ?: dir.name)
+                        }
+                        ModelServiceAcceptBudget.Action.REDISPATCH -> {
+                            try {
+                                val sent = ModelServiceAcceptance.publish(context, dir, intent, acceptBudget, recovery = true)
+                                Log.i(TAG, "accept recovery runId=$runId elapsed=${acceptBudget.elapsedMs()}ms sent=$sent redispatch=1")
+                            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                            catch (e: Exception) { Log.w(TAG, "accept recovery refused runId=$runId type=${e.javaClass.simpleName}") }
+                        }
+                        else -> Unit
                     }
                     // [P1-1 stream-idle-stall] First chunk arrived, then the
                     // stream went completely silent. The worker-death check
@@ -529,7 +551,9 @@ object ChatStreamOffloadHandler {
                         }
                     },
                     cleanup = {
-                        awaitTerminalAndWorkerExitThenDelete(
+                        // Unaccepted runs have no ACK barrier to wait for. Keep their cancel
+                        // tombstone for a late intent; do not append cleanup time to the budget.
+                        if (!acceptExpired) awaitTerminalAndWorkerExitThenDelete(
                             context, dir, runId,
                             requireTranscriptCommit = doneSeen && !userCancelled &&
                                 commitHandle != null,

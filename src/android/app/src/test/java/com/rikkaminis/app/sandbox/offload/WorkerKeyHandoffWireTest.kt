@@ -50,6 +50,22 @@ class WorkerKeyHandoffWireTest {
         assertDispatchAttaches(read(streamPath))
     }
 
+    /**
+     * [fix/model-worker-accept-1129] Neg control for the new dispatch seam: an
+     * Intent with the key that is NOT the one published must still be rejected.
+     */
+    @Test
+    fun `a publish of a different Intent is rejected`() {
+        val mutated = read(dispatcherPath).replace(
+            "ModelServiceAcceptance.publish(context, dir, intent,",
+            "ModelServiceAcceptance.publish(context, dir, otherIntent,",
+        )
+        assertFalse(
+            "predicate accepted a publish that does not carry the keyed Intent",
+            attachesKey(codeOnly(mutated)),
+        )
+    }
+
     /** Neg control: the same predicate must reject a source without the attach. */
     @Test
     fun `a dispatch site without the attach is rejected`() {
@@ -176,11 +192,18 @@ class WorkerKeyHandoffWireTest {
 
     private fun attachesKey(code: String): Boolean {
         val dirExtra = code.indexOf("putExtra(ModelExecutionService.EXTRA_REQUEST_DIR")
-        val attach = code.indexOf("WorkerKeyHandoff.attachKey(this, apiKey)")
-        val start = code.indexOf("startService(intent)", dirExtra.coerceAtLeast(0))
-        if (dirExtra < 0 || attach < 0 || start < 0) return false
-        // Same Intent construction, and before the dispatch actually fires.
-        return attach in (dirExtra + 1) until start && (start - dirExtra) < 1_200
+        if (dirExtra < 0) return false
+        // The attach must belong to THIS Intent block, not to some earlier one.
+        val attach = code.indexOf("WorkerKeyHandoff.attachKey(this, apiKey)", dirExtra)
+        if (attach < 0) return false
+        // [fix/model-worker-accept-1129] Dispatch now goes through the shared
+        // acceptance gate, which starts the service itself. The invariant is
+        // unchanged and still enforced by identity: the SAME `intent` that got
+        // the key is the one handed to the dispatcher.
+        val publish = code.indexOf("ModelServiceAcceptance.publish(context, dir, intent,", attach)
+        val legacyStart = code.indexOf("startService(intent)", attach)
+        val dispatch = listOf(publish, legacyStart).filter { it > attach }.minOrNull() ?: return false
+        return dispatch - dirExtra < 1_500
     }
 
     private fun countOf(hay: String, needle: String): Int {

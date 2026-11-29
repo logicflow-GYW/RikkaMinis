@@ -191,6 +191,7 @@ class ModelExecutionService : Service() {
          * uses this lock.
          */
         private val lifecycleLock = Any()
+        private val deferredReapScheduled = AtomicBoolean(false)
 
         /** TF-H: number of requests enqueued waiting on the execution mutex. */
         private val queuedRequests = AtomicInteger(0)
@@ -256,6 +257,12 @@ class ModelExecutionService : Service() {
             return START_NOT_STICKY
         }
 
+        // Atomic across duplicate intents and worker generations. Never take over a claim:
+        // a dead owner may already have entered the provider before its heartbeat became visible.
+        if (!ModelExecutionHandoff.tryClaim(dir)) {
+            Log.i(TAG, "delivery ignored: cancelled/terminal/claimed runId=${runIdOf(dir)}")
+            return START_NOT_STICKY
+        }
         val runId = runIdOf(dir) ?: ""
         // [feat/provider-exec-concurrency] Bounded queue admission. The slot
         // pool bounds CONCURRENT execution, but without an admission bound the
@@ -395,6 +402,10 @@ class ModelExecutionService : Service() {
                         "uid=${procState.identity?.uid} startTicks=${procState.identity?.procStartTicks}",
                 )
 
+                // Acceptance is published BEFORE waiting for a provider slot. A claim alone
+                // is never an ACK: this run-bound identity plus a fresh beat is required.
+                ModelExecutionRunDir.touchLivenessBeat(dir)
+                if (File(dir, CANCEL_FILE).isFile) throw ModelExecutionStopException()
                 // [feat/provider-exec-concurrency] Queue observability (A):
                 // publish the queue position BEFORE blocking on the slot, and
                 // keep it fresh while waiting. A streaming client reads this
@@ -750,10 +761,46 @@ class ModelExecutionService : Service() {
         }
     }
 
-    /** Kill our own process — only ever called after quiescence confirmation. */
+    /** Last reap barrier covers published-but-not-yet-delivered starts, not just onStartCommand. */
     private fun selfReap() {
         check(Thread.holdsLock(lifecycleLock)) { "process reap requires the lifecycle lock" }
-        runCatching { android.os.Process.killProcess(android.os.Process.myPid()) }
+        val root = File(cacheDir, StreamOwnership.STAGING_ROOT)
+        if (!root.isDirectory) {
+            // Nothing can be published into a missing staging root: no window to close.
+            android.os.Process.killProcess(android.os.Process.myPid())
+            return
+        }
+        val lease = runCatching { ModelExecutionHandoff.tryLock(root) }.getOrNull()
+        if (lease == null) { scheduleDeferredReap(); return }
+        try {
+            if (ModelExecutionHandoff.hasUnacceptedRun(root, android.os.SystemClock.elapsedRealtime())) {
+                Log.i(TAG, "reap deferred: unaccepted published run")
+                lease.close()
+                scheduleDeferredReap()
+                return
+            }
+            // Do NOT close before the kernel terminates us: publishers acquire the same
+            // lock before startService and must never deliver to a process between scan/kill.
+            android.os.Process.killProcess(android.os.Process.myPid())
+            kotlin.system.exitProcess(0) // never explicitly unlock a process already committed to exit
+        } catch (t: Throwable) {
+            lease.close()
+            Log.w(TAG, "reap deferred: handoff check failed (${t.javaClass.simpleName})")
+        }
+    }
+
+    /** Recheck after publication/acceptance/cancellation; one process-wide timer, never a stale kill. */
+    private fun scheduleDeferredReap() {
+        if (!deferredReapScheduled.compareAndSet(false, true)) return
+        Thread {
+            try { Thread.sleep(200) } catch (_: InterruptedException) { return@Thread }
+            finally { deferredReapScheduled.set(false) }
+            synchronized(lifecycleLock) {
+                if (activeRequests.get() == 0 && queuedRequests.get() == 0 && pendingAckTokens.isEmpty()) {
+                    selfReap()
+                }
+            }
+        }.apply { isDaemon = true; name = "model-reap-handoff" }.start()
     }
 
     /** Max time the stale-key poison reap watchdog waits for concurrent runs to

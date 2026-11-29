@@ -1767,4 +1767,8 @@
     <string name="scheduled_saved_disabled">保存しました。タスクは無効です — 一覧のスイッチで有効にしてください。</string>
     <string name="scheduled_saved_global_off">保存しました。スケジュールタスクの全体スイッチがオフです — オンにしないと実行されません。</string>
     <string name="provider_detail_refresh_catalog_failed">更新に失敗しました: %1$s</string>
+    <string name="runtime_limits_model_service_accept">モデルサービス受付タイムアウト</string>
+    <string name="runtime_limits_model_service_accept_desc">端末のモデルサービスが受付を確認するまでの待機上限です。キュー、ネットワーク応答、生成時間は含みません。新しいリクエストのみ対象です。</string>
+    <string name="runtime_limits_seconds_value">%1$d 秒</string>
+    <string name="model_service_not_accepted">端末のモデルサービスが %1$d 秒以内に受付を確認しませんでした。リクエストを停止しました。手動で再試行してください。</string>
 </resources>

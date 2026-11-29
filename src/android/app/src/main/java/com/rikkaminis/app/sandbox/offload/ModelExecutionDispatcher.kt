@@ -13,6 +13,7 @@ import com.rikkaminis.app.data.model.ThinkingLevel
 import com.rikkaminis.app.provider.thinking.ThinkingRuleCoding
 import com.rikkaminis.app.provider.thinking.ThinkingRuleResolver
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
@@ -356,9 +357,10 @@ object ModelExecutionDispatcher {
         // codes are written BEFORE any provider call, which is why they may be
         // retried while a timeout may not (the invariant is documented on
         // ModelExecutionRetryPolicy, not re-derived here).
+        val acceptBudget = ModelServiceAcceptance.snapshot()
         val outcome = dispatchWithRetry(
             attempt = {
-                val one = dispatchOnce(context, requestJson, apiKey)
+                val one = dispatchOnce(context, requestJson, apiKey, acceptBudget)
                 ModelDispatchAttempt(one.result, one.workerDied)
             },
             onRetry = { attemptsMade, errorCode, delayMs ->
@@ -378,6 +380,7 @@ object ModelExecutionDispatcher {
         context: Context,
         requestJson: String,
         apiKey: String = "",
+        acceptBudget: ModelServiceAcceptBudget,
     ): DispatchOutcome {
         val dir = try {
             val root = File(context.cacheDir, STAGING_ROOT)
@@ -397,22 +400,19 @@ object ModelExecutionDispatcher {
             return DispatchOutcome(null, false)
         }
 
+        val intent = Intent(context, ModelExecutionService::class.java).apply {
+            putExtra(ModelExecutionService.EXTRA_REQUEST_DIR, dir.absolutePath)
+            WorkerKeyHandoff.attachKey(this, apiKey)
+        }
         try {
-            val intent = Intent(context, ModelExecutionService::class.java).apply {
-                putExtra(ModelExecutionService.EXTRA_REQUEST_DIR, dir.absolutePath)
-                // [T-worker-key-intent-handoff] The worker's prefs map is frozen
-                // at process birth, so the key it would read there can be the
-                // quota-exhausted one the user just replaced. Carry the current
-                // key on the Intent (Binder/RAM — never disk) so this request
-                // needs no process handoff at all. Resolved by the caller: the
-                // gateway holds the instance, this layer only sees the bundle.
-                WorkerKeyHandoff.attachKey(this, apiKey)
-            }
-            context.startService(intent)
+            ModelServiceAcceptance.publish(context, dir, intent, acceptBudget, recovery = false)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            ModelExecutionMailbox.writeCancel(dir)
+            throw e
         } catch (e: Exception) {
-            Log.w(TAG, "startService failed: ${e.message}")
-            logDispatchFailure(dir)
-            return DispatchOutcome(null, false)
+            // A refused/lost start is not acceptance. Keep the same run for one
+            // foreground recovery, never fabricate a fresh request identity.
+            Log.w(TAG, "start not accepted runId=${dir.name} type=${e.javaClass.simpleName}")
         }
 
         // Poll for the result file.
@@ -436,10 +436,15 @@ object ModelExecutionDispatcher {
         // arrives while THAT block settles a finished run must not shove a
         // second `cancel` at a worker that already produced its result.
         var pollFinished = false
+        var acceptExpired = false
         try {
             val result: String? = withTimeoutOrNull(REQUEST_TIMEOUT_MS) {
                 var read: String? = null
                 while (true) {
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    if (NativeOffloadServer.currentCallContext()?.isCancelled == true) {
+                        throw kotlinx.coroutines.CancellationException("model call cancelled")
+                    }
                     if (resultFile.exists()) {
                         read = try {
                             resultFile.readText()
@@ -448,6 +453,31 @@ object ModelExecutionDispatcher {
                             null
                         }
                         break
+                    }
+                    when (acceptBudget.decide(
+                        dir.name,
+                        finished = resultFile.isFile || ModelExecutionRunDir.terminalPresent(dir),
+                        accepted = ModelExecutionHandoff.accepted(dir),
+                        hasOutput = false,
+                    )) {
+                        ModelServiceAcceptBudget.Action.EXPIRED -> {
+                            // Re-read result at the deadline boundary before closing this run.
+                            if (resultFile.isFile) continue
+                            ModelExecutionMailbox.writeCancel(dir)
+                            acceptExpired = true
+                            val failure = ModelServiceAcceptance.failure(context, acceptBudget, dir.name)
+                            read = ModelServiceAcceptance.expiredResultJson(failure.message.orEmpty())
+                            Log.w(TAG, "accept expired runId=${dir.name} elapsed=${acceptBudget.elapsedMs()}ms redispatch=${acceptBudget.redispatches()}")
+                            break
+                        }
+                        ModelServiceAcceptBudget.Action.REDISPATCH -> {
+                            try {
+                                val sent = ModelServiceAcceptance.publish(context, dir, intent, acceptBudget, recovery = true)
+                                Log.i(TAG, "accept recovery runId=${dir.name} elapsed=${acceptBudget.elapsedMs()}ms sent=$sent redispatch=1")
+                            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                            catch (e: Exception) { Log.w(TAG, "accept recovery refused runId=${dir.name} type=${e.javaClass.simpleName}") }
+                        }
+                        else -> Unit
                     }
                     // [T-stale-apikey-worker-cache] Fast worker-death short-circuit:
                     // the worker beat at least once (it accepted this request) and
@@ -466,6 +496,8 @@ object ModelExecutionDispatcher {
                 read
             }
             pollFinished = true
+            // No worker acceptance: cancel is durable, do not burn ACK/reap waits or retry.
+            if (acceptExpired) return DispatchOutcome(result, false)
 
             if (result != null) {
                 // [TF-B ack] Tell the worker we consumed the result so it can

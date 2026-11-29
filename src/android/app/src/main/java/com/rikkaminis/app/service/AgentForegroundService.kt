@@ -106,6 +106,14 @@ class AgentForegroundService : Service() {
          *   is nothing to refresh (caller must not fall back to a start while
          *   invisible — that is the crash this guards).
          */
+        /** Dispatch only through an ALREADY foreground instance; never starts a new FGS. */
+        fun startWorkerIfForeground(intent: Intent): Boolean {
+            val instance = liveInstance ?: return false
+            if (!instance.foregroundStarted) return false
+            instance.startService(intent)
+            return true
+        }
+
         fun refreshIfRunning(sessionCount: Int, toolStatus: String): Boolean {
             val instance = liveInstance ?: return false
             if (!instance.foregroundStarted) return false
