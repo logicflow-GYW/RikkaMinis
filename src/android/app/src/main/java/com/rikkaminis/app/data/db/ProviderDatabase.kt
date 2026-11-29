@@ -36,7 +36,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ProviderConfigMetaEntity::class,
         ProviderThinkingRuleEntity::class,
     ],
-    version = 11,
+    version = 12,
     exportSchema = false,
 )
 abstract class ProviderDatabase : RoomDatabase() {
@@ -279,6 +279,40 @@ abstract class ProviderDatabase : RoomDatabase() {
             }
         }
 
+        /** Retire cost metadata without decoding or rewriting any surviving row blob. */
+        val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("""
+                    CREATE TABLE provider_model_entries_new (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        provider_instance_id TEXT NOT NULL,
+                        base_model_json TEXT NOT NULL,
+                        overrides_json TEXT,
+                        is_custom INTEGER NOT NULL,
+                        is_hidden INTEGER NOT NULL,
+                        sort_order INTEGER NOT NULL,
+                        user_modified_at INTEGER,
+                        FOREIGN KEY(provider_instance_id) REFERENCES provider_instances(id)
+                            ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                """.trimIndent())
+                db.execSQL("""
+                    INSERT INTO provider_model_entries_new (
+                        id, provider_instance_id, base_model_json, overrides_json,
+                        is_custom, is_hidden, sort_order, user_modified_at
+                    )
+                    SELECT id, provider_instance_id, base_model_json, overrides_json,
+                        is_custom, is_hidden, sort_order, user_modified_at
+                    FROM provider_model_entries
+                """.trimIndent())
+                db.execSQL("DROP TABLE provider_model_entries")
+                db.execSQL("ALTER TABLE provider_model_entries_new RENAME TO provider_model_entries")
+                db.execSQL("CREATE INDEX index_provider_model_entries_provider_instance_id ON provider_model_entries(provider_instance_id)")
+                // Preserve the visible member order and every other group default.
+                db.execSQL("UPDATE provider_model_groups SET strategy = 'fallback' WHERE strategy = 'cheapestFirst'")
+            }
+        }
+
         fun getInstance(context: Context): ProviderDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -286,7 +320,7 @@ abstract class ProviderDatabase : RoomDatabase() {
                     ProviderDatabase::class.java,
                     "provider.db",
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12)
                     .build()
                     .also { INSTANCE = it }
             }

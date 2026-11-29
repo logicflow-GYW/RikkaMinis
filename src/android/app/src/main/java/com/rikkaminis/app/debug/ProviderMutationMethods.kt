@@ -903,10 +903,9 @@ internal object ProviderMutationMethods {
     internal fun parseStrategy(s: String): RoutingStrategy = when (val raw = s.trim()) {
         "fallback" -> RoutingStrategy.fallback
         "loadBalance" -> RoutingStrategy.loadBalance
-        "cheapestFirst" -> RoutingStrategy.cheapestFirst
         else -> throw RPCException(
             -32602,
-            "strategy must be fallback | loadBalance | cheapestFirst (got '$raw')",
+            "strategy must be fallback | loadBalance (got '$raw')",
         )
     }
 

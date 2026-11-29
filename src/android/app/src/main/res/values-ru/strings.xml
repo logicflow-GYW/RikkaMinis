@@ -1242,14 +1242,6 @@
     <string name="backup_export_incomplete">Предупреждение: %1$d полей не удалось прочитать — резервная копия может быть неполной.</string>
     <string name="code_expand">Развернуть %1$d строк</string>
     <string name="code_collapse">Свернуть</string>
-    <string name="model_group_detail_cheapest_first">Cheapest first</string>
-    <string name="model_group_routing_cheapestfirst_footer">Pick the cheapest usable member first (by cost tier), then fall back to the next cheapest.</string>
-    <string name="model_group_detail_cost_tier">Cost tier</string>
-    <string name="model_group_cost_tier_unannotated">Unannotated</string>
-    <string name="model_group_cost_tier_free">Free</string>
-    <string name="model_group_cost_tier_cheap">Cheap</string>
-    <string name="model_group_cost_tier_normal">Normal</string>
-    <string name="model_group_cost_tier_expensive">Expensive</string>
     <!-- i18n-hardening-A -->
     <string name="sysmsg_memory_writes_on">Запись в память включена (чтение не затронуто).</string>
     <string name="sysmsg_memory_writes_off">Запись в память отключена (чтение не затронуто).</string>
