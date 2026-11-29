@@ -44,6 +44,16 @@ class RetiredCostWiringTest {
         assertTrue(ui.contains("reorderAccessibilityActions("))
     }
 
+    @Test fun newWriteSchemaAndBothWritePathsRejectRetiredStrategy() {
+        val collection = source("config/collections/GroupsCollection.kt")
+        assertTrue(collection.contains("ConfigSchema.StrEnum(listOf(\"fallback\", \"loadBalance\"))"))
+        assertFalse(collection.contains("cheapestFirst"))
+        assertEquals(3, Regex("parseWritableStrategy\\(").findAll(collection).count())
+        val debug = source("debug/ProviderMutationMethods.kt")
+        assertFalse(debug.contains("cheapestFirst"))
+        assertEquals(3, Regex("parseStrategy\\(").findAll(debug).count())
+    }
+
     @Test fun liveRoutingAndExportHaveNoRetiredInputs() {
         for (file in listOf("data/model/ProviderConfig.kt", "data/routing/GroupRouter.kt",
             "data/db/ProviderConfigMapping.kt", "ui/chat/ChatModelRouting.kt")) {
