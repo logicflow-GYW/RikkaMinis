@@ -493,23 +493,35 @@ class ProviderRepository internal constructor(
             // decision itself is unchanged; what changed is that the mirror can
             // no longer be older than the DB (see persistToDbAndMirror), which
             // is the premise "mismatch ⇒ the mirror is fresher" rests on.
+            // If the previous launch recorded the projected hash before the mirror commit,
+            // the old mirror is still equivalent after removing just the retired fields.
+            val retiredMirror = rawJson?.let(::normalizeRetiredCostMirror)
+            val retiredHash = retiredMirror?.let(::hashJsonMirror)
             val source = decideConfigSource(
                 hasDbConfig = true,
                 hasMirror = rawJson != null,
-                liveHashMatchesStored = liveHash != null && liveHash == dbHashStored,
+                liveHashMatchesStored = dbHashStored != null &&
+                    (liveHash == dbHashStored || retiredHash == dbHashStored),
             )
             if (source == ConfigLoadSource.DB) {
-                // Room migration cannot rewrite SharedPreferences. Even a matching
-                // old hash may name a pre-retirement mirror; normalize it through
-                // the same guarded writer, never the startup empty placeholder.
-                if (rawJson != null && needsRetiredCostRewrite(rawJson)) {
-                    runCatching { persistToDbAndMirror(dbConfig) }
-                        .onSuccess { persisted ->
-                            if (persisted.write != ConfigWrite.BOTH) {
-                                android.util.Log.w("ProviderRepo", "[ProviderStore] legacy mirror normalization incomplete: ${persisted.write}")
-                            }
+                if (rawJson != null && retiredMirror != null && retiredHash != null) {
+                    // Room has already migrated the rows. Do not re-encode its decoded
+                    // configuration: even unreadable/unrecognized data must stay put.
+                    acknowledgedMirror = Result.success(rawJson)
+                    runCatching {
+                        if (retiredHash != dbHashStored) {
+                            providerDao.upsertMeta(listOf(
+                                ProviderConfigMetaEntity(ProviderConfigMetaKeys.JSON_SYNC_HASH, retiredHash),
+                            ))
                         }
-                        .onFailure { android.util.Log.w("ProviderRepo", "[ProviderStore] legacy mirror normalization failed", it) }
+                        if (prefs.edit().putString("config", retiredMirror).commit() &&
+                            prefs.getString("config", null) == retiredMirror
+                        ) {
+                            acknowledgedMirror = Result.success(retiredMirror)
+                        } else {
+                            android.util.Log.w("ProviderRepo", "[ProviderStore] legacy mirror normalization not confirmed")
+                        }
+                    }.onFailure { android.util.Log.w("ProviderRepo", "[ProviderStore] legacy mirror normalization failed", it) }
                 }
                 return dbConfig
             }
@@ -3899,17 +3911,3 @@ internal fun decideCompactPinCleanup(pinEntryId: String, removedEntryIds: Collec
  */
 internal fun decideStaleRefCleanup(ref: String?, removedEntryIds: Collection<String>): Boolean =
     ref != null && removedEntryIds.contains(ref)
-
-/** Read compatibility only: old mirrors are normalized after a successful load. */
-internal fun needsRetiredCostRewrite(raw: String): Boolean = runCatching {
-    val root = kotlinx.serialization.json.Json.parseToJsonElement(raw)
-        as? kotlinx.serialization.json.JsonObject ?: return@runCatching false
-    val entries = root["modelEntries"] as? kotlinx.serialization.json.JsonArray
-    val groups = root["modelGroups"] as? kotlinx.serialization.json.JsonArray
-    entries?.any { (it as? kotlinx.serialization.json.JsonObject)?.containsKey("costTier") == true } == true ||
-        groups?.any {
-            val value = (it as? kotlinx.serialization.json.JsonObject)?.get("strategy")
-                as? kotlinx.serialization.json.JsonPrimitive
-            value?.content == "cheapestFirst"
-        } == true
-}.getOrDefault(false)

@@ -108,6 +108,21 @@ class ModelExecutionAbandonedPollTest {
         assertTrue("An accepted worker that dies must still exit this poll immediately", exits)
     }
 
+    @Test
+    fun `one settings snapshot stays outside the policy while each real attempt starts its own clock`() {
+        val code = stripComments(readRepoFile(
+            "app/src/main/java/com/rikkaminis/app/sandbox/offload/ModelExecutionDispatcher.kt",
+        ))
+        val start = code.substringAfter("suspend fun dispatch(context:", "").substringBefore("private suspend fun dispatchOnce(")
+        val snapshot = start.indexOf("ModelServiceAcceptance.snapshot()")
+        val policy = start.indexOf("dispatchWithRetry(")
+        val attempt = start.indexOf("attempt = {", policy)
+        val timer = start.indexOf("acceptBudget.beginNewRun()", attempt)
+        val dispatch = start.indexOf("dispatchOnce(context, requestJson, apiKey, acceptBudget, isCancelled)", attempt)
+        assertTrue(snapshot >= 0 && policy > snapshot && attempt > policy && timer > attempt && dispatch > timer)
+        assertTrue(dispatch < start.indexOf("onRetry =", attempt))
+    }
+
     // ── helpers ──────────────────────────────────────────────────────────
 
     private fun repoRoot(): File {

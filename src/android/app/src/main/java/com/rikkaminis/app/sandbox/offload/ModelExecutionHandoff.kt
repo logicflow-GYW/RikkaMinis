@@ -90,13 +90,19 @@ object ModelExecutionHandoff {
             File(dir, CLAIM).isFile && ModelExecutionRunDir.beatAlive(dir)
 }
 
-/** Immutable per-logical-request settings snapshot; same budget across a recovery and typed retries. */
+/** Per-logical-request settings snapshot and recovery allowance; the deadline belongs to one run. */
 class ModelServiceAcceptBudget(val timeoutMs: Long, private val nowMs: () -> Long) {
-    private val startedMs = nowMs()
-    val deadlineMs: Long = startedMs + timeoutMs
+    private var startedMs = nowMs()
+    val deadlineMs: Long get() = startedMs + timeoutMs
     private var redispatched = false
     private var acceptedRun: String? = null
     enum class Action { WAIT, ACCEPTED, REDISPATCH, EXPIRED, FINISHED }
+
+    /** Only for a new run authorized by the existing typed/death retry policy, never for a re-delivery. */
+    internal fun beginNewRun() {
+        startedMs = nowMs()
+        acceptedRun = null
+    }
 
     fun elapsedMs(): Long = (nowMs() - startedMs).coerceAtLeast(0)
     fun expired(): Boolean = nowMs() >= deadlineMs

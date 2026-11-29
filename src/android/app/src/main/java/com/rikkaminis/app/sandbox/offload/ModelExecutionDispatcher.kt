@@ -364,6 +364,9 @@ object ModelExecutionDispatcher {
         val outcome = dispatchWithRetry(
             attempt = {
                 val one = withContext(Dispatchers.IO) {
+                    // Only the existing typed-rejection/death policy can authorize another
+                    // run here. A timed-out unaccepted run never reaches this arm again.
+                    acceptBudget.beginNewRun()
                     dispatchOnce(context, requestJson, apiKey, acceptBudget, isCancelled)
                 }
                 ModelDispatchAttempt(one.result, one.workerDied)

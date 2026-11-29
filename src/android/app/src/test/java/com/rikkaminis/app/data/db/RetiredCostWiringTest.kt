@@ -63,8 +63,13 @@ class RetiredCostWiringTest {
         assertFalse(repo.contains("entry.costTier"))
         assertFalse(repo.contains("prior?.costTier"))
         assertFalse(source("backup/OpenMinisBackupCompat.kt").contains("mo.put(\"costTier\""))
-        assertTrue(repo.contains("needsRetiredCostRewrite(rawJson)"))
-        assertTrue(repo.contains("runCatching { persistToDbAndMirror(dbConfig) }"))
-        assertTrue(repo.contains("persisted.write != ConfigWrite.BOTH"))
+        val start = repo.substringAfter("if (source == ConfigLoadSource.DB) {", "")
+            .substringBefore("return dbConfig")
+        val hash = start.indexOf("providerDao.upsertMeta(")
+        val mirror = start.indexOf("prefs.edit().putString(\"config\", retiredMirror).commit()")
+        assertTrue("hash first; a restart recognizes either equivalent mirror", hash >= 0 && mirror > hash)
+        assertTrue(start.contains("prefs.getString(\"config\", null) == retiredMirror"))
+        assertFalse("matching legacy mirror must never rewrite Room rows", start.contains("persistToDbAndMirror("))
+        assertTrue(repo.contains("liveHash == dbHashStored || retiredHash == dbHashStored"))
     }
 }

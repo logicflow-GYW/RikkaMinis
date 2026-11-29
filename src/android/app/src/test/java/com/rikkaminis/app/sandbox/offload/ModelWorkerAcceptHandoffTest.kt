@@ -242,6 +242,25 @@ class ModelWorkerAcceptHandoffTest {
     }
 
     @Test
+    fun `legitimate new run starts a deadline but preserves the spent recovery allowance`() {
+        var now = 0L
+        val b = ModelServiceAcceptBudget(30_000L) { now }
+        now = 15_000L
+        assertEquals(ModelServiceAcceptBudget.Action.REDISPATCH, b.decide("first", false, false, false))
+        now = 15_100L
+        assertEquals(ModelServiceAcceptBudget.Action.ACCEPTED, b.decide("first", false, true, false))
+        now = 50_000L
+        b.beginNewRun()
+        assertEquals(80_000L, b.deadlineMs)
+        assertEquals(1, b.redispatches())
+        assertTrue(b.needsAcceptance("first"))
+        now = 65_000L
+        assertEquals(ModelServiceAcceptBudget.Action.WAIT, b.decide("next", false, false, false))
+        now = 80_000L
+        assertEquals(ModelServiceAcceptBudget.Action.EXPIRED, b.decide("next", false, false, false))
+    }
+
+    @Test
     fun `the two ends of the range behave as bounded windows`() {
         for (sec in listOf(5L, 60L)) {
             var now = 0L

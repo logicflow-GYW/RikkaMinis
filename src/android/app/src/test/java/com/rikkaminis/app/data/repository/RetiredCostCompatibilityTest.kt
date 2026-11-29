@@ -30,7 +30,7 @@ class RetiredCostCompatibilityTest {
         val encoded = json.encodeToString(cfg)
         assertFalse(encoded.contains("costTier"))
         assertFalse(encoded.contains("cheapestFirst"))
-        assertFalse(needsRetiredCostRewrite(encoded))
+        assertNull(normalizeRetiredCostMirror(encoded))
     }
 
     @Test fun onlyTwoLiveStrategiesExist() {
@@ -63,11 +63,17 @@ class RetiredCostCompatibilityTest {
         assertEquals("local", absent.id)
     }
 
-    @Test fun retiredMirrorDetectionIsStructuralNotAStringSearch() {
-        assertTrue(needsRetiredCostRewrite(legacy))
-        assertTrue(needsRetiredCostRewrite("""{"modelEntries":[{"costTier":null}]}"""))
-        assertFalse(needsRetiredCostRewrite("""{"modelGroups":[{"name":"cheapestFirst"}]}"""))
-        assertFalse(needsRetiredCostRewrite("not-json"))
+    @Test fun retiredMirrorNormalizationIsStructuralAndPreservesOtherData() {
+        val old = """{"future":[1],"modelEntries":[{"costTier":null,"future":{"costTier":4}},"opaque"],"modelGroups":[{"strategy":"cheapestFirst","name":"cheapestFirst"},{"strategy":"loadBalance"}]}"""
+        val expected = """{"future":[1],"modelEntries":[{"future":{"costTier":4}},"opaque"],"modelGroups":[{"strategy":"fallback","name":"cheapestFirst"},{"strategy":"loadBalance"}]}"""
+        assertEquals(expected, normalizeRetiredCostMirror(old))
+        assertEquals(
+            """{"modelEntries":[{}],"modelGroups":[{"strategy":"fallback"}]}""",
+            normalizeRetiredCostMirror("""{"modelEntries":[{"\u0063ostTier":0}],"modelGroups":[{"strategy":"cheap\u0065stFirst"}]}"""),
+        )
+        assertNull(normalizeRetiredCostMirror(expected))
+        assertNull(normalizeRetiredCostMirror("""{"modelGroups":[{"name":"cheapestFirst"}]}"""))
+        assertNull(normalizeRetiredCostMirror("not-json"))
     }
 
     @Test fun normalizedMirrorAndHashSurviveRestart() {
@@ -85,7 +91,7 @@ class RetiredCostCompatibilityTest {
     @Test fun rejectedMirrorDoesNotClaimTheIntendedHash() {
         val canonical = json.encodeToString(json.decodeFromString<ProviderConfig>(legacy))
         assertEquals(hashJsonMirror(legacy), decideSyncHash(canonical, legacy))
-        assertTrue(needsRetiredCostRewrite(legacy))
+        assertNotNull(normalizeRetiredCostMirror(legacy))
         assertNull(decideSyncHash(canonical, null))
     }
 
