@@ -102,8 +102,10 @@ class ModelExecutionAbandonedPollTest {
                 "app/src/main/java/com/rikkaminis/app/sandbox/offload/ModelExecutionDispatcher.kt",
             ),
         )
-        assertTrue(code.contains("workerDied = true"))
-        assertTrue(code.contains("if (workerDiedWithoutResult(dir))"))
+        val gate = "if (acceptAction == ModelServiceAcceptBudget.Action.ACCEPTED && workerDiedWithoutResult(dir)) {"
+        val arm = code.substringAfter(gate, "").substringBefore("\n                    }")
+        val exits = arm.lineSequence().map(String::trim).windowed(2).any { it == listOf("workerDied = true", "break") }
+        assertTrue("An accepted worker that dies must still exit this poll immediately", exits)
     }
 
     // ── helpers ──────────────────────────────────────────────────────────

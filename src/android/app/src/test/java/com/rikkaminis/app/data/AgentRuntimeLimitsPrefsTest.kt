@@ -48,6 +48,12 @@ class AgentRuntimeLimitsPrefsTest {
         assertEquals(6, p.PROVIDER_SLOTS_DEFAULT)          // ProviderExecSlotPolicy.MAX_CONCURRENT_PROVIDER_RUNS
         assertEquals(12, p.PROVIDER_SLOTS_MAX)
         assertEquals(6, p.QUEUE_ADMISSION_DEFAULT)         // ProviderExecSlotPolicy.MAX_QUEUED_REQUESTS
+        // [fix/model-worker-accept-1129] User-decided local acceptance window:
+        // 30 s default (measured cold start max 231 ms on one device), 5..60 s,
+        // integer seconds, no off switch.
+        assertEquals(30, p.MODEL_SERVICE_ACCEPT_TIMEOUT_DEFAULT_SEC)
+        assertEquals(5, p.MODEL_SERVICE_ACCEPT_TIMEOUT_MIN_SEC)
+        assertEquals(60, p.MODEL_SERVICE_ACCEPT_TIMEOUT_MAX_SEC)
     }
 
     @Test
@@ -73,6 +79,7 @@ class AgentRuntimeLimitsPrefsTest {
         assertEquals(p.FIRST_CHUNK_PROXY_DEFAULT_SEC, p.firstChunkProxySec())
         assertEquals(p.PROVIDER_SLOTS_DEFAULT, p.providerSlots())
         assertEquals(p.QUEUE_ADMISSION_DEFAULT, p.queueAdmission())
+        assertEquals(p.MODEL_SERVICE_ACCEPT_TIMEOUT_DEFAULT_SEC, p.modelServiceAcceptTimeoutSec())
     }
 
     @Test
@@ -100,6 +107,12 @@ class AgentRuntimeLimitsPrefsTest {
         check(p.FIRST_CHUNK_PROXY_MIN_SEC, p.FIRST_CHUNK_PROXY_DEFAULT_SEC, p.FIRST_CHUNK_PROXY_MAX_SEC, "firstChunkProxy")
         check(p.PROVIDER_SLOTS_MIN, p.PROVIDER_SLOTS_DEFAULT, p.PROVIDER_SLOTS_MAX, "providerSlots")
         check(p.QUEUE_ADMISSION_MIN, p.QUEUE_ADMISSION_DEFAULT, p.QUEUE_ADMISSION_MAX, "queueAdmission")
+        check(
+            p.MODEL_SERVICE_ACCEPT_TIMEOUT_MIN_SEC,
+            p.MODEL_SERVICE_ACCEPT_TIMEOUT_DEFAULT_SEC,
+            p.MODEL_SERVICE_ACCEPT_TIMEOUT_MAX_SEC,
+            "modelServiceAcceptTimeout",
+        )
         // [feat/chat-tuning-panel-b] Group 5 + 6.
         check(p.COMPACT_TAIL_TOKENS_MIN, p.COMPACT_TAIL_TOKENS_DEFAULT, p.COMPACT_TAIL_TOKENS_MAX, "compactTailTokens")
         check(p.COMPACT_INTERVAL_MIN_MIN, p.COMPACT_INTERVAL_DEFAULT_MIN, p.COMPACT_INTERVAL_MAX_MIN, "compactInterval")

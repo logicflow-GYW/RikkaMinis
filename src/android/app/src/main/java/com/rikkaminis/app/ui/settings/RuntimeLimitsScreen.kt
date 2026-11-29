@@ -110,6 +110,7 @@ fun RuntimeLimitsScreen(onBack: () -> Unit) {
     var verifyNudges by remember { mutableStateOf(AgentRuntimeLimitsPrefs.verifyNudges()) }
 
     // ── Group 4 state ──
+    var modelServiceAcceptTimeoutSec by remember { mutableStateOf(AgentRuntimeLimitsPrefs.modelServiceAcceptTimeoutSec()) }
     var generationTimeoutMin by remember { mutableStateOf(AgentRuntimeLimitsPrefs.generationTimeoutMinutes()) }
     var firstChunkDirectSec by remember { mutableStateOf(AgentRuntimeLimitsPrefs.firstChunkDirectSec()) }
     var firstChunkProxySec by remember { mutableStateOf(AgentRuntimeLimitsPrefs.firstChunkProxySec()) }
@@ -218,6 +219,8 @@ fun RuntimeLimitsScreen(onBack: () -> Unit) {
                     transientRetries = AgentRuntimeLimitsPrefs.transientRetries()
                 AgentRuntimeLimitsPrefs.KEY_VERIFY_NUDGES ->
                     verifyNudges = AgentRuntimeLimitsPrefs.verifyNudges()
+                AgentRuntimeLimitsPrefs.KEY_MODEL_SERVICE_ACCEPT_TIMEOUT_SEC ->
+                    modelServiceAcceptTimeoutSec = AgentRuntimeLimitsPrefs.modelServiceAcceptTimeoutSec()
                 AgentRuntimeLimitsPrefs.KEY_GENERATION_TIMEOUT_MIN ->
                     generationTimeoutMin = AgentRuntimeLimitsPrefs.generationTimeoutMinutes()
                 AgentRuntimeLimitsPrefs.KEY_FIRST_CHUNK_DIRECT_SEC ->
@@ -451,6 +454,16 @@ fun RuntimeLimitsScreen(onBack: () -> Unit) {
 
             // ── 4. Network & worker ──────────────────────────────────────
             LimitsSectionCard(title = stringResource(R.string.runtime_limits_section_network)) {
+                LimitsSliderRow(
+                    title = stringResource(R.string.runtime_limits_model_service_accept),
+                    subtitle = stringResource(R.string.runtime_limits_model_service_accept_desc),
+                    valueLabel = stringResource(R.string.runtime_limits_seconds_value, modelServiceAcceptTimeoutSec),
+                    value = modelServiceAcceptTimeoutSec,
+                    min = AgentRuntimeLimitsPrefs.MODEL_SERVICE_ACCEPT_TIMEOUT_MIN_SEC,
+                    max = AgentRuntimeLimitsPrefs.MODEL_SERVICE_ACCEPT_TIMEOUT_MAX_SEC,
+                    onCommit = { modelServiceAcceptTimeoutSec = it },
+                    onCommitFinished = { AgentRuntimeLimitsPrefs.save(context, modelServiceAcceptTimeoutSec = modelServiceAcceptTimeoutSec) },
+                )
                 LimitsSliderRow(
                     title = stringResource(R.string.runtime_limits_generation_wall),
                     subtitle = stringResource(R.string.runtime_limits_generation_wall_desc),
@@ -785,6 +798,7 @@ fun RuntimeLimitsScreen(onBack: () -> Unit) {
                         deterministicEmptyLimit = AgentRuntimeLimitsPrefs.DET_EMPTY_DEFAULT,
                         transientRetries = AgentRuntimeLimitsPrefs.TRANSIENT_RETRIES_DEFAULT,
                         verifyNudges = AgentRuntimeLimitsPrefs.VERIFY_NUDGES_DEFAULT,
+                        modelServiceAcceptTimeoutSec = AgentRuntimeLimitsPrefs.MODEL_SERVICE_ACCEPT_TIMEOUT_DEFAULT_SEC,
                         generationTimeoutMinutes = AgentRuntimeLimitsPrefs.GENERATION_TIMEOUT_DEFAULT_MIN,
                         firstChunkDirectSec = AgentRuntimeLimitsPrefs.FIRST_CHUNK_DIRECT_DEFAULT_SEC,
                         firstChunkProxySec = AgentRuntimeLimitsPrefs.FIRST_CHUNK_PROXY_DEFAULT_SEC,

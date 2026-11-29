@@ -191,6 +191,9 @@ class ModelExecutionService : Service() {
          * uses this lock.
          */
         private val lifecycleLock = Any()
+        // Guarded by lifecycleLock. Refresh the authorization if another valid reap
+        // request arrives while the one process-wide delay is already pending.
+        private var deferredReapGeneration: Long? = null
 
         /** TF-H: number of requests enqueued waiting on the execution mutex. */
         private val queuedRequests = AtomicInteger(0)
@@ -256,6 +259,12 @@ class ModelExecutionService : Service() {
             return START_NOT_STICKY
         }
 
+        // Atomic across duplicate intents and worker generations. Never take over a claim:
+        // a dead owner may already have entered the provider before its heartbeat became visible.
+        if (!ModelExecutionHandoff.tryClaim(dir, android.os.SystemClock::elapsedRealtime)) {
+            Log.i(TAG, "delivery ignored: cancelled/terminal/claimed runId=${runIdOf(dir)}")
+            return START_NOT_STICKY
+        }
         val runId = runIdOf(dir) ?: ""
         // [feat/provider-exec-concurrency] Bounded queue admission. The slot
         // pool bounds CONCURRENT execution, but without an admission bound the
@@ -347,7 +356,6 @@ class ModelExecutionService : Service() {
             // dir, so the beat file is a reliable cross-process signal where
             // /proc (hidepid=invisible) is not.
             val heartbeat = LivenessHeartbeat(dir)
-            heartbeat.start()
             kotlinx.coroutines.runBlocking {
                 // ── TF-I: identity registration, OUTSIDE the mutex ──
                 ModelExecutionRunLog.log(dir, android.os.Process.myPid(), ModelExecutionRunLog.Phase.REQUEST_THREAD_START, runId = runId)
@@ -365,7 +373,7 @@ class ModelExecutionService : Service() {
                     getProcessName = { android.app.Application.getProcessName() },
                     readCmdline = { readProcCmdlineName() },
                 ) ?: procState.identity?.processName ?: "modelservice"
-                ModelExecutionRunDir.writeWorkerPid(
+                val identityWritten = ModelExecutionRunDir.writeWorkerPid(
                     dir,
                     ModelExecutionRunDir.WorkerProcessRef(
                         pid = android.os.Process.myPid(),
@@ -395,6 +403,12 @@ class ModelExecutionService : Service() {
                         "uid=${procState.identity?.uid} startTicks=${procState.identity?.procStartTicks}",
                 )
 
+                // Publish identity + first beat before the provider slot. No publication
+                // means we must not enter a provider (even if a late start was claimed).
+                val readyToQueue = identityWritten &&
+                    ModelExecutionHandoff.canAccept(dir, android.os.SystemClock.elapsedRealtime()) &&
+                    ModelExecutionRunDir.touchLivenessBeat(dir)
+                if (readyToQueue) heartbeat.start()
                 // [feat/provider-exec-concurrency] Queue observability (A):
                 // publish the queue position BEFORE blocking on the slot, and
                 // keep it fresh while waiting. A streaming client reads this
@@ -427,7 +441,7 @@ class ModelExecutionService : Service() {
                 try {
                     runWithModelExecutionSlot(
                         slots = executionSlots,
-                        cancelRequested = { cancelFile.isFile },
+                        cancelRequested = { !readyToQueue || cancelFile.isFile },
                         pollMs = QUEUE_FRAME_POLL_MS,
                         onQueuePoll = {
                             if (wantsQueueFrames) {
@@ -455,7 +469,6 @@ class ModelExecutionService : Service() {
                                 // the client ack — that barrier runs outside below.
                                 executeStreamingRun(req, dir, carriedApiKey)
                             } else {
-                                heartbeat.start()
                                 ModelExecutionRunDir.writeReady(dir)
                                 // The non-streaming execution wrapper owns its
                                 // run-scoped watcher and awaits provider transport.
@@ -467,7 +480,9 @@ class ModelExecutionService : Service() {
                 } catch (t: Throwable) {
                     val cancelled = t is ModelExecutionStopException
                     Log.w(TAG, "execution failed: ${t.message}", t)
-                    if (cancelled) {
+                    if (cancelled && !readyToQueue && !cancelFile.isFile) {
+                        writeUnacceptedRun(dir, isStreaming)
+                    } else if (cancelled) {
                         writeCancelledRun(dir, isStreaming)
                     } else {
                         try {
@@ -670,9 +685,11 @@ class ModelExecutionService : Service() {
                 )
                 return
             }
-            Log.i(TAG, "terminal written, quiescent self-reap, pid=${android.os.Process.myPid()}")
-            ModelExecutionRunLog.log(dir, android.os.Process.myPid(), ModelExecutionRunLog.Phase.SELF_REAP, "quiescent", runId = runId)
-            selfReap()
+            Log.i(TAG, "terminal written, schedule quiescent self-reap, pid=${android.os.Process.myPid()}")
+            ModelExecutionRunLog.log(dir, android.os.Process.myPid(), ModelExecutionRunLog.Phase.SELF_REAP, "quiescent scheduled", runId = runId)
+            // Leave the common next-turn window open; the delayed decision still
+            // checks generation, queue counts and the cross-process handoff lock.
+            scheduleDeferredReap()
         } else if (generationStale) {
             // A newer request revived the worker after this finisher captured
             // its snapshot — the reap decision belongs to that request's own
@@ -750,10 +767,72 @@ class ModelExecutionService : Service() {
         }
     }
 
-    /** Kill our own process — only ever called after quiescence confirmation. */
+    /** Report a local admission failure without falling into the provider retry taxonomy. */
+    private fun writeUnacceptedRun(dir: File, streaming: Boolean) {
+        val message = "The local model service did not confirm acceptance."
+        if (streaming) {
+            runCatching {
+                File(dir, STREAM_FILE).appendText(
+                    ChatStreamJsonl.errorLine(message, ModelServiceAcceptance.ERROR) + "\n",
+                )
+            }
+        }
+        runCatching { writeResultAtomically(dir, ModelServiceAcceptance.expiredResultJson(message)) }
+    }
+
+    /** Last reap barrier covers published-but-not-yet-delivered starts, not just onStartCommand. */
     private fun selfReap() {
         check(Thread.holdsLock(lifecycleLock)) { "process reap requires the lifecycle lock" }
-        runCatching { android.os.Process.killProcess(android.os.Process.myPid()) }
+        val root = File(cacheDir, StreamOwnership.STAGING_ROOT)
+        // A client may create the root between a missing-directory check and exit.
+        // There is no unlocked kill path, including the first dispatch after a clear.
+        if (!root.isDirectory && !root.mkdirs() && !root.isDirectory) return
+        val lease = try {
+            ModelExecutionHandoff.tryLock(root)
+        } catch (e: Exception) {
+            Log.w(TAG, "reap deferred: handoff lock unavailable (${e.javaClass.simpleName})")
+            return
+        }
+        if (lease == null) { scheduleDeferredReap(); return }
+        val pending = try {
+            ModelExecutionHandoff.hasUnacceptedRun(root, android.os.SystemClock.elapsedRealtime())
+        } catch (e: Exception) {
+            lease.close()
+            Log.w(TAG, "reap deferred: handoff check failed (${e.javaClass.simpleName})")
+            return
+        }
+        if (pending) {
+            Log.i(TAG, "reap deferred: unaccepted published run")
+            lease.close()
+            scheduleDeferredReap()
+            return
+        }
+        // After committing to exit only the OS releases the lock. Client recovery
+        // still covers a stale ActivityManager ProcessRecord or an external kill.
+        android.os.Process.killProcess(android.os.Process.myPid())
+        kotlin.system.exitProcess(0)
+    }
+
+    /** Called under lifecycleLock; a stale timer never authorizes a later generation's exit. */
+    private fun scheduleDeferredReap() {
+        val alreadyScheduled = deferredReapGeneration != null
+        deferredReapGeneration = requestGeneration.get()
+        if (alreadyScheduled) return
+        Thread {
+            try { Thread.sleep(200) } catch (_: InterruptedException) {
+                synchronized(lifecycleLock) { deferredReapGeneration = null }
+                return@Thread
+            }
+            synchronized(lifecycleLock) {
+                val expected = deferredReapGeneration
+                deferredReapGeneration = null
+                if (expected == requestGeneration.get() && activeRequests.get() == 0 &&
+                    queuedRequests.get() == 0 && pendingAckTokens.isEmpty()
+                ) {
+                    selfReap()
+                }
+            }
+        }.apply { isDaemon = true; name = "model-reap-handoff" }.start()
     }
 
     /** Max time the stale-key poison reap watchdog waits for concurrent runs to

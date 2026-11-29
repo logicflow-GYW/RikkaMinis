@@ -325,6 +325,13 @@ internal object ConfigBuiltins {
             defaultValue = L.VERIFY_NUDGES_DEFAULT, minValue = L.VERIFY_NUDGES_MIN, maxValue = L.VERIFY_NUDGES_MAX,
         ))
         r.register(PrefsIntField(
+            path = "runtime.modelServiceAcceptTimeoutSec",
+            displayName = "Model service acceptance timeout (seconds)",
+            description = "Local service confirmation only; excludes healthy queues, network response and generation. Applies to new requests.",
+            prefs = limits, key = L.KEY_MODEL_SERVICE_ACCEPT_TIMEOUT_SEC,
+            defaultValue = L.MODEL_SERVICE_ACCEPT_TIMEOUT_DEFAULT_SEC, minValue = L.MODEL_SERVICE_ACCEPT_TIMEOUT_MIN_SEC, maxValue = L.MODEL_SERVICE_ACCEPT_TIMEOUT_MAX_SEC,
+        ))
+        r.register(PrefsIntField(
             path = "runtime.generationTimeoutMinutes",
             displayName = "Generation hard wall (minutes)",
             description = "Absolute ceiling for one model generation stream (idle-read backstop). Default 30 min. LOWERING it risks killing healthy slow generations (long thinking / big deliverables are silent for minutes); raising it lets a wedged stream hold a worker longer.",

@@ -20,6 +20,10 @@ sealed class ModelExecutionStreamException(
     val hadChunks: Boolean,
 ) : RuntimeException(message, cause)
 
+/** Local acceptance budget exhausted. Never retry/fallback as an untyped zero-chunk failure. */
+class ModelServiceNotAcceptedException(message: String, val runId: String) :
+    ModelExecutionStreamException(message, null, false)
+
 /**
  * TF-G: why a worker appeared to die, so diagnostics + the caller can decide
  * weight (retry-able 0-chunk vs fatal) with confidence. UNKNOWN is never

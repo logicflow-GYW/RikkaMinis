@@ -1769,4 +1769,8 @@
     <string name="scheduled_saved_disabled">已儲存。任務處於關閉狀態，請在清單中開啟開關。</string>
     <string name="scheduled_saved_global_off">已儲存。定時任務的全域開關是關閉的，開啟後任務才會執行。</string>
     <string name="provider_detail_refresh_catalog_failed">重新整理失敗：%1$s</string>
+    <string name="runtime_limits_model_service_accept">模型服務受理逾時</string>
+    <string name="runtime_limits_model_service_accept_desc">等待本機模型服務確認接單的最長時間，不含排隊、網路回應和模型生成。僅對新請求生效。</string>
+    <string name="runtime_limits_seconds_value">%1$d 秒</string>
+    <string name="model_service_not_accepted">本機模型服務在 %1$d 秒內未確認接單。請求已停止，請手動重試。</string>
 </resources>

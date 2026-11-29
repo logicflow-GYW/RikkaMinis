@@ -1722,4 +1722,8 @@
     <string name="scheduled_saved_disabled">Сохранено. Задача выключена — включите её переключателем в списке.</string>
     <string name="scheduled_saved_global_off">Сохранено. Общий переключатель запланированных задач выключен — без него задачи не запускаются.</string>
     <string name="provider_detail_refresh_catalog_failed">Не удалось обновить: %1$s</string>
+    <string name="runtime_limits_model_service_accept">Тайм-аут приёма службой моделей</string>
+    <string name="runtime_limits_model_service_accept_desc">Максимальное ожидание подтверждения приёма локальной службой моделей. Без очереди, ответа сети и генерации. Только для новых запросов.</string>
+    <string name="runtime_limits_seconds_value">%1$d с</string>
+    <string name="model_service_not_accepted">Локальная служба моделей не подтвердила приём за %1$d секунд. Запрос остановлен; повторите вручную.</string>
 </resources>
