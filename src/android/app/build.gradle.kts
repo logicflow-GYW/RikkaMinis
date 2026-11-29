@@ -167,6 +167,16 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = true
+            // [apk-size 2026-11-29] Resource shrinking was never enabled: the
+            // release build only had code shrinking, so every resource reachable
+            // from *any* remaining code (including library code) stayed in the
+            // APK. Measured over 2026-08-31..11-29 the package grew 1,404,571 B,
+            // of which 345,437 B was Android resources (99% of that in
+            // resources.arsc: the global string pool plus per-language string
+            // index tables, incl. dependency locales the app never ships
+            // translations for). isShrinkResources needs isMinifyEnabled, which
+            // is already true, so this is the only build-config change.
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
