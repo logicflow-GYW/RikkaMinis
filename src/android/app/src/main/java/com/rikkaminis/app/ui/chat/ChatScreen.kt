@@ -3249,10 +3249,11 @@ fun ChatScreen(
                 val processSwipeView = LocalView.current
                 val processSwipeLifecycle = LocalLifecycleOwner.current.lifecycle
                 val processSwipeDensity = LocalDensity.current
-                val processSwipeDirection = if (LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl) 1f else -1f
+                val processSwipeLayoutDirection = LocalLayoutDirection.current
+                val processSwipeDirection = if (processSwipeLayoutDirection == androidx.compose.ui.unit.LayoutDirection.Rtl) 1f else -1f
                 val processSwipeDistance = with(processSwipeDensity) { ProcessSwipeDistanceDp.dp.toPx() }
-                val processSwipeLeft = maxOf(WindowInsets.systemGestures.getLeft(processSwipeDensity) + with(processSwipeDensity) { 8.dp.toPx() }, with(processSwipeDensity) { 24.dp.toPx() })
-                val processSwipeRight = maxOf(WindowInsets.systemGestures.getRight(processSwipeDensity) + with(processSwipeDensity) { 8.dp.toPx() }, with(processSwipeDensity) { 24.dp.toPx() })
+                val processSwipeLeft = maxOf(WindowInsets.systemGestures.getLeft(processSwipeDensity, processSwipeLayoutDirection) + with(processSwipeDensity) { 8.dp.toPx() }, with(processSwipeDensity) { 24.dp.toPx() })
+                val processSwipeRight = maxOf(WindowInsets.systemGestures.getRight(processSwipeDensity, processSwipeLayoutDirection) + with(processSwipeDensity) { 8.dp.toPx() }, with(processSwipeDensity) { 24.dp.toPx() })
                 val processSwipeAccessibility = remember(context) {
                     context.getSystemService(android.content.Context.ACCESSIBILITY_SERVICE) as android.view.accessibility.AccessibilityManager
                 }
