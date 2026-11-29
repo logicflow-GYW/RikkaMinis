@@ -1098,14 +1098,6 @@
     <string name="backup_export_incomplete">경고: %1$d개 필드를 읽지 못했습니다 — 이 백업은 불완전할 수 있습니다.</string>
     <string name="code_expand">%1$d줄 펼치기</string>
     <string name="code_collapse">접기</string>
-    <string name="model_group_detail_cheapest_first">Cheapest first</string>
-    <string name="model_group_routing_cheapestfirst_footer">Pick the cheapest usable member first (by cost tier), then fall back to the next cheapest.</string>
-    <string name="model_group_detail_cost_tier">Cost tier</string>
-    <string name="model_group_cost_tier_unannotated">Unannotated</string>
-    <string name="model_group_cost_tier_free">Free</string>
-    <string name="model_group_cost_tier_cheap">Cheap</string>
-    <string name="model_group_cost_tier_normal">Normal</string>
-    <string name="model_group_cost_tier_expensive">Expensive</string>
     <!-- i18n-hardening-A -->
     <string name="sysmsg_memory_writes_on">메모리 쓰기가 활성화되었습니다(읽기는 영향을 받지 않습니다).</string>
     <string name="sysmsg_memory_writes_off">메모리 쓰기가 비활성화되었습니다(읽기는 영향을 받지 않습니다).</string>
@@ -1768,4 +1760,8 @@
     <string name="scheduled_saved_disabled">저장했습니다. 작업이 꺼져 있습니다 — 목록의 스위치로 켜세요.</string>
     <string name="scheduled_saved_global_off">저장했습니다. 예약 작업 전역 스위치가 꺼져 있습니다 — 켜야 작업이 실행됩니다.</string>
     <string name="provider_detail_refresh_catalog_failed">새로 고침 실패: %1$s</string>
+    <string name="runtime_limits_model_service_accept">모델 서비스 접수 제한 시간</string>
+    <string name="runtime_limits_model_service_accept_desc">기기의 모델 서비스가 접수를 확인할 때까지의 최대 대기 시간입니다. 대기열, 네트워크 응답 및 생성 시간은 제외됩니다. 새 요청에만 적용됩니다.</string>
+    <string name="runtime_limits_seconds_value">%1$d초</string>
+    <string name="model_service_not_accepted">기기의 모델 서비스가 %1$d초 안에 접수를 확인하지 않았습니다. 요청을 중지했습니다. 수동으로 다시 시도하세요.</string>
 </resources>

@@ -493,9 +493,6 @@ internal fun ChatViewModel.buildFallbackProviders(primaryProvider: LLMProvider):
         activeEntryId = _activeEntryId.value,
         primaryModelId = primaryProvider.model.id,
         modelIdOf = { entryId -> config.modelEntries.find { it.id == entryId }?.model?.id },
-        // [T-recovery] cheapestFirst needs cost tier lookup to order the
-        // fallback chain in ascending cost.
-        costTierOf = { entryId -> config.modelEntries.find { it.id == entryId }?.costTier },
     )
     val result = mutableListOf<FallbackCandidate>()
     for (entryId in order) {
@@ -527,7 +524,7 @@ internal fun ChatViewModel.buildFallbackProviders(primaryProvider: LLMProvider):
  *
  * Semantics:
  *  - Only loadBalance groups with 2+ enabled members rotate; everything
- *    else is a no-op (fallback / cheapestFirst keep their own semantics).
+ *    else is a no-op (fallback keeps its own semantics).
  *  - The FIRST message of a session does not rotate: the session-binding
  *    resolution already picked a member (via group resolution or the user's
  *    explicit pick), so the new turn keeps it. From the second completed

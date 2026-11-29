@@ -90,6 +90,13 @@ class AgentForegroundService : Service() {
             }
         }
 
+        /** No live foreground instance ⇒ null; a submitted start is not a worker ACK. */
+        fun startWorkerIfForeground(intent: Intent): Boolean? {
+            val instance = liveInstance ?: return null
+            if (!instance.foregroundStarted) return null
+            return instance.startService(intent) != null
+        }
+
         /**
          * [R4-U F-04] Re-render the ongoing notification of an ALREADY RUNNING
          * instance.

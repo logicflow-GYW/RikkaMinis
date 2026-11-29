@@ -493,12 +493,36 @@ class ProviderRepository internal constructor(
             // decision itself is unchanged; what changed is that the mirror can
             // no longer be older than the DB (see persistToDbAndMirror), which
             // is the premise "mismatch ⇒ the mirror is fresher" rests on.
+            // If the previous launch recorded the projected hash before the mirror commit,
+            // the old mirror is still equivalent after removing just the retired fields.
+            val retiredMirror = rawJson?.let(::normalizeRetiredCostMirror)
+            val retiredHash = retiredMirror?.let(::hashJsonMirror)
             val source = decideConfigSource(
                 hasDbConfig = true,
                 hasMirror = rawJson != null,
-                liveHashMatchesStored = liveHash != null && liveHash == dbHashStored,
+                liveHashMatchesStored = dbHashStored != null &&
+                    (liveHash == dbHashStored || retiredHash == dbHashStored),
             )
             if (source == ConfigLoadSource.DB) {
+                if (rawJson != null && retiredMirror != null && retiredHash != null) {
+                    // Room has already migrated the rows. Do not re-encode its decoded
+                    // configuration: even unreadable/unrecognized data must stay put.
+                    acknowledgedMirror = Result.success(rawJson)
+                    runCatching {
+                        if (retiredHash != dbHashStored) {
+                            providerDao.upsertMeta(listOf(
+                                ProviderConfigMetaEntity(ProviderConfigMetaKeys.JSON_SYNC_HASH, retiredHash),
+                            ))
+                        }
+                        if (prefs.edit().putString("config", retiredMirror).commit() &&
+                            prefs.getString("config", null) == retiredMirror
+                        ) {
+                            acknowledgedMirror = Result.success(retiredMirror)
+                        } else {
+                            android.util.Log.w("ProviderRepo", "[ProviderStore] legacy mirror normalization not confirmed")
+                        }
+                    }.onFailure { android.util.Log.w("ProviderRepo", "[ProviderStore] legacy mirror normalization failed", it) }
+                }
                 return dbConfig
             }
             // Hash mismatch: the JSON mirror was written behind the DB's back
@@ -774,7 +798,7 @@ class ProviderRepository internal constructor(
         // span measured 60-160ms on device (ProviderPerf: 813KB mirror,
         // serialize 15-45ms + db 35-113ms + prefs commit fsync) and this
         // function runs on the CALLER's thread — UI click handlers included
-        // (model visibility toggle, entry Save, group costTier), so every
+        // (model visibility toggle, entry Save), so every
         // settings action froze the UI for that span while holding
         // configLock. Now only the pure in-memory canonicalization +
         // emission stay on the caller; the disk work moves to a
@@ -1751,15 +1775,6 @@ class ProviderRepository internal constructor(
                 isHidden = prior?.isHidden ?: true,
                 uuid = prior?.id ?: java.util.UUID.randomUUID().toString(),
                 userModifiedAt = prior?.userModifiedAt,
-                // [F-222] costTier is user-authored metadata (set from the
-                // group member sheet) and MUST survive a model refresh — it is
-                // the sole sort key for RoutingStrategy.cheapestFirst
-                // (GroupRouter: `costTier ?: Int.MAX_VALUE`). Dropping it here
-                // demoted every entry to "most expensive" after one Refresh,
-                // silently inverting cheapest-first routing. Same family as
-                // the four-way sync (model/entity/toSnapshot/toProviderConfig)
-                // — this hand-written constructor is the 5th landing point.
-                costTier = prior?.costTier,
             )
         }
 
@@ -2895,7 +2910,7 @@ class ProviderRepository internal constructor(
      * [models], the entry's baseModel is replaced with the fresh catalog row
      * (catalog metadata wins: context window, modalities, reasoning flags are
      * vendor-truth), while ALL user-authored state on the entry survives
-     * (uuid, overrides, isCustom, costTier, userModifiedAt).
+     * (uuid, overrides, isCustom, userModifiedAt).
      *
      * Entries whose id the remote no longer lists are LEFT ALONE — the vendor
      * dropping a model from its directory must not delete the user's selection
@@ -3078,13 +3093,12 @@ class ProviderRepository internal constructor(
                     entry.baseModel.declaresNoEffortTiers?.let { put("declaresNoEffortTiers", it) }
                     // [T-fix-backup-field-evap] Export the user-visible ModelEntry
                     // fields that the backup/restore round-trip must preserve.
-                    // These four fields (costTier, userModifiedAt, maxThinkingLevel,
+                    // These three fields (userModifiedAt, maxThinkingLevel,
                     // createdAt) were missing from the hand-written org.json
                     // serializer — only the Room/kotlinx path carried them.
                     // Each key is additive + optional: older readers ignore
                     // unknown keys, and the import below reads each independently
                     // with null defaults for missing keys.
-                    entry.costTier?.let { put("costTier", it) }
                     entry.userModifiedAt?.let { put("userModifiedAt", it) }
                     // [T-provider-export-model-overrides] Serialize the FULL
                     // ModelOverrides layer, not just displayName/maxOutputTokens.
@@ -3430,8 +3444,6 @@ class ProviderRepository internal constructor(
             // metadata that the hand-written serializer previously dropped.
             // Each key is read independently with a null default when absent
             // (old backup) — a legacy restore behaves exactly as before.
-            val costTier = m.optInt("costTier", Int.MIN_VALUE)
-                .takeIf { it != Int.MIN_VALUE }
             val userModifiedAt = m.optLong("userModifiedAt", Long.MIN_VALUE)
                 .takeIf { it != Long.MIN_VALUE }
             // [T-provider-export-model-overrides] Restore baseModel
@@ -3487,11 +3499,7 @@ class ProviderRepository internal constructor(
                         overrides = overrides,
                         isCustom = isCustom,
                         isHidden = isHidden,
-                        // [T-fix-backup-field-evap] Restore metadata lost on the old
-                        // backup path: costTier (feeds RoutingStrategy.cheapestFirst —
-                        // losing it silently re-ranked every entry as "most expensive")
-                        // and userModifiedAt (user-edit timestamp).
-                        costTier = costTier,
+                        // Preserve the user-edit provenance timestamp on restore.
                         userModifiedAt = userModifiedAt,
                     ),
                 ),
@@ -3837,7 +3845,7 @@ internal fun applyImportInstanceFields(base: ProviderInstance, f: ImportInstance
  * Semantics — [fix/dv20-a2 A-08] a restore is a restore, one level below
  * [applyImportInstanceFields]:
  *  - The backup's model-level values (base model metadata / overrides /
- *    isCustom / isHidden / costTier) are written onto the existing entry.
+ *    isCustom / isHidden) are written onto the existing entry.
  *  - The entry's identity is kept: [ModelEntry.uuid] stays the local id, so
  *    entryIdMap / model-group members / agentLoop ids referencing it stay
  *    valid. (providerInstanceId is equal by construction — the caller's hit

@@ -14,6 +14,10 @@ import com.rikkaminis.app.data.model.SystemVoiceEntries
 import com.rikkaminis.app.data.model.ThinkingLevel
 import com.rikkaminis.app.data.repository.ProviderRepository
 
+internal fun parseWritableStrategy(raw: String): RoutingStrategy =
+    runCatching { RoutingStrategy.valueOf(raw) }.getOrNull()
+        ?: throw ConfigError.InvalidValue("strategy must be fallback | loadBalance (got '$raw')")
+
 /**
  * Exposes ModelGroup fields under `groups.<id>.…`. Mirrors iOS
  * `GroupsCollection`. Add/remove fully supported — users frequently
@@ -70,8 +74,10 @@ class GroupsCollection(
         // goes through here.
         requireKnownEntryIds(members)
 
-        val strategy = (obj["strategy"] as? ConfigValue.Str)?.value?.let {
-            runCatching { RoutingStrategy.valueOf(it) }.getOrNull()
+        val strategy = obj["strategy"]?.let { value ->
+            val raw = (value as? ConfigValue.Str)?.value
+                ?: throw ConfigError.TypeMismatch("string")
+            parseWritableStrategy(raw)
         } ?: RoutingStrategy.fallback
 
         val fallback = (obj["fallback_strategy"] as? ConfigValue.Str)?.value?.let {
@@ -185,8 +191,8 @@ class GroupsCollection(
         ClosureField(
             path = "groups.$id.strategy",
             displayName = "Routing strategy",
-            description = "fallback (try in order) / loadBalance (distribute) / cheapestFirst (by cost tier).",
-            valueSchema = ConfigSchema.StrEnum(listOf("fallback", "loadBalance", "cheapestFirst")),
+            description = "fallback (try in order) / loadBalance (distribute).",
+            valueSchema = ConfigSchema.StrEnum(listOf("fallback", "loadBalance")),
             risk = ConfigRisk.SENSITIVE,
             revertable = true,
             reader = {
@@ -195,8 +201,7 @@ class GroupsCollection(
             },
             writer = { v ->
                 val s = (v as? ConfigValue.Str)?.value ?: throw ConfigError.TypeMismatch("string")
-                val parsed = runCatching { RoutingStrategy.valueOf(s) }.getOrNull()
-                    ?: throw ConfigError.InvalidValue("Unknown strategy")
+                val parsed = parseWritableStrategy(s)
                 mutate(id) { it.strategy = parsed }
             },
         )

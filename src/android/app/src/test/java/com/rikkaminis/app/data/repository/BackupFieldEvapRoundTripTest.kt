@@ -16,9 +16,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * [T-fix-backup-field-evap] JVM round-trip regression for the four fields the
+ * [T-fix-backup-field-evap] JVM round-trip regression for the three fields the
  * hand-written backup/sync serializer used to drop:
- *   - [ModelEntry.costTier]            (feeds RoutingStrategy.cheapestFirst)
  *   - [ModelEntry.userModifiedAt]      (user-edit timestamp)
  *   - [ModelOverrides.maxThinkingLevel] (user-set thinking ceiling)
  *   - [ProviderInstance.createdAt]      (instance creation time)
@@ -32,7 +31,7 @@ import org.junit.Test
  * (a dropped key, a wrong fallback) fails here the same way it fails on device.
  *
  * The pre-fix behavior is documented by session-C's independent probe
- * (session-C-BackupFieldEvapProbe.java): all four fields round-tripped to
+ * (session-C-BackupFieldEvapProbe.java): all three fields round-tripped to
  * null / now().
  */
 class BackupFieldEvapRoundTripTest {
@@ -53,7 +52,6 @@ class BackupFieldEvapRoundTripTest {
         entry.baseModel.interleavedReasoningField?.let { put("interleavedReasoningField", it) }
         // [T-fix-backup-field-evap] export side — must mirror
         // ProviderRepository.exportInstanceJSON exactly.
-        entry.costTier?.let { put("costTier", it) }
         entry.userModifiedAt?.let { put("userModifiedAt", it) }
         if (!entry.overrides.isEmpty) {
             val o = JSONObject()
@@ -74,21 +72,19 @@ class BackupFieldEvapRoundTripTest {
     // Faithful replica of parseImportedModelEntries' read logic (the four
     // fixed fields only — other keys read unchanged).
     // ------------------------------------------------------------------
-    private fun importEntries(models: JSONArray): List<Triple<Int?, Long?, ThinkingLevel?>> {
-        val result = mutableListOf<Triple<Int?, Long?, ThinkingLevel?>>()
+    private fun importEntries(models: JSONArray): List<Pair<Long?, ThinkingLevel?>> {
+        val result = mutableListOf<Pair<Long?, ThinkingLevel?>>()
         for (i in 0 until models.length()) {
             val m = models.getJSONObject(i)
             // [T-fix-backup-field-evap] import side — must mirror
             // ProviderRepository.parseImportedModelEntries exactly.
-            val costTier = m.optInt("costTier", Int.MIN_VALUE)
-                .takeIf { it != Int.MIN_VALUE }
             val userModifiedAt = m.optLong("userModifiedAt", Long.MIN_VALUE)
                 .takeIf { it != Long.MIN_VALUE }
             val overridesObj = m.optJSONObject("overrides")
             val maxThinkingLevel = overridesObj?.optString("maxThinkingLevel", "")
                 ?.takeIf { it.isNotBlank() }
                 ?.let { raw -> runCatching { ThinkingLevel.valueOf(raw) }.getOrNull() }
-            result.add(Triple(costTier, userModifiedAt, maxThinkingLevel))
+            result.add(Pair(userModifiedAt, maxThinkingLevel))
         }
         return result
     }
@@ -101,7 +97,6 @@ class BackupFieldEvapRoundTripTest {
             ?: System.currentTimeMillis()
 
     private fun sampleEntry(
-        costTier: Int? = 1,
         userModifiedAt: Long? = 9_876_543_210L,
         maxThinkingLevel: ThinkingLevel? = ThinkingLevel.MAX,
     ) = ModelEntry(
@@ -121,7 +116,6 @@ class BackupFieldEvapRoundTripTest {
         ),
         isCustom = true,
         isHidden = false,
-        costTier = costTier,
         userModifiedAt = userModifiedAt,
     )
 
@@ -138,9 +132,9 @@ class BackupFieldEvapRoundTripTest {
     // Tests
     // ------------------------------------------------------------------
 
-    /** Core regression: all four previously-dropped fields survive the round-trip. */
+    /** Core regression: all three previously-dropped fields survive the round-trip. */
     @Test
-    fun roundTrip_preservesAllFourFields() {
+    fun roundTrip_preservesAllThreeFields() {
         val entry = sampleEntry()
 
         // export (entry + instance-level createdAt)
@@ -156,21 +150,19 @@ class BackupFieldEvapRoundTripTest {
         val imported = importEntries(dict.getJSONArray("models"))[0]
         val restoredCreatedAt = importCreatedAt(dict)
 
-        assertEquals(entry.costTier, imported.first)
-        assertEquals(entry.userModifiedAt, imported.second)
-        assertEquals(entry.overrides.maxThinkingLevel, imported.third)
+        assertEquals(entry.userModifiedAt, imported.first)
+        assertEquals(entry.overrides.maxThinkingLevel, imported.second)
         assertEquals(sampleInstance().createdAt, restoredCreatedAt)
     }
 
     /** The exporter must actually write the four keys (drift guard for the writer). */
     @Test
-    fun export_writesAllFourKeys() {
+    fun export_writesAllThreeKeys() {
         val entry = sampleEntry()
 
         val modelsObj = exportEntry(entry)
-        assertTrue(modelsObj.has("costTier"))
+        assertFalse(modelsObj.has("costTier"))
         assertTrue(modelsObj.has("userModifiedAt"))
-        assertEquals(1, modelsObj.getInt("costTier"))
         assertEquals(9_876_543_210L, modelsObj.getLong("userModifiedAt"))
         val overridesObj = modelsObj.getJSONObject("overrides")
         assertTrue(overridesObj.has("maxThinkingLevel"))
@@ -186,7 +178,7 @@ class BackupFieldEvapRoundTripTest {
     }
 
     /**
-     * Backward compatibility: an OLD backup lacks all four keys. The reader
+     * Backward compatibility: an OLD backup lacks all three keys. The reader
      * must fall back to null (entry/override fields) / now() (createdAt)
      * without crashing — a legacy restore behaves exactly as before the fix.
      */
@@ -197,9 +189,8 @@ class BackupFieldEvapRoundTripTest {
             put("displayName", "GPT-5.5")
         })
         val restored = importEntries(models)[0]
-        assertNull(restored.first)      // costTier
-        assertNull(restored.second)     // userModifiedAt
-        assertNull(restored.third)      // maxThinkingLevel
+        assertNull(restored.first)     // userModifiedAt
+        assertNull(restored.second)      // maxThinkingLevel
 
         val before = System.currentTimeMillis()
         val createdAt = importCreatedAt(JSONObject())
@@ -207,11 +198,10 @@ class BackupFieldEvapRoundTripTest {
         assertTrue(createdAt in before..after) // fell back to now()
     }
 
-    /** costTier / userModifiedAt / maxThinkingLevel = null must not emit their keys. */
+    /** userModifiedAt / maxThinkingLevel = null must not emit their keys. */
     @Test
     fun export_omitsKeysWhenNull() {
         val entry = sampleEntry(
-            costTier = null,
             userModifiedAt = null,
             maxThinkingLevel = null,
         )
@@ -224,15 +214,14 @@ class BackupFieldEvapRoundTripTest {
         assertFalse(overridesObj.has("maxThinkingLevel"))
     }
 
-    /** costTier = 0 is a legitimate value (free) and must not be treated as absent. */
+    /** Legacy metadata is ignored without damaging surviving fields. */
     @Test
-    fun roundTrip_costTierZeroIsPreserved() {
-        val entry = sampleEntry(costTier = 0)
-        val dict = JSONObject().apply {
-            put("models", JSONArray().put(exportEntry(entry)))
-        }
-        val restored = importEntries(dict.getJSONArray("models"))[0]
-        assertEquals(0, restored.first)
+    fun roundTrip_retiredCostIgnored() {
+        val model = exportEntry(sampleEntry()).put("costTier", 0)
+        val restored = importEntries(JSONArray().put(model))[0]
+        assertEquals(9_876_543_210L, restored.first)
+        assertEquals(ThinkingLevel.MAX, restored.second)
+        assertFalse(exportEntry(sampleEntry()).has("costTier"))
     }
 
     /** An unknown enum name from a future build degrades to null, not a crash. */
@@ -243,7 +232,7 @@ class BackupFieldEvapRoundTripTest {
             put("overrides", JSONObject().put("maxThinkingLevel", "SOME_FUTURE_LEVEL"))
         })
         val restored = importEntries(models)[0]
-        assertNull(restored.third)
+        assertNull(restored.second)
     }
 
     /** A non-positive createdAt from a malformed backup falls back to now(). */
@@ -258,7 +247,6 @@ class BackupFieldEvapRoundTripTest {
     @Test
     fun roundTrip_defaultsStayDefaults() {
         val entry = sampleEntry(
-            costTier = null,
             userModifiedAt = null,
             maxThinkingLevel = null,
         )
@@ -268,6 +256,5 @@ class BackupFieldEvapRoundTripTest {
         val restored = importEntries(dict.getJSONArray("models"))[0]
         assertNull(restored.first)
         assertNull(restored.second)
-        assertNull(restored.third)
     }
 }

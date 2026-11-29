@@ -123,6 +123,12 @@ object AgentRuntimeLimitsPrefs {
 
     // ── Group 4: worker network timeouts (worker-process scoped) ─────────
 
+    const val KEY_MODEL_SERVICE_ACCEPT_TIMEOUT_SEC = "modelServiceAcceptTimeoutSec"
+    const val MODEL_SERVICE_ACCEPT_TIMEOUT_MIN_SEC = 5
+    const val MODEL_SERVICE_ACCEPT_TIMEOUT_MAX_SEC = 60
+    // User-selected 30s; measured cold-start maximum was 231ms on one device, not a universal bound.
+    const val MODEL_SERVICE_ACCEPT_TIMEOUT_DEFAULT_SEC = 30
+
     const val KEY_GENERATION_TIMEOUT_MIN = "generationTimeoutMinutes"
     const val KEY_FIRST_CHUNK_DIRECT_SEC = "firstChunkDirectSec"
     const val KEY_FIRST_CHUNK_PROXY_SEC = "firstChunkProxySec"
@@ -308,6 +314,7 @@ object AgentRuntimeLimitsPrefs {
     @Volatile private var cachedDeterministicEmptyLimit = DET_EMPTY_DEFAULT
     @Volatile private var cachedTransientRetries = TRANSIENT_RETRIES_DEFAULT
     @Volatile private var cachedVerifyNudges = VERIFY_NUDGES_DEFAULT
+    @Volatile private var cachedModelServiceAcceptTimeoutSec = MODEL_SERVICE_ACCEPT_TIMEOUT_DEFAULT_SEC
     @Volatile private var cachedGenerationTimeoutMin = GENERATION_TIMEOUT_DEFAULT_MIN
     @Volatile private var cachedFirstChunkDirectSec = FIRST_CHUNK_DIRECT_DEFAULT_SEC
     @Volatile private var cachedFirstChunkProxySec = FIRST_CHUNK_PROXY_DEFAULT_SEC
@@ -412,6 +419,8 @@ object AgentRuntimeLimitsPrefs {
             .coerceIn(TRANSIENT_RETRIES_MIN, TRANSIENT_RETRIES_MAX)
         cachedVerifyNudges = p.getInt(KEY_VERIFY_NUDGES, VERIFY_NUDGES_DEFAULT)
             .coerceIn(VERIFY_NUDGES_MIN, VERIFY_NUDGES_MAX)
+        cachedModelServiceAcceptTimeoutSec = p.getInt(KEY_MODEL_SERVICE_ACCEPT_TIMEOUT_SEC, MODEL_SERVICE_ACCEPT_TIMEOUT_DEFAULT_SEC)
+            .coerceIn(MODEL_SERVICE_ACCEPT_TIMEOUT_MIN_SEC, MODEL_SERVICE_ACCEPT_TIMEOUT_MAX_SEC)
         cachedGenerationTimeoutMin = p.getInt(KEY_GENERATION_TIMEOUT_MIN, GENERATION_TIMEOUT_DEFAULT_MIN)
             .coerceIn(GENERATION_TIMEOUT_MIN_MIN, GENERATION_TIMEOUT_MAX_MIN)
         cachedFirstChunkDirectSec = p.getInt(KEY_FIRST_CHUNK_DIRECT_SEC, FIRST_CHUNK_DIRECT_DEFAULT_SEC)
@@ -490,6 +499,8 @@ object AgentRuntimeLimitsPrefs {
 
     // ── context-free readers (worker-process scoped: read at pool sizing) ─
 
+    /** Client snapshots once per logical dispatch; changes apply without restarting the worker. */
+    fun modelServiceAcceptTimeoutSec(): Int = cachedModelServiceAcceptTimeoutSec
     fun generationTimeoutMinutes(): Int = cachedGenerationTimeoutMin
     fun firstChunkDirectSec(): Int = cachedFirstChunkDirectSec
     fun firstChunkProxySec(): Int = cachedFirstChunkProxySec
@@ -616,9 +627,14 @@ object AgentRuntimeLimitsPrefs {
         stallNoProgressSec: Int? = null,
         shellIdleTimeoutMin: Int? = null,
         heavyGateTimeoutSec: Int? = null,
+        modelServiceAcceptTimeoutSec: Int? = null,
     ) {
         val p = prefs(context)
         val e = p.edit()
+        modelServiceAcceptTimeoutSec?.let {
+            cachedModelServiceAcceptTimeoutSec = it.coerceIn(MODEL_SERVICE_ACCEPT_TIMEOUT_MIN_SEC, MODEL_SERVICE_ACCEPT_TIMEOUT_MAX_SEC)
+            e.putInt(KEY_MODEL_SERVICE_ACCEPT_TIMEOUT_SEC, cachedModelServiceAcceptTimeoutSec)
+        }
         maxTurns?.let { cachedMaxTurns = it.coerceIn(TURNS_MIN, TURNS_MAX); e.putInt(KEY_MAX_TURNS, cachedMaxTurns) }
         maxProviderAttempts?.let {
             cachedMaxProviderAttempts = it.coerceIn(PROVIDER_ATTEMPTS_MIN, PROVIDER_ATTEMPTS_MAX)

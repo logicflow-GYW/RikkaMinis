@@ -1099,14 +1099,6 @@
     <string name="backup_export_incomplete">Warnung: %1$d Feld(er) konnten nicht gelesen werden – dieses Backup ist möglicherweise unvollständig.</string>
     <string name="code_expand">%1$d Zeilen erweitern</string>
     <string name="code_collapse">Einklappen</string>
-    <string name="model_group_detail_cheapest_first">Cheapest first</string>
-    <string name="model_group_routing_cheapestfirst_footer">Pick the cheapest usable member first (by cost tier), then fall back to the next cheapest.</string>
-    <string name="model_group_detail_cost_tier">Cost tier</string>
-    <string name="model_group_cost_tier_unannotated">Unannotated</string>
-    <string name="model_group_cost_tier_free">Free</string>
-    <string name="model_group_cost_tier_cheap">Cheap</string>
-    <string name="model_group_cost_tier_normal">Normal</string>
-    <string name="model_group_cost_tier_expensive">Expensive</string>
     <!-- i18n-hardening-A -->
     <string name="sysmsg_memory_writes_on">Speichern in den Speicher aktiviert (Lesen ist nicht betroffen).</string>
     <string name="sysmsg_memory_writes_off">Speichern in den Speicher deaktiviert (Lesen ist nicht betroffen).</string>
@@ -1769,4 +1761,8 @@
     <string name="scheduled_saved_disabled">Gespeichert. Die Aufgabe ist aus — im Listen-Schalter einschalten.</string>
     <string name="scheduled_saved_global_off">Gespeichert. Der Hauptschalter für geplante Aufgaben ist aus — erst dann läuft etwas.</string>
     <string name="provider_detail_refresh_catalog_failed">Aktualisierung fehlgeschlagen: %1$s</string>
+    <string name="runtime_limits_model_service_accept">Annahmezeitlimit des Modelldienstes</string>
+    <string name="runtime_limits_model_service_accept_desc">Maximale Wartezeit auf die Annahmebestätigung des lokalen Modelldienstes. Ohne Warteschlange, Netzwerkantwort und Generierung. Gilt nur für neue Anfragen.</string>
+    <string name="runtime_limits_seconds_value">%1$d s</string>
+    <string name="model_service_not_accepted">Der lokale Modelldienst hat die Annahme innerhalb von %1$d Sekunden nicht bestätigt. Anfrage gestoppt; bitte manuell erneut versuchen.</string>
 </resources>

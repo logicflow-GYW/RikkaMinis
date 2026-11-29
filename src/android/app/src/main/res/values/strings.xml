@@ -1489,14 +1489,6 @@
     <string name="backup_export_incomplete">Warning: %1$d field(s) failed to read — this backup may be incomplete.</string>
     <string name="code_expand">Expand %1$d lines</string>
     <string name="code_collapse">Collapse</string>
-    <string name="model_group_detail_cheapest_first">Cheapest first</string>
-    <string name="model_group_routing_cheapestfirst_footer">Pick the cheapest usable member first (by cost tier), then fall back to the next cheapest.</string>
-    <string name="model_group_detail_cost_tier">Cost tier</string>
-    <string name="model_group_cost_tier_unannotated">Unannotated</string>
-    <string name="model_group_cost_tier_free">Free</string>
-    <string name="model_group_cost_tier_cheap">Cheap</string>
-    <string name="model_group_cost_tier_normal">Normal</string>
-    <string name="model_group_cost_tier_expensive">Expensive</string>
     <!-- i18n-hardening-A -->
     <string name="sysmsg_memory_writes_on">Memory writes enabled. Reads are unaffected.</string>
     <string name="sysmsg_memory_writes_off">Memory writes disabled. Reads are unaffected.</string>
@@ -1873,4 +1865,8 @@
     <string name="scheduled_saved_disabled">Saved. The task is off — turn it on with the switch in the list.</string>
     <string name="scheduled_saved_global_off">Saved. The global scheduled-tasks switch is off — nothing runs until it is on.</string>
     <string name="provider_detail_refresh_catalog_failed">Refresh failed: %1$s</string>
+    <string name="runtime_limits_model_service_accept">Model service acceptance timeout</string>
+    <string name="runtime_limits_model_service_accept_desc">Maximum wait for the local model service to confirm acceptance. Excludes queueing, network response and generation. Applies to new requests only.</string>
+    <string name="runtime_limits_seconds_value">%1$d s</string>
+    <string name="model_service_not_accepted">The local model service did not confirm acceptance within %1$d seconds. Request stopped; retry manually.</string>
 </resources>

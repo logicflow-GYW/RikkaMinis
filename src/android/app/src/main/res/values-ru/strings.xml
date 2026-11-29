@@ -1242,14 +1242,6 @@
     <string name="backup_export_incomplete">Предупреждение: %1$d полей не удалось прочитать — резервная копия может быть неполной.</string>
     <string name="code_expand">Развернуть %1$d строк</string>
     <string name="code_collapse">Свернуть</string>
-    <string name="model_group_detail_cheapest_first">Cheapest first</string>
-    <string name="model_group_routing_cheapestfirst_footer">Pick the cheapest usable member first (by cost tier), then fall back to the next cheapest.</string>
-    <string name="model_group_detail_cost_tier">Cost tier</string>
-    <string name="model_group_cost_tier_unannotated">Unannotated</string>
-    <string name="model_group_cost_tier_free">Free</string>
-    <string name="model_group_cost_tier_cheap">Cheap</string>
-    <string name="model_group_cost_tier_normal">Normal</string>
-    <string name="model_group_cost_tier_expensive">Expensive</string>
     <!-- i18n-hardening-A -->
     <string name="sysmsg_memory_writes_on">Запись в память включена (чтение не затронуто).</string>
     <string name="sysmsg_memory_writes_off">Запись в память отключена (чтение не затронуто).</string>
@@ -1722,4 +1714,8 @@
     <string name="scheduled_saved_disabled">Сохранено. Задача выключена — включите её переключателем в списке.</string>
     <string name="scheduled_saved_global_off">Сохранено. Общий переключатель запланированных задач выключен — без него задачи не запускаются.</string>
     <string name="provider_detail_refresh_catalog_failed">Не удалось обновить: %1$s</string>
+    <string name="runtime_limits_model_service_accept">Тайм-аут приёма службой моделей</string>
+    <string name="runtime_limits_model_service_accept_desc">Максимальное ожидание подтверждения приёма локальной службой моделей. Без очереди, ответа сети и генерации. Только для новых запросов.</string>
+    <string name="runtime_limits_seconds_value">%1$d с</string>
+    <string name="model_service_not_accepted">Локальная служба моделей не подтвердила приём за %1$d секунд. Запрос остановлен; повторите вручную.</string>
 </resources>

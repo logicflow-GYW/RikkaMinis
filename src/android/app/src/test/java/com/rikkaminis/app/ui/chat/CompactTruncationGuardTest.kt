@@ -331,11 +331,14 @@ class CompactTruncationGuardTest {
         val atSkip = region.indexOf("if (route in timedOutRoutes)")
         val atSkipLog = region.indexOf("summary skip")
         val atBudget = region.indexOf("val budgetMs = compactionCandidateBudgetMs(")
-        val atSend = region.indexOf("withTimeoutOrNull(budgetMs) { sendVia(candidate) }")
+        val atSend = region.indexOf("withTimeoutOrNull(budgetMs) { sendVia(candidate, workerAccepted::set) }")
+        val atTimeout = region.indexOf("if (r == null)")
+        val atUnaccepted = region.indexOf("if (!workerAccepted.get()) throw ModelServiceAcceptance.failure(")
         val atRecord = region.indexOf("timedOutRoutes.add(route)")
         for ((name, idx) in listOf(
             "skip check" to atSkip, "skip log" to atSkipLog, "budget calc" to atBudget,
-            "candidate send" to atSend, "route recording" to atRecord,
+            "candidate send" to atSend, "timeout exit" to atTimeout,
+            "not-accepted guard" to atUnaccepted, "route recording" to atRecord,
         )) {
             assertTrue("timeout dedup missing $name", idx >= 0)
         }
@@ -346,7 +349,7 @@ class CompactTruncationGuardTest {
         assertTrue(atSkip < atSkipLog)
         assertTrue(atSkipLog < atBudget)
         assertTrue(atBudget < atSend)
-        assertTrue(atSend < atRecord)
+        assertTrue(atSend < atTimeout && atTimeout < atUnaccepted && atUnaccepted < atRecord)
         // The route must be derived from the candidate's host + model, not
         // from the entry id: sibling entries on one relay share a route.
         val atKey = region.indexOf("val route = compactionCandidateKey(")

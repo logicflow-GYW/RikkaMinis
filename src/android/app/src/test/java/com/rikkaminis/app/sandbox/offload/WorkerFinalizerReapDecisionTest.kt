@@ -75,8 +75,41 @@ class WorkerFinalizerReapDecisionTest {
         assertTrue(reap.contains("!generationStale"))
         val terminal = reap.indexOf("if (!ModelExecutionRunDir.terminalPresent(dir))")
         val abort = reap.indexOf("return", terminal)
-        val kill = reap.indexOf("selfReap()")
-        assertTrue(terminal >= 0 && abort > terminal && kill > abort)
+        val schedule = reap.indexOf("scheduleDeferredReap()")
+        assertTrue(terminal >= 0 && abort > terminal && schedule > abort)
+    }
+
+    @Test fun deferred_reap_rechecks_counts_and_generation_under_the_lifecycle_lock() {
+        val timer = body("scheduleDeferredReap", "private val POISON_REAP_WAIT_MS")
+        val locked = timer.indexOf("synchronized(lifecycleLock)", timer.indexOf("return@Thread"))
+        val gen = timer.indexOf("expected == requestGeneration.get()", locked)
+        val idle = timer.indexOf("activeRequests.get() == 0", gen)
+        val queue = timer.indexOf("queuedRequests.get() == 0", idle)
+        val ack = timer.indexOf("pendingAckTokens.isEmpty()", queue)
+        val reap = timer.indexOf("selfReap()", ack)
+        assertTrue(locked >= 0 && gen > locked && idle > gen && queue > idle && ack > queue && reap > ack)
+    }
+
+    @Test fun final_reap_requires_a_real_process_and_cache_before_staging() {
+        val reap = body("selfReap", "private fun scheduleDeferredReap(")
+        val pid = reap.indexOf("val pid = android.os.Process.myPid()")
+        val guard = reap.indexOf("if (pid <= 0) return")
+        val cache = reap.indexOf("val cache = cacheDir ?: return")
+        val root = reap.indexOf("File(cache, StreamOwnership.STAGING_ROOT)")
+        assertTrue(pid >= 0 && guard > pid && cache > guard && root > cache)
+        assertTrue(reap.contains("android.os.Process.killProcess(pid)"))
+    }
+
+    @Test fun final_reap_does_not_unlock_between_a_clear_scan_and_exit() {
+        val reap = body("selfReap", "private fun scheduleDeferredReap(")
+        val lock = reap.indexOf("ModelExecutionHandoff.tryLock(root)")
+        val scan = reap.indexOf("ModelExecutionHandoff.hasUnacceptedRun(root")
+        val commit = reap.indexOf("android.os.Process.killProcess(")
+        val exit = reap.indexOf("kotlin.system.exitProcess(0)")
+        assertTrue(lock >= 0 && scan > lock && commit > scan && exit > commit)
+        assertEquals(1, Regex("killProcess\\(").findAll(reap).count())
+        assertTrue(reap.substring(reap.lastIndexOf("return", commit), exit).count { it == '}' } > 0)
+        assertTrue("no explicit release on committed exit", !reap.substring(commit, exit).contains("lease.close()"))
     }
 
     @Test fun delayed_drain_keeps_its_scheduled_generation_veto() {

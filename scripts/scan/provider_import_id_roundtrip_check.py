@@ -649,7 +649,7 @@ def check_merge_restores_entry_fields(src, rel=PR_REL):
         out.append((rel, line_of(src, src.find("fun mergeImportInstanceJSON(")), "7",
                     "merge hit branch takes the local entry's id and drops the rest — "
                     "the backup's model-level values (overrides / isHidden / isCustom / "
-                    "costTier / base model metadata) never reach the entry it matched "
+                    "userModifiedAt / base model metadata) never reach the entry it matched "
                     "(%s absent from mergeImportInstanceJSON)" % MERGE_FIELDS_HELPER))
         return out
     n = len(re.findall(r"fun\s+mergeImportedEntryOntoLocal\s*\(", src))

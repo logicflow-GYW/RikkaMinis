@@ -243,6 +243,8 @@ object ChatStreamOffloadHandler {
         // Declared here for the same reason as the vars above: the finally
         // reads it, the throw site (inside withTimeoutOrNull) sets it.
         var deathCleanup = false
+        var acceptExpired = false
+        val acceptBudget = ModelServiceAcceptance.snapshot()
         val runId = ModelExecutionDispatcher.runIdOf(dir)
         var lastGrowAtMs = System.currentTimeMillis()
         // [generation-total-timeout] The client-side total-stream ceiling is the
@@ -274,6 +276,7 @@ object ChatStreamOffloadHandler {
         try {
             val requestFile = File(dir, "request.json")
             val streamFile = File(dir, ModelExecutionService.STREAM_FILE)
+            val resultFile = File(dir, ModelExecutionMailbox.FILE_RESULT)
             // [T-chat-stream-line-reader-unify] Reuse the bounded reader instead of
             // the ad-hoc readAppendedChunks below. Single source of truth for
             // max-read / max-line / oversized-line handling; the old implementation
@@ -290,22 +293,19 @@ object ChatStreamOffloadHandler {
                 throw RuntimeException("write stream request failed", e)
             }
 
+            val intent = Intent(context, ModelExecutionService::class.java).apply {
+                putExtra(ModelExecutionService.EXTRA_REQUEST_DIR, dir.absolutePath)
+                WorkerKeyHandoff.attachKey(this, apiKey)
+            }
             try {
-                val intent = Intent(context, ModelExecutionService::class.java).apply {
-                    putExtra(ModelExecutionService.EXTRA_REQUEST_DIR, dir.absolutePath)
-                    // [T-worker-key-intent-handoff] Streaming sibling of the
-                    // dispatcher's extra: a key replaced mid-session reaches
-                    // this request without waiting for the worker to die, so
-                    // the freshness abort (which only frees an idle worker)
-                    // never has to fire under multi-session load.
-                    WorkerKeyHandoff.attachKey(this, apiKey)
-                }
-                context.startService(intent)
-            } catch (e: Exception) {
-                throw RuntimeException("start model service failed", e)
+                ModelServiceAcceptance.publish(context, dir, intent, acceptBudget, recovery = false)
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) {
+                Log.w(TAG, "start not accepted runId=$runId type=${e.javaClass.simpleName}")
             }
 
             val timedOut = withTimeoutOrNull(streamTimeoutMs + queueExtensionMs) {
+                var frameResampledAtExpiry = false
                 while (true) {
                     ensureActive()
                     val newLen = streamFile.length()
@@ -335,6 +335,12 @@ object ChatStreamOffloadHandler {
                                         // terminal marker in finishRequest). Mark it so
                                         // the finally never blind-deletes a live worker.
                                         terminalSeen = true
+                                        val kind = ChatStreamJsonl.errorKind(line)
+                                        if (kind == ModelServiceAcceptance.ERROR) {
+                                            acceptExpired = true
+                                            runCatching { ModelExecutionMailbox.writeClientAck(dir) }
+                                            throw ModelServiceAcceptance.failure(context, acceptBudget, runId ?: dir.name)
+                                        }
                                         throw ModelStreamErrorException(
                                             ChatStreamJsonl.errorMessage(line),
                                             hadChunks = emittedChunks,
@@ -342,7 +348,7 @@ object ChatStreamOffloadHandler {
                                             // worker's machine-readable kind through so
                                             // the engine can auto-retry transient
                                             // failures; null for legacy untyped lines.
-                                            kind = ChatStreamJsonl.errorKind(line),
+                                            kind = kind,
                                         )
                                     }
                                     ChatStreamJsonl.decode(line)?.let { chunk ->
@@ -373,6 +379,48 @@ object ChatStreamOffloadHandler {
                                 // No complete line yet — keep polling; lastRead unchanged.
                             }
                         }
+                    }
+                    val awaitingAcceptance = acceptBudget.needsAcceptance(dir.name)
+                    if (awaitingAcceptance && resultFile.isFile &&
+                        ModelExecutionRetryPolicy.errorCodeOf(runCatching { resultFile.readText() }.getOrNull()) == ModelServiceAcceptance.ERROR
+                    ) {
+                        terminalSeen = true
+                        acceptExpired = true
+                        runCatching { ModelExecutionMailbox.writeClientAck(dir) }
+                        throw ModelServiceAcceptance.failure(context, acceptBudget, runId ?: dir.name)
+                    }
+                    val acceptAction = acceptBudget.decide(
+                        dir.name,
+                        finished = terminalSeen || ModelExecutionHandoff.finished(dir),
+                        accepted = awaitingAcceptance && ModelExecutionHandoff.accepted(dir),
+                        hasOutput = emittedChunks,
+                    )
+                    when (acceptAction) {
+                        ModelServiceAcceptBudget.Action.EXPIRED -> {
+                            // Only resample concurrent growth once. A partial line left
+                            // by a stopped process is neither output nor a fresh ACK.
+                            if (ModelExecutionHandoff.finished(dir) || ModelExecutionHandoff.accepted(dir)) continue
+                            if (!frameResampledAtExpiry && streamFile.length() > newLen) {
+                                frameResampledAtExpiry = true
+                                continue
+                            }
+                            ensureActive()
+                            ModelExecutionMailbox.writeCancel(dir)
+                            acceptExpired = true
+                            Log.w(TAG, "accept expired runId=$runId elapsed=${acceptBudget.elapsedMs()}ms redispatch=${acceptBudget.redispatches()}")
+                            throw ModelServiceAcceptance.failure(context, acceptBudget, runId ?: dir.name)
+                        }
+                        ModelServiceAcceptBudget.Action.REDISPATCH -> {
+                            try {
+                                val sent = ModelServiceAcceptance.publish(context, dir, intent, acceptBudget, recovery = true)
+                                Log.i(TAG, "accept recovery runId=$runId elapsed=${acceptBudget.elapsedMs()}ms sent=$sent redispatch=1")
+                            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                            catch (e: Exception) { Log.w(TAG, "accept recovery refused runId=$runId type=${e.javaClass.simpleName}") }
+                        }
+                        ModelServiceAcceptBudget.Action.ACCEPTED -> if (awaitingAcceptance) {
+                            Log.i(TAG, "accepted runId=$runId elapsed=${acceptBudget.elapsedMs()}ms redispatch=${acceptBudget.redispatches()}")
+                        }
+                        else -> Unit
                     }
                     // [P1-1 stream-idle-stall] First chunk arrived, then the
                     // stream went completely silent. The worker-death check
@@ -416,13 +464,10 @@ object ChatStreamOffloadHandler {
                     //    provably alive → keep polling, even if no chunk yet.
                     //  - beat present but STALE (and no terminal/result) ⇒ worker
                     //    was alive then stopped beating with no output ⇒ real death.
-                    //  - no beat yet ⇒ worker is still starting up (service spin-up,
-                    //    provider build, first chunk wait) → keep polling; bounded
-                    //    by streamTimeoutMs (= GENERATION_TIMEOUT_SEC, the 30-min
-                    //    generation backstop). Not death.
-                    // This matches the old semantics (only a worker that was provably
-                    // alive and THEN stopped is dead) without touching /proc.
-                    if (newLen == lastRead &&
+                    //  - no matching acceptance yet ⇒ use the local deadline above,
+                    //    not the generation hard wall or the old zero-chunk death retry.
+                    if (acceptAction == ModelServiceAcceptBudget.Action.ACCEPTED &&
+                        newLen == lastRead &&
                         System.currentTimeMillis() - lastGrowAtMs > WORKER_DIED_GRACE_MS
                     ) {
                         val terminalOrResult = ModelExecutionRunDir.terminalPresent(dir) ||
@@ -529,7 +574,9 @@ object ChatStreamOffloadHandler {
                         }
                     },
                     cleanup = {
-                        awaitTerminalAndWorkerExitThenDelete(
+                        // Unaccepted runs have no ACK barrier to wait for. Keep their cancel
+                        // tombstone for a late intent; do not append cleanup time to the budget.
+                        if (!acceptExpired) awaitTerminalAndWorkerExitThenDelete(
                             context, dir, runId,
                             requireTranscriptCommit = doneSeen && !userCancelled &&
                                 commitHandle != null,

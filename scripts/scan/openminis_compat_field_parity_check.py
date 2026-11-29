@@ -514,7 +514,7 @@ FIX_EXPORT = """fun exportInstanceJSON(instance: ProviderInstance): JSONObject {
         put("appendV1Suffix", false)
         put("customBaseURL", instance.customBaseURL)
         put("models", modelsArr)
-        put("costTier", 1)
+        put("userModifiedAt", 1)
     }
 }
 """
@@ -630,8 +630,8 @@ FIX_CONV_OK = """private fun convertProviders(pc: JSONObject, secrets: JSONObjec
     obj.put("pinned", inst.optBoolean("pinned", false))
     val mo = JSONObject()
     mo.put("displayName", model.optString("displayName", ""))
-    if (e.has("costTier") && !e.isNull("costTier")) {
-        mo.put("costTier", e.optInt("costTier"))
+    if (e.has("userModifiedAt") && !e.isNull("userModifiedAt")) {
+        mo.put("userModifiedAt", e.optLong("userModifiedAt"))
     }
     obj.put("models", modelsArr)
     return out
@@ -662,7 +662,7 @@ FIX_CONV_BAD_V1 = """private fun convertProviders(pc: JSONObject, secrets: JSONO
     obj.put("customBaseURL", inst.optString("customBaseURL"))
     val mo = JSONObject()
     mo.put("displayName", model.optString("displayName", ""))
-    mo.put("costTier", e.optInt("costTier"))
+    mo.put("userModifiedAt", e.optLong("userModifiedAt"))
     obj.put("models", modelsArr)
     return out
 }

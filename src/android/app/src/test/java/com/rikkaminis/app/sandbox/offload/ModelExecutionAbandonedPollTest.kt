@@ -102,8 +102,26 @@ class ModelExecutionAbandonedPollTest {
                 "app/src/main/java/com/rikkaminis/app/sandbox/offload/ModelExecutionDispatcher.kt",
             ),
         )
-        assertTrue(code.contains("workerDied = true"))
-        assertTrue(code.contains("if (workerDiedWithoutResult(dir))"))
+        val gate = "if (acceptAction == ModelServiceAcceptBudget.Action.ACCEPTED && workerDiedWithoutResult(dir)) {"
+        val arm = code.substringAfter(gate, "").substringBefore("\n                    }")
+        val exits = arm.lineSequence().map(String::trim).windowed(2).any { it == listOf("workerDied = true", "break") }
+        assertTrue("An accepted worker that dies must still exit this poll immediately", exits)
+    }
+
+    @Test
+    fun `one settings snapshot stays outside the policy while each real attempt starts its own clock`() {
+        val code = stripComments(readRepoFile(
+            "app/src/main/java/com/rikkaminis/app/sandbox/offload/ModelExecutionDispatcher.kt",
+        ))
+        val start = code.substringAfter("suspend fun dispatch(", "").substringBefore("private suspend fun dispatchOnce(")
+        val snapshot = start.indexOf("ModelServiceAcceptance.snapshot()")
+        val policy = start.indexOf("dispatchWithRetry(")
+        val attempt = start.indexOf("attempt = {", policy)
+        val timer = start.indexOf("acceptBudget.beginNewRun()", attempt)
+        val reset = start.indexOf("onWorkerAcceptance?.invoke(false)", timer)
+        val dispatch = start.indexOf("dispatchOnce(context, requestJson, apiKey, acceptBudget, isCancelled, onWorkerAcceptance)", attempt)
+        assertTrue(snapshot >= 0 && policy > snapshot && attempt > policy && timer > attempt && reset > timer && dispatch > reset)
+        assertTrue(dispatch < start.indexOf("onRetry =", attempt))
     }
 
     // ── helpers ──────────────────────────────────────────────────────────

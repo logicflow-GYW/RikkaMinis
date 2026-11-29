@@ -99,7 +99,8 @@ object ChatStreamErrorPolicy {
      * which keeps every path that existed before the kind stamping landed
      * byte-identical.
      */
-    fun decideStreamFailure(hasChunks: Boolean, kind: String?): StreamFailure {
+    fun decideStreamFailure(hasChunks: Boolean, kind: String?, localNotAccepted: Boolean = false): StreamFailure {
+        if (localNotAccepted) return StreamFailure(false, false, "local service did not accept")
         if (kind != null) {
             return when (classify(kind)) {
                 Action.AUTO_RETRY -> StreamFailure(

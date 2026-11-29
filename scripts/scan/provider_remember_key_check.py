@@ -2856,7 +2856,7 @@ _EMPTY_FALLBACK_RE = re.compile(r'\?\:\s*""')
 # a decision helper that wraps it, and membership in the persisted list are the
 # same decision answered three ways.
 _SYSTEM_EXCLUSION_RE = re.compile(
-    r"isSystemEntryId|canEditCostTier|\bisSystemEntry\b|"
+    r"isSystemEntryId|canEditMember|\bisSystemEntry\b|"
     r"\b\w+\s+(?:in|!in)\s+[\w.]*modelEntries\b")
 # The single sources a member label may come from: the System entry resolver /
 # the presentation decisions that wrap it.
@@ -2912,57 +2912,25 @@ def _enclosing_function(code, pos):
 
 
 def check_system_voice_cost_tier_write(code):
-    """C-SV1 [dv27/B-03] — a member write is guarded against virtual members.
-
-    `ProviderRepository.updateEntry(entry.copy(…))` resolves the entry by id
-    inside `config.modelEntries` (`indexOfFirst == -1` → return). For a System
-    voice entry that is a SILENT no-op: the menu closes, the tick does not move,
-    nothing is reported. The cost-tier rows therefore may only be offered for a
-    PERSISTED member — and the guard has to be a real enclosing condition, not a
-    comment: the write sits 4 blocks deep (menu lambda → forEach → onClick →
-    `if (currentTier != …)`), so a guard that is merely NEAR it does nothing.
-
-    Graded as the decision, per write site: the call must sit inside an
-    enclosing block whose header tests System identity — any spelling of the
-    single source (`isSystemEntryId`, a decision helper, or `entry in
-    …modelEntries`). A local flag used as that test must itself derive from
-    `SystemVoiceEntries.isSystemEntryId` in this file: a name is not a derivation.
-
-    Fail-closed: a cost-tier menu with no write left is a rework, not a pass."""
+    """C-SV1: historical compatibility fixtures still exercise guarded writes;
+    the live screen must retire the entire cost menu, not leave a dead shell.
+    """
+    if re.search(r"CostTier|costTier|model_group_cost_tier|model_group_detail_cost_tier", code):
+        return [("C-SV1", False, "retired cost controls or writes remain")]
     sites = [m.start() for m in _WRITE_ENTRY_RE.finditer(code)]
     if not sites:
-        if "CostTier.entries" in code:
-            return [("C-SV1", False,
-                     "the cost-tier menu is still rendered but no entry write "
-                     "remains — fail-closed, re-derive this criterion")]
-        return [("C-SV1", True, "no entry write on this surface — nothing to guard")]
+        return [("C-SV1", True, "cost editing retired; no entry write remains")]
+    # Retain the shared no-silent-virtual-write guarantee for any future editor.
     blocks = _brace_blocks(code)
-    bad = []
-    guarded_by_flag = False
-    for pos in sites:
-        headers = _enclosing_headers(code, pos, blocks)
-        if any(_SYSTEM_EXCLUSION_RE.search(h) for h in headers):
-            guarded_by_flag = guarded_by_flag or any(
-                re.search(r"\bisSystemEntry\b", h) for h in headers)
-        else:
-            bad.append(code.count("\n", 0, pos) + 1)
+    bad = [pos for pos in sites if not any(
+        _SYSTEM_EXCLUSION_RE.search(h) for h in _enclosing_headers(code, pos, blocks))]
     if bad:
-        return [("C-SV1", False,
-                 "entry write(s) at line(s) %s run unguarded for a System voice "
-                 "member — `updateEntry` resolves the id inside "
-                 "`config.modelEntries`, where a virtual entry is absent, so the "
-                 "tap closes the menu and changes nothing"
-                 % ", ".join(str(x) for x in bad))]
-    if guarded_by_flag and not re.search(
+        return [("C-SV1", False, "entry write runs unguarded for a virtual member")]
+    if any(re.search(r"\bisSystemEntry\b", h) for pos in sites
+           for h in _enclosing_headers(code, pos, blocks)) and not re.search(
             r"\bisSystemEntry\s*=\s*[^\n]*isSystemEntryId\s*\(", code):
-        return [("C-SV1", False,
-                 "the write is guarded by a bare `isSystemEntry` flag that this file "
-                 "never derives from `SystemVoiceEntries.isSystemEntryId(…)` — the "
-                 "guard's name is not the decision")]
-    return [("C-SV1", True,
-             "%d entry write(s), each inside a block guarded on System identity"
-             % len(sites))]
-
+        return [("C-SV1", False, "System identity guard flag is not derived")]
+    return [("C-SV1", True, "entry writes retain the System identity guard")]
 
 def check_system_voice_member_label(code):
     """C-SV2 [dv27/B-03] — a member's provider label never degrades, and a
@@ -3590,11 +3558,11 @@ fun ModelGroupDetailScreen(groupId: String) {
         fallback = removingFallback,
     )
     if (
-        SystemVoiceMemberPresentation.canEditCostTier(
+        SystemVoiceMemberPresentation.canEditMember(
             isSystemEntry = SystemVoiceEntries.isSystemEntryId(entry.id),
         )
     ) {
-        providerRepository.updateEntry(entry.copy(costTier = tier.value))
+        providerRepository.updateEntry(entry.copy(isHidden = hidden))
     }
 }
 """
@@ -3617,7 +3585,7 @@ _SUBTITLE_CALL = """    val instanceLabel = SystemVoiceMemberPresentation.member
         systemLabel = systemLabel,
     )"""
 _COST_TIER_GUARD = """    if (
-        SystemVoiceMemberPresentation.canEditCostTier(
+        SystemVoiceMemberPresentation.canEditMember(
             isSystemEntry = SystemVoiceEntries.isSystemEntryId(entry.id),
         )
     ) {"""

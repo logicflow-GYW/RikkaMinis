@@ -426,11 +426,10 @@ internal fun ModelPickerSheet(
                                 val strategyLabel = when (group.strategy) {
                                     RoutingStrategy.fallback -> "FB"
                                     RoutingStrategy.loadBalance -> "LB"
-                                    RoutingStrategy.cheapestFirst -> "CF"
                                 }
                                 // Resolve entry: when this group is selected, prefer the active entry
                                 // so the header reflects the ACTUALLY-USED model (which may differ
-                                // from the first member due to cheapestFirst selection, loadBalance
+                                // from the first member due to loadBalance
                                 // rotation, or fallback recovery). Fall back to the first member
                                 // only when the group is NOT selected (preview), or when the active
                                 // entry cannot be resolved.

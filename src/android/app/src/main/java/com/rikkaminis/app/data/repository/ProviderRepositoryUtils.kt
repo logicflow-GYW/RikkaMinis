@@ -1,5 +1,9 @@
 package com.rikkaminis.app.data.repository
 
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import org.json.JSONObject
 
 /**
@@ -35,6 +39,27 @@ internal fun hashJsonMirror(str: String): String {
             append(Character.forDigit(v and 0xF, 16))
         }
     }
+}
+
+/** Normalize only retired fields; all other JSON values (including unknown ones) survive. */
+internal fun normalizeRetiredCostMirror(raw: String): String? {
+    // The normal startup mirror has neither key. Escaped spellings must still be parsed.
+    if ("\"costTier\"" !in raw && "\"cheapestFirst\"" !in raw && "\\u" !in raw) return null
+    val root = runCatching { Json.parseToJsonElement(raw) as? JsonObject }.getOrNull() ?: return null
+    val next = root.toMutableMap()
+    fun rewriteRows(key: String, rewrite: (JsonObject) -> JsonObject?) {
+        val rows = root[key] as? JsonArray ?: return
+        var changed = false
+        val rewritten = rows.map { row -> (row as? JsonObject)?.let(rewrite)?.also { changed = true } ?: row }
+        if (changed) next[key] = JsonArray(rewritten)
+    }
+    rewriteRows("modelEntries") { if ("costTier" in it) JsonObject(it - "costTier") else null }
+    rewriteRows("modelGroups") {
+        if (it["strategy"] == JsonPrimitive("cheapestFirst")) {
+            JsonObject(it + ("strategy" to JsonPrimitive("fallback")))
+        } else null
+    }
+    return if (next == root) null else JsonObject(next).toString()
 }
 
 // ──────────────────────────────────────────────────────────────────────────

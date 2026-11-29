@@ -50,6 +50,22 @@ class WorkerKeyHandoffWireTest {
         assertDispatchAttaches(read(streamPath))
     }
 
+    /**
+     * [fix/model-worker-accept-1129] Neg control for the new dispatch seam: an
+     * Intent with the key that is NOT the one published must still be rejected.
+     */
+    @Test
+    fun `a publish of a different Intent is rejected`() {
+        val mutated = read(dispatcherPath).replace(
+            "ModelServiceAcceptance.publish(context, dir, intent,",
+            "ModelServiceAcceptance.publish(context, dir, otherIntent,",
+        )
+        assertFalse(
+            "predicate accepted a publish that does not carry the keyed Intent",
+            attachesKey(codeOnly(mutated)),
+        )
+    }
+
     /** Neg control: the same predicate must reject a source without the attach. */
     @Test
     fun `a dispatch site without the attach is rejected`() {
@@ -175,12 +191,18 @@ class WorkerKeyHandoffWireTest {
     }
 
     private fun attachesKey(code: String): Boolean {
-        val dirExtra = code.indexOf("putExtra(ModelExecutionService.EXTRA_REQUEST_DIR")
-        val attach = code.indexOf("WorkerKeyHandoff.attachKey(this, apiKey)")
-        val start = code.indexOf("startService(intent)", dirExtra.coerceAtLeast(0))
-        if (dirExtra < 0 || attach < 0 || start < 0) return false
-        // Same Intent construction, and before the dispatch actually fires.
-        return attach in (dirExtra + 1) until start && (start - dirExtra) < 1_200
+        val dispatch = Regex("ModelServiceAcceptance\\.publish\\(context, dir, (\\w+), acceptBudget, recovery = (true|false)[,)]")
+        if (code.contains("startService(intent)")) return false
+        val constructor = "val intent = Intent(context, ModelExecutionService::class.java).apply"
+        val start = code.indexOf(constructor)
+        if (start < 0) return false
+        val body = bodyOf(code, constructor)
+        if (!body.contains("putExtra(ModelExecutionService.EXTRA_REQUEST_DIR, dir.absolutePath)") ||
+            countOf(body, "WorkerKeyHandoff.attachKey(this, apiKey)") != 1
+        ) return false
+        return dispatch.findAll(code.substring(start + constructor.length + body.length)).map {
+            it.groupValues[1] to it.groupValues[2]
+        }.toList() == listOf("intent" to "false", "intent" to "true")
     }
 
     private fun countOf(hay: String, needle: String): Int {

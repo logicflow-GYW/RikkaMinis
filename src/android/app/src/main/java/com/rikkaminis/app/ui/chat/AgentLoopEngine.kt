@@ -2539,6 +2539,7 @@ internal class AgentLoopEngine(
                                 ChatStreamErrorPolicy.decideStreamFailure(
                                     hasChunks = it.hadChunks,
                                     kind = (it as? com.rikkaminis.app.sandbox.offload.ModelStreamErrorException)?.kind,
+                                    localNotAccepted = it is com.rikkaminis.app.sandbox.offload.ModelServiceNotAcceptedException,
                                 )
                             }
                     val streamErrorAutoRetry = streamFailure?.isTransient == true
@@ -2734,10 +2735,11 @@ internal class AgentLoopEngine(
                     //    back after exhaustion — exactly how a NetworkError
                     //    flows through this catch block.
                     val shouldFallback =
+                        actual !is com.rikkaminis.app.sandbox.offload.ModelServiceNotAcceptedException && (
                         streamErrorFallbackNow ||
                         streamErrorAutoRetry ||
                         (actual as? com.rikkaminis.app.data.model.LLMError)?.isFallbackable == true ||
-                        fallbackStrategy == com.rikkaminis.app.data.model.FallbackStrategy.always
+                        fallbackStrategy == com.rikkaminis.app.data.model.FallbackStrategy.always)
                     // T7-A: 观察 —— provider 尝试失败需 fallback（T5 ProviderAttemptFinished(FALLBACK_FAILURE)）
                     if (shouldFallback) {
                         traceObserver.t7State(ChatAgentTraceObserver.t7PhaseSchema(AgentRunPhase.CALLING_MODEL), ChatAgentTraceObserver.t7PhaseSchema(AgentRunPhase.FALLING_BACK), "ProviderAttemptFinished(FALLBACK_FAILURE)")

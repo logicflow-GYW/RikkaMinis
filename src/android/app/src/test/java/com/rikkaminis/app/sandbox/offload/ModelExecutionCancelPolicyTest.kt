@@ -241,7 +241,7 @@ class ModelExecutionCancelPolicyTest {
         val source = appSource("sandbox/offload/ModelExecutionService.kt").readText()
         val policy = appSource("sandbox/offload/ModelExecutionCancelPolicy.kt").readText()
         assertTrue("the funnel must own the permit acquisition", policy.contains("acquireModelExecutionSlot("))
-        assertTrue(source.contains("cancelRequested = { cancelFile.isFile }"))
+        assertTrue(source.contains("cancelRequested = { !readyToQueue || cancelFile.isFile }"))
         assertTrue(source.contains("runWithModelExecutionSlot("))
         assertTrue(source.contains("onQueueSettled = {"))
         assertTrue(source.contains("onCancelled = { throw ModelExecutionStopException() }"))
