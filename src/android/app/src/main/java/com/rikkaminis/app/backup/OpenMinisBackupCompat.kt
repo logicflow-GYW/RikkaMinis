@@ -41,7 +41,7 @@ package com.rikkaminis.app.backup
  *                                     （exportInstanceJSON）做集合奇偶校验，
  *                                     由 openminis_compat_field_parity_check 门
  *                                     钉住（appendV1Suffix 三态、reasoning 档对、
- *                                     costTier 等新增键自动进校验集）
+ *                                     新增键自动进校验集）
  *   thinkingRules[]                ← data/thinking_rules.jsonl 按 instanceId 聚合，
  *                                     instanceId → (providerType, label)
  *   groups[]                       ← provider_config.json 的 modelGroups（直传，
@@ -927,15 +927,6 @@ object OpenMinisBackupCompat {
                     mo.put("declaresNoEffortTiers", model.optBoolean("declaresNoEffortTiers"))
                 }
                 isoToMillis(e.opt("userModifiedAt"))?.let { mo.put("userModifiedAt", it) }
-                // [fix-minisbak-compat-parity] costTier 驱动 cheapestFirst 路由；
-                // Android 导出/导入两端都带（optInt + Int.MIN_VALUE 哨兵，0 值 =
-                // 免费档位必须存活）。上游 iOS 是否导出该键无法从本仓库证实
-                // （上游闭源；该字段源自本仓 [T-recovery] 特性）——守卫透传：
-                // 源缺键 → 输出缺键（与现状完全一致），源有键（携带该字段的其他
-                // Minis 系导出器）→ 迁移。
-                if (e.has("costTier") && !e.isNull("costTier")) {
-                    mo.put("costTier", e.optInt("costTier"))
-                }
                 shapes.arrayOrNull(model, "inputModalities", "data/provider_config.json 的 model")?.let {
                     if (it.length() > 0) mo.put("inputModalities", it)
                 }

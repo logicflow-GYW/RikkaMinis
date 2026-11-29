@@ -50,7 +50,7 @@ class ModelGroupRunConfigRestoreTest {
         id = "local-group-id",
         name = "work",
         memberEntryIds = mutableListOf("local-entry-1"),
-        strategy = RoutingStrategy.cheapestFirst,
+        strategy = RoutingStrategy.fallback,
         fallbackStrategy = FallbackStrategy.default,
         defaultThinkingLevel = ThinkingLevel.HIGH,
         contextLimitTokens = 64000,
@@ -81,7 +81,7 @@ class ModelGroupRunConfigRestoreTest {
         // A well-formed payload produces no warnings.
         assertTrue(warnings.isEmpty())
         // Copy-on-write: the live local object is unchanged.
-        assertEquals(RoutingStrategy.cheapestFirst, local.strategy)
+        assertEquals(RoutingStrategy.fallback, local.strategy)
         assertEquals(FallbackStrategy.default, local.fallbackStrategy)
         assertEquals(ThinkingLevel.HIGH, local.defaultThinkingLevel)
         assertEquals(64000, local.contextLimitTokens)
@@ -103,7 +103,7 @@ class ModelGroupRunConfigRestoreTest {
         val merged = applyGroupRunConfig(localGroup(), snapshot)
 
         // Absent keys must NOT overwrite the local values with null/defaults.
-        assertEquals(RoutingStrategy.cheapestFirst, merged.strategy)
+        assertEquals(RoutingStrategy.fallback, merged.strategy)
         assertEquals(FallbackStrategy.default, merged.fallbackStrategy)
         assertEquals(ThinkingLevel.HIGH, merged.defaultThinkingLevel)
         assertEquals(64000, merged.contextLimitTokens)
@@ -193,7 +193,7 @@ class ModelGroupRunConfigRestoreTest {
             id = "g1",
             name = "work",
             memberEntryIds = mutableListOf("e1"),
-            strategy = RoutingStrategy.cheapestFirst,
+            strategy = RoutingStrategy.fallback,
             fallbackStrategy = FallbackStrategy.always,
             defaultThinkingLevel = ThinkingLevel.XHIGH,
             contextLimitTokens = 131072,
@@ -207,7 +207,7 @@ class ModelGroupRunConfigRestoreTest {
               "id": "g1",
               "name": "work",
               "memberEntryIds": ["e1"],
-              "strategy": "cheapestFirst",
+              "strategy": "fallback",
               "fallbackStrategy": "always",
               "defaultThinkingLevel": "XHIGH",
               "contextLimitTokens": 131072,
@@ -219,7 +219,7 @@ class ModelGroupRunConfigRestoreTest {
             ModelGroup(id = "g2", name = "other", memberEntryIds = mutableListOf("z9")),
             decode(exported, mutableListOf()),
         )
-        assertEquals(RoutingStrategy.cheapestFirst, restored.strategy)
+        assertEquals(RoutingStrategy.fallback, restored.strategy)
         assertEquals(FallbackStrategy.always, restored.fallbackStrategy)
         assertEquals(ThinkingLevel.XHIGH, restored.defaultThinkingLevel)
         assertEquals(131072, restored.contextLimitTokens)

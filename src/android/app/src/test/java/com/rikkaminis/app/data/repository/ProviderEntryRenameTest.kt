@@ -73,7 +73,7 @@ class ProviderEntryRenameTest {
 
     @Test fun `overrides-only update of built-in entry carries no rename`() {
         // Real call shape from ModelGroupDetailScreen / ManageProviderModelsSheet:
-        // same id, same instance — only costTier/visibility change.
+        // same id, same instance — only visibility changes.
         val d = decideEntryRename(
             existingUuid = "inst-1/claude-3",
             updatedInstanceId = "inst-1",

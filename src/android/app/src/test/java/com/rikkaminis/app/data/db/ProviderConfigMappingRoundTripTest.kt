@@ -97,7 +97,6 @@ class ProviderConfigMappingRoundTripTest {
         isHidden = true,
         uuid = uuid,
         userModifiedAt = 1_700_000_001_000L,
-        costTier = 2,
     )
 
     private fun fullConfig(): ProviderConfig {
@@ -118,7 +117,7 @@ class ProviderConfigMappingRoundTripTest {
             id = "g1",
             name = "G1",
             memberEntryIds = mutableListOf("e-uuid-1", "e-uuid-2"),
-            strategy = RoutingStrategy.cheapestFirst,
+            strategy = RoutingStrategy.loadBalance,
             fallbackStrategy = FallbackStrategy.always,
             defaultThinkingLevel = ThinkingLevel.ULTRA,
             contextLimitTokens = 200_000,
@@ -200,7 +199,6 @@ class ProviderConfigMappingRoundTripTest {
         assertEquals(1, e1.isHidden)
         assertEquals(0, e1.sortOrder) // per-instance contiguous
         assertEquals(1_700_000_001_000L, e1.userModifiedAt)
-        assertEquals(2, e1.costTier)
         val e2 = snap.entries.first { it.id == "i2/m2" }
         assertNull("empty overrides must serialize as null, not {}", e2.overridesJson)
         assertEquals(0, e2.sortOrder)
@@ -211,7 +209,7 @@ class ProviderConfigMappingRoundTripTest {
             listOf("i1/m1", "i2/m2"),
             json.decodeFromString(ListSerializer(String.serializer()), g1.memberEntryIdsJson),
         )
-        assertEquals("cheapestFirst", g1.strategy)
+        assertEquals("loadBalance", g1.strategy)
         assertEquals("always", g1.fallbackStrategy)
         assertEquals("ULTRA", g1.defaultThinkingLevel)
         assertEquals(200_000, g1.contextLimitTokens)
@@ -268,7 +266,6 @@ class ProviderConfigMappingRoundTripTest {
         assertEquals(oe1.isCustom, re1.isCustom)
         assertEquals(oe1.isHidden, re1.isHidden)
         assertEquals(oe1.userModifiedAt, re1.userModifiedAt)
-        assertEquals(oe1.costTier, re1.costTier)
         // uuid → composite id is the deliberate mapping; pin its shape.
         assertEquals("i1/m1", re1.uuid)
         val oe2 = original.modelEntries[1]

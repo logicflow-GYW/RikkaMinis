@@ -1,7 +1,7 @@
 package com.rikkaminis.app.ui.settings
 
 /**
- * [dv27-B3] The three per-member PRESENTATION decisions of the group detail
+ * [dv27-B3] The per-member PRESENTATION decisions of the group detail
  * screen, lifted out of the Compose tree so they can be pinned by a plain JVM
  * test (and by `provider_remember_key_check` criteria C-SV1 / C-SV2).
  *
@@ -9,13 +9,11 @@ package com.rikkaminis.app.ui.settings
  * ENTIRELY of System voice sentinels (`SystemVoiceEntries`), and those are
  * virtual — they live in `SystemVoiceIds.BUILTIN_PROVIDER_ID`, never in
  * `config.modelEntries`, and have no `ProviderInstance` (the device is the
- * provider). Three separate places on this screen therefore answered a question
+ * provider). Separate places on this screen therefore answered a question
  * about 「a member that has no cloud provider behind it」 by accident:
  *
  *   • the row subtitle read `instance?.label` and fell back to `""`, so every
  *     row of every default Voice group had a blank secondary line;
- *   • the cost-tier menu offered a tier write that `updateEntry` silently
- *     drops (`indexOfFirst == -1`), so the tick never moved;
  *   • the remove dialog looked the member up in `config.modelEntries` only, so
  *     it degraded to the generic 「remove this model」 copy.
  *
@@ -45,18 +43,6 @@ internal object SystemVoiceMemberPresentation {
         systemLabel: String,
     ): String = instanceLabel ?: if (isSystemEntry) systemLabel else ""
 
-    /**
-     * May the cost-tier menu be offered for this member?
-     *
-     * No for a System voice entry: its tier is not a persisted field, and the
-     * write path (`ProviderRepository.updateEntry`) resolves the entry by id
-     * inside `config.modelEntries` — a virtual entry is simply not there, so the
-     * tap would close the menu and change nothing. Hide the rows instead of
-     * showing a control that cannot work; 「从组中移除」 stays visible on
-     * purpose, because taking a System member out of a custom group is a real
-     * user action.
-     */
-    fun canEditCostTier(isSystemEntry: Boolean): Boolean = !isSystemEntry
 
     /**
      * The model name to put in the 「remove X from this group?」 confirmation.

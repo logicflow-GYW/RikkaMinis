@@ -307,7 +307,6 @@ class ProviderImportRoundTripTest {
         baseDisplay: String = "GPT-5.5",
         isHidden: Boolean = false,
         isCustom: Boolean = false,
-        costTier: Int? = null,
         userModifiedAt: Long? = null,
     ) = ModelEntry(
         providerInstanceId = "inst-1",
@@ -317,7 +316,6 @@ class ProviderImportRoundTripTest {
         isHidden = isHidden,
         uuid = uuid,
         userModifiedAt = userModifiedAt,
-        costTier = costTier,
     )
 
     @Test
@@ -327,7 +325,6 @@ class ProviderImportRoundTripTest {
             uuid = "inst-1/gpt-5.5",
             displayName = "My local name",
             isHidden = true,
-            costTier = 3,
             userModifiedAt = 1_700_000_000_000L,
         )
         // ...and the backup (the source of truth on a restore) says otherwise.
@@ -336,7 +333,6 @@ class ProviderImportRoundTripTest {
             displayName = "Backup name",
             isHidden = false,
             isCustom = true,
-            costTier = 1,
         )
 
         val restored = mergeImportedEntryOntoLocal(local, imported)
@@ -347,7 +343,6 @@ class ProviderImportRoundTripTest {
         assertEquals("Backup name", restored!!.overrides.displayName)
         assertEquals(false, restored.isHidden)
         assertEquals(true, restored.isCustom)
-        assertEquals(1, restored.costTier)
         // Identity is the LOCAL entry's: entryIdMap / group members /
         // agentLoop ids all hang off this id.
         assertEquals("inst-1/gpt-5.5", restored.uuid)

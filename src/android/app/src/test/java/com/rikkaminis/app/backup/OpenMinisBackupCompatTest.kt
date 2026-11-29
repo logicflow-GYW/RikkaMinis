@@ -718,12 +718,12 @@ class OpenMinisBackupCompatTest {
     }
 
     @Test
-    fun providersCarryEffortTierPairAndCostTier() {
+    fun providersCarryEffortTierPairAndDiscardRetiredCost() {
         // 回归：1021 修好了 Android 自家导出/导入的 reasoningEffortValues +
         // declaresNoEffortTiers（iOS LLMModel 本就携带两者，见 LLMModel.kt
         // "Mirrors iOS LLMModel.…" 注释），但 OpenMinis 转换层没跟进 → 跨端
         // 恢复静默蒸发 effort 档位上限与 xAI「无 effort 档位」声明，只对
-        // models.dev 查不到的网关模型生效。costTier（cheapestFirst 路由）同族。
+        // models.dev 查不到的网关模型生效。旧成本键必须丢弃。
         val model = JSONObject()
             .put("id", "glm-4.7-plus")
             .put("displayName", "GLM 4.7 Plus")
@@ -769,7 +769,7 @@ class OpenMinisBackupCompatTest {
         // 三态：显式 false 落键（不得塌缩成缺键——导入端缺键语义是 null）
         assertTrue(full.has("declaresNoEffortTiers"))
         assertFalse(full.getBoolean("declaresNoEffortTiers"))
-        assertEquals(2, full.getInt("costTier"))
+        assertFalse(full.has("costTier"))
         // 守卫透传的另一半：空数组/显式 null/缺键一律不硬造
         val bare = models.getJSONObject(1)
         assertFalse(bare.has("reasoningEffortValues"))

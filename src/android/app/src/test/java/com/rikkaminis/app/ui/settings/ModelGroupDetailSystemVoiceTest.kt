@@ -1,17 +1,18 @@
 package com.rikkaminis.app.ui.settings
 
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 
 /**
- * [dv27-B3] The group detail screen's three System-voice presentation
+ * [dv27-B3] The group detail screen's System-voice presentation
  * decisions, plus the source shapes that wire them.
  *
  * Why two layers. The DECISIONS (`SystemVoiceMemberPresentation`) are plain
  * Kotlin, so they are asserted directly — a System voice group member has no
- * `ProviderInstance`, and each of the three answers used to be an accident of
- * that: a blank subtitle, a cost-tier tick that never moved, and a remove
+ * `ProviderInstance`, and the answers used to be an accident of
+ * that: a blank subtitle and a remove
  * dialog that lost the model name. The WIRING is Compose, which a JVM test
  * cannot compose; each property there is asserted on the production text, with
  * line comments blanked out first — the fix's own explanatory comments quote
@@ -95,26 +96,6 @@ class ModelGroupDetailSystemVoiceTest {
         assertTrue("a3: $violations", violations.isEmpty())
     }
 
-    /** A4: the cost-tier menu is not offered for a member that cannot persist it. */
-    @Test
-    fun a4_costTierHiddenForSystemMembers() {
-        val violations = mutableListOf<String>()
-        if (SystemVoiceMemberPresentation.canEditCostTier(isSystemEntry = true)) {
-            violations.add("cost-tier menu offered for a System member (write would be dropped)")
-        }
-        assertTrue("a4: $violations", violations.isEmpty())
-    }
-
-    /** A5: …and stays offered for a persisted member. */
-    @Test
-    fun a5_costTierOfferedForPersistedMembers() {
-        val violations = mutableListOf<String>()
-        if (!SystemVoiceMemberPresentation.canEditCostTier(isSystemEntry = false)) {
-            violations.add("cost-tier menu hidden for a persisted member")
-        }
-        assertTrue("a5: $violations", violations.isEmpty())
-    }
-
     /** A6: the remove confirmation names a System member's model. */
     @Test
     fun a6_removalDialogNamesASystemMember() {
@@ -174,37 +155,15 @@ class ModelGroupDetailSystemVoiceTest {
         assertTrue("s2: $violations", violations.isEmpty())
     }
 
-    /**
-     * S3: the cost-tier write sits INSIDE the guard. `updateEntry` drops a
-     * virtual entry silently (`indexOfFirst == -1`), so a guard that only
-     * precedes the menu — rather than enclosing the write — changes nothing.
-     * Found structurally so it survives a re-indent: scan from the guard's own
-     * `{` (the first one after `canEditCostTier(`) to its matching `}`, skipping
-     * `"…"` literals and the `${…}` templates inside them, then ask whether the
-     * write offset fell inside that span.
-     */
+    /** Removal remains available for both virtual and persisted members. */
     @Test
-    fun s3_costTierWriteIsGuarded() {
-        val violations = mutableListOf<String>()
+    fun s3_directRemovalUsesExistingConfirmation() {
         val code = screen()
-        if (code.isEmpty()) violations.add("$screenRel not found")
-        val write = code.indexOf("providerRepository.updateEntry(")
-        val guard = code.indexOf("canEditCostTier(")
-        if (write < 0) violations.add("no providerRepository.updateEntry( call on the screen")
-        if (guard < 0) violations.add("no canEditCostTier( guard on the screen")
-        if (write >= 0 && guard >= 0) {
-            val open = skipStringsIndexOf(code, '{', guard)
-            val close = if (open < 0) -1 else matchBrace(code, open)
-            if (close < 0) {
-                violations.add("the guard's block has no matching closing brace")
-            } else if (write <= open || write >= close) {
-                violations.add(
-                    "the entry write (offset $write) is outside the guard's block "
-                        + "($open..$close) — `updateEntry` would still run for a System member"
-                )
-            }
-        }
-        assertTrue("s3: $violations", violations.isEmpty())
+        assertTrue(code.contains("IconButton(onClick = { entryToRemove = entryId })"))
+        assertTrue(code.contains("R.string.model_group_detail_remove_from_group"))
+        assertFalse(code.contains("MoreVert"))
+        assertFalse(code.contains("CostTier"))
+        assertFalse(code.contains("providerRepository.updateEntry("))
     }
 
     /** Index of the first [needle] at/after [from] that is not inside a string literal. */

@@ -43,7 +43,6 @@ class SelectionOnlyEntryRulesTest {
         isHidden: Boolean = false,
         overrides: ModelOverrides = ModelOverrides(),
         uuid: String = "uuid-$modelId",
-        costTier: Int? = null,
         userModifiedAt: Long? = null,
         baseModel: LLMModel? = null,
     ) = ModelEntry(
@@ -53,7 +52,6 @@ class SelectionOnlyEntryRulesTest {
         isCustom = isCustom,
         isHidden = isHidden,
         uuid = uuid,
-        costTier = costTier,
         userModifiedAt = userModifiedAt,
     )
 
@@ -114,7 +112,7 @@ class SelectionOnlyEntryRulesTest {
 
     @Test
     fun `entry absent from catalog is left untouched`() {
-        val e = entry(modelId = "picked-rare", costTier = 1, userModifiedAt = 42L)
+        val e = entry(modelId = "picked-rare", userModifiedAt = 42L)
         val result = reconcileSelectedEntry(e, freshCatalogRow = null)
         assertFalse(result.changed)
         assertEquals(e, result.merged)
@@ -144,7 +142,6 @@ class SelectionOnlyEntryRulesTest {
             modelId = "m1",
             overrides = overrides,
             uuid = "user-uuid",
-            costTier = 2,
             userModifiedAt = 1234L,
         )
         val fresh = model("m1", contextWindow = 1_000_000)
@@ -152,7 +149,6 @@ class SelectionOnlyEntryRulesTest {
         assertTrue(result.changed)
         // Identity + user metadata must survive the merge:
         assertEquals("user-uuid", result.merged.uuid)
-        assertEquals(2, result.merged.costTier)
         assertEquals(1234L, result.merged.userModifiedAt)
         assertEquals("My Name", result.merged.overrides.displayName)
         assertEquals(777, result.merged.overrides.contextWindow)

@@ -18,12 +18,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Memory
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Psychology
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -222,7 +219,6 @@ fun ModelGroupDetailScreen(
                     footer = when (strategy) {
                         RoutingStrategy.fallback -> stringResource(R.string.model_group_routing_fallback_footer)
                         RoutingStrategy.loadBalance -> stringResource(R.string.model_group_routing_loadbalance_footer)
-                        RoutingStrategy.cheapestFirst -> stringResource(R.string.model_group_routing_cheapestfirst_footer)
                     },
                 ) {
                     SettingsChoiceRow(
@@ -240,21 +236,13 @@ fun ModelGroupDetailScreen(
                             strategy = RoutingStrategy.loadBalance
                             providerRepository.updateGroup(currentGroup().copy(strategy = RoutingStrategy.loadBalance))
                         },
-                    )
-                    SettingsChoiceRow(
-                        title = stringResource(R.string.model_group_detail_cheapest_first),
-                        selected = strategy == RoutingStrategy.cheapestFirst,
-                        onSelect = {
-                            strategy = RoutingStrategy.cheapestFirst
-                            providerRepository.updateGroup(currentGroup().copy(strategy = RoutingStrategy.cheapestFirst))
-                        },
                         showDivider = false,
                     )
                 }
             }
 
-            // ── Fallback Trigger (only when strategy = fallback / cheapestFirst) ──────
-            if (strategy == RoutingStrategy.fallback || strategy == RoutingStrategy.cheapestFirst) {
+            // ── Fallback Trigger (only when strategy = fallback) ──────
+            if (strategy == RoutingStrategy.fallback) {
                 item {
                     SettingsSection(
                         header = stringResource(R.string.model_group_detail_fallback_trigger),
@@ -399,7 +387,6 @@ fun ModelGroupDetailScreen(
                             providerLabel = instanceLabel,
                             modelId = entry.model.id,
                         )
-                        var showMenu by remember { mutableStateOf(false) }
 
                         ReorderableItem(reorderState, key = entryId) { isDragging ->
                             ListItem(
@@ -445,69 +432,30 @@ fun ModelGroupDetailScreen(
                                     }
                                 },
                                 trailingContent = {
-                                    Box {
-                                        IconButton(onClick = { showMenu = true }) {
-                                            Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.model_group_detail_more_options))
-                                        }
-                                        com.rikkaminis.app.ui.components.MinisMenu(
-                                            expanded = showMenu,
-                                            onDismissRequest = { showMenu = false },
-                                        ) {
-                                            // [dv27-B3] A cost tier is a persisted field on a
-                                            // persisted entry; a System voice entry is virtual, so
-                                            // ProviderRepository.updateEntry() resolves the id to -1
-                                            // and drops the write — the tick would simply not move.
-                                            // 「Remove from group」 stays: taking a System voice member
-                                            // out of a custom group is a real user action.
-                                            if (
-                                                SystemVoiceMemberPresentation.canEditCostTier(
-                                                    SystemVoiceEntries.isSystemEntryId(entry.id),
-                                                )
-                                            ) {
-                                                // [T-recovery] Cost tier used by
-                                                // cheapestFirst strategy groups.
-                                                val currentTier = entry.costTier
-                                                Text(
-                                                    text = stringResource(R.string.model_group_detail_cost_tier),
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                                                )
-                                                CostTier.entries.forEach { tier ->
-                                                    DropdownMenuItem(
-                                                        text = { Text(stringResource(tier.labelRes)) },
-                                                        leadingIcon = {
-                                                            if (currentTier == tier.value) {
-                                                                Icon(
-                                                                    Icons.Default.Check,
-                                                                    contentDescription = null,
-                                                                    tint = MaterialTheme.colorScheme.primary,
-                                                                )
-                                                            }
-                                                        },
-                                                        onClick = {
-                                                            showMenu = false
-                                                            if (currentTier != tier.value) {
-                                                                providerRepository.updateEntry(entry.copy(costTier = tier.value))
-                                                            }
-                                                        },
-                                                    )
-                                                }
-                                                HorizontalDivider()
-                                            }
-                                            DropdownMenuItem(
-                                                text = { Text(stringResource(R.string.model_group_detail_remove_from_group), color = MaterialTheme.colorScheme.error) },
-                                                onClick = {
-                                                    showMenu = false
-                                                    entryToRemove = entryId
-                                                },
-                                            )
-                                        }
+                                    IconButton(onClick = { entryToRemove = entryId }) {
+                                        Icon(
+                                            Icons.Default.Delete,
+                                            contentDescription = stringResource(R.string.model_group_detail_remove_from_group),
+                                            tint = MaterialTheme.colorScheme.error,
+                                        )
                                     }
                                 },
                             )
                         }
                     }
+                }
+            }
+
+            // Add next to the member list it changes, before session defaults.
+            item {
+                Spacer(Modifier.height(12.dp))
+                MinisOutlinedButton(
+                    onClick = onAddModels,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                ) {
+                    Text(stringResource(R.string.model_group_detail_add_models))
                 }
             }
 
@@ -711,18 +659,9 @@ fun ModelGroupDetailScreen(
                 }
             }
 
-            // ── Actions: add models, delete group ─────────────────────
+            // ── Delete group ─────────────────────
             item {
                 Spacer(Modifier.height(20.dp))
-                MinisOutlinedButton(
-                    onClick = onAddModels,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp),
-                ) {
-                    Text(stringResource(R.string.model_group_detail_add_models))
-                }
-                Spacer(Modifier.height(12.dp))
                 MinisButton(
                     onClick = { showDeleteDialog = true },
                     modifier = Modifier
@@ -967,17 +906,4 @@ private fun ContextLimitSlider(
             },
         )
     }
-}
-
-/**
- * [T-recovery] Cost tiers exposed in the group member ⋮ menu. Mirrors the
- * `ModelEntry.costTier` integer convention (0=free … 3=expensive); the
- * UNANNOTATED option clears the field back to null.
- */
-private enum class CostTier(val value: Int?, val labelRes: Int) {
-    UNANNOTATED(null, R.string.model_group_cost_tier_unannotated),
-    FREE(0, R.string.model_group_cost_tier_free),
-    CHEAP(1, R.string.model_group_cost_tier_cheap),
-    NORMAL(2, R.string.model_group_cost_tier_normal),
-    EXPENSIVE(3, R.string.model_group_cost_tier_expensive),
 }
