@@ -338,7 +338,12 @@ object ModelExecutionDispatcher {
      * dispatch failure (timeout / IO / service unavailable) so callers can
      * fall back to the in-process path.
      */
-    suspend fun dispatch(context: Context, requestJson: String, apiKey: String = ""): String? {
+    suspend fun dispatch(
+        context: Context,
+        requestJson: String,
+        apiKey: String = "",
+        onWorkerAcceptance: ((Boolean) -> Unit)? = null,
+    ): String? {
         val offloadContext = NativeOffloadServer.currentCallContext()
         // [fix/audit-s3l2] A TIMEOUT is never retried: dispatchOnce also returns
         // null on timeout — where the worker may STILL be executing the
@@ -367,7 +372,8 @@ object ModelExecutionDispatcher {
                     // Only the existing typed-rejection/death policy can authorize another
                     // run here. A timed-out unaccepted run never reaches this arm again.
                     acceptBudget.beginNewRun()
-                    dispatchOnce(context, requestJson, apiKey, acceptBudget, isCancelled)
+                    onWorkerAcceptance?.invoke(false)
+                    dispatchOnce(context, requestJson, apiKey, acceptBudget, isCancelled, onWorkerAcceptance)
                 }
                 ModelDispatchAttempt(one.result, one.workerDied)
             },
@@ -390,6 +396,7 @@ object ModelExecutionDispatcher {
         apiKey: String,
         acceptBudget: ModelServiceAcceptBudget,
         isCancelled: () -> Boolean,
+        onWorkerAcceptance: ((Boolean) -> Unit)?,
     ): DispatchOutcome {
         val dir = try {
             val root = File(context.cacheDir, STAGING_ROOT)
@@ -461,6 +468,9 @@ object ModelExecutionDispatcher {
                             Log.w(TAG, "read result failed: ${e.message}")
                             null
                         }
+                        if (onWorkerAcceptance != null && read != null) {
+                            onWorkerAcceptance(!ModelServiceAcceptance.isNotAcceptedResult(read))
+                        }
                         break
                     }
                     val awaitingAcceptance = acceptBudget.needsAcceptance(dir.name)
@@ -490,6 +500,7 @@ object ModelExecutionDispatcher {
                             catch (e: Exception) { Log.w(TAG, "accept recovery refused runId=${dir.name} type=${e.javaClass.simpleName}") }
                         }
                         ModelServiceAcceptBudget.Action.ACCEPTED -> if (awaitingAcceptance) {
+                            onWorkerAcceptance?.invoke(true)
                             Log.i(TAG, "accepted runId=${dir.name} elapsed=${acceptBudget.elapsedMs()}ms redispatch=${acceptBudget.redispatches()}")
                         }
                         else -> Unit
@@ -521,9 +532,7 @@ object ModelExecutionDispatcher {
                 try {
                     ModelExecutionMailbox.writeClientAck(dir)
                 } catch (_: Exception) {}
-                if (result.contains(ModelServiceAcceptance.ERROR) &&
-                    ModelExecutionRetryPolicy.errorCodeOf(result) == ModelServiceAcceptance.ERROR
-                ) {
+                if (ModelServiceAcceptance.isNotAcceptedResult(result)) {
                     // The worker could not publish acceptance. Acknowledge its result,
                     // but do not let terminal/reap waits extend this local failure.
                     val failure = ModelServiceAcceptance.failure(context, acceptBudget, dir.name)
@@ -575,6 +584,16 @@ object ModelExecutionDispatcher {
             // `workerDied` ⇒ nobody is left to read the marker; leave the orphan
             // for the reaper exactly as the normal path does.
             if (internalShouldCancelAbandonedRun(pollFinished, workerDied)) {
+                if (onWorkerAcceptance != null) {
+                    // The outer wall may fall between polls. Recheck on this run before
+                    // writing cancel, so it cannot turn real provider slowness into a
+                    // local startup failure, or turn a local rejection into fallback.
+                    val boundaryResult = runCatching { resultFile.takeIf { it.isFile }?.readText() }.getOrNull()
+                    onWorkerAcceptance(
+                        boundaryResult?.let { !ModelServiceAcceptance.isNotAcceptedResult(it) }
+                            ?: (!acceptBudget.needsAcceptance(dir.name) || ModelExecutionHandoff.accepted(dir)),
+                    )
+                }
                 val cleaned = settleExplicitlyAbandonedRun(dir)
                 Log.w(
                     TAG,

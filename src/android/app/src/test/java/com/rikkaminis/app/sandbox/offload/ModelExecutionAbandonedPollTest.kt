@@ -113,13 +113,14 @@ class ModelExecutionAbandonedPollTest {
         val code = stripComments(readRepoFile(
             "app/src/main/java/com/rikkaminis/app/sandbox/offload/ModelExecutionDispatcher.kt",
         ))
-        val start = code.substringAfter("suspend fun dispatch(context:", "").substringBefore("private suspend fun dispatchOnce(")
+        val start = code.substringAfter("suspend fun dispatch(", "").substringBefore("private suspend fun dispatchOnce(")
         val snapshot = start.indexOf("ModelServiceAcceptance.snapshot()")
         val policy = start.indexOf("dispatchWithRetry(")
         val attempt = start.indexOf("attempt = {", policy)
         val timer = start.indexOf("acceptBudget.beginNewRun()", attempt)
-        val dispatch = start.indexOf("dispatchOnce(context, requestJson, apiKey, acceptBudget, isCancelled)", attempt)
-        assertTrue(snapshot >= 0 && policy > snapshot && attempt > policy && timer > attempt && dispatch > timer)
+        val reset = start.indexOf("onWorkerAcceptance?.invoke(false)", timer)
+        val dispatch = start.indexOf("dispatchOnce(context, requestJson, apiKey, acceptBudget, isCancelled, onWorkerAcceptance)", attempt)
+        assertTrue(snapshot >= 0 && policy > snapshot && attempt > policy && timer > attempt && reset > timer && dispatch > reset)
         assertTrue(dispatch < start.indexOf("onRetry =", attempt))
     }
 

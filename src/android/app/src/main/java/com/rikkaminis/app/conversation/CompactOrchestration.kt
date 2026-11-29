@@ -11,6 +11,8 @@ import com.rikkaminis.app.data.usage.InternalUsageRecorder
 import com.rikkaminis.app.data.usage.InternalUsageSources
 import com.rikkaminis.app.logging.AppLogger
 import com.rikkaminis.app.provider.LLMProvider
+import com.rikkaminis.app.sandbox.offload.ModelServiceAcceptance
+import com.rikkaminis.app.sandbox.offload.ModelServiceNotAcceptedException
 import com.rikkaminis.app.sandbox.offload.ProviderExecutionGateway
 import com.rikkaminis.app.provider.ProviderFactory
 import kotlinx.coroutines.CancellationException
@@ -41,6 +43,7 @@ import com.rikkaminis.app.ui.chat.resolveBudgetAnchorIdx
 import com.rikkaminis.app.ui.chat.resolveCompactAnchorIdx
 import com.rikkaminis.app.ui.chat.resolveCompactStartIdx
 import com.rikkaminis.app.ui.chat.resumeQueueAfterCancel
+import java.util.concurrent.atomic.AtomicBoolean
 
 internal fun ChatViewModel.compactAll(
     anchorIdxOverride: Int? = null,
@@ -642,7 +645,7 @@ internal suspend fun ChatViewModel.generateCompactSummaryWithSplitting(
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
-        if (!isContextTooLargeError(e) || messages.size < 2 || depth >= 3) {
+        if (e is ModelServiceNotAcceptedException || !isContextTooLargeError(e) || messages.size < 2 || depth >= 3) {
             throw e
         }
         // equivalent-mutant arm: comment only
@@ -742,7 +745,7 @@ internal suspend fun ChatViewModel.generateCompactSummary(conversationText: Stri
     // halving path is untouched. Fallback outcomes are NOT recorded into the
     // group router: a compaction failure says nothing about the member's
     // chat-traffic health, and recording would demote a healthy member.
-    suspend fun sendVia(p: LLMProvider): ProviderExecutionGateway.SendResult {
+    suspend fun sendVia(p: LLMProvider, onWorkerAcceptance: (Boolean) -> Unit): ProviderExecutionGateway.SendResult {
         // A fallback candidate without an instance context is skipped, not
         // fatal — the chain continues to the next candidate.
         val inst = p.instanceContext
@@ -767,6 +770,7 @@ internal suspend fun ChatViewModel.generateCompactSummary(conversationText: Stri
             imageParts = emptyList(),
             tools = emptyList(),
             thinkingLevel = ThinkingLevel.OFF,
+            onWorkerAcceptance = onWorkerAcceptance,
         )
     }
     // [fix/compact-quiet-first-1001] Ordering: quiet-capable members first —
@@ -890,9 +894,13 @@ internal suspend fun ChatViewModel.generateCompactSummary(conversationText: Stri
             break
         }
         val started = SystemClock.elapsedRealtime()
-        val r = withTimeoutOrNull(budgetMs) { sendVia(candidate) }
+        val workerAccepted = AtomicBoolean(false)
+        val r = withTimeoutOrNull(budgetMs) { sendVia(candidate, workerAccepted::set) }
         val ms = SystemClock.elapsedRealtime() - started
         if (r == null) {
+            // This wall can expire before the local admission deadline. Only a
+            // worker that actually accepted can time out as a provider candidate.
+            if (!workerAccepted.get()) throw ModelServiceAcceptance.failure(context, budgetMs, "compaction")
             AppLogger.info(
                 ChatViewModel.TAG,
                 "[Compact] summary TIMEOUT after ${ms}ms (budget ${budgetMs}ms) " +

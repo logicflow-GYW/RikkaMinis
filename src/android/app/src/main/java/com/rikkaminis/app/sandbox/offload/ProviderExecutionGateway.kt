@@ -125,7 +125,9 @@ object ProviderExecutionGateway {
      * (per TF-B) waited for our client.ack before self-reaping, so the native
      * heap is returning to the OS. On any dispatch failure we return
      * [SendResult.Unavailable] — the caller must NOT fabricate an in-process
-     * provider call.
+     * provider call. Local admission failure instead throws [ModelServiceNotAcceptedException].
+     * An outer timeout can optionally observe the current run's handoff on the IO thread:
+     * false on a new attempt, true on acknowledgment or a non-admission terminal result.
      */
     suspend fun send(
         context: Context,
@@ -140,6 +142,7 @@ object ProviderExecutionGateway {
         outputExt: String? = null,
         tools: List<AgentToolDefinition> = emptyList(),
         thinkingLevel: ThinkingLevel = ThinkingLevel.OFF,
+        onWorkerAcceptance: ((Boolean) -> Unit)? = null,
     ): SendResult {
         val requestJson = buildRequest(
             instance = instance,
@@ -159,7 +162,7 @@ object ProviderExecutionGateway {
         // layer holding the instance) so a mid-session key replacement reaches
         // this dispatch instead of the worker's frozen prefs map.
         val raw = ModelExecutionDispatcher.dispatch(
-            context, requestJson, WorkerKeyHandoff.keyFor(context, instance.id),
+            context, requestJson, WorkerKeyHandoff.keyFor(context, instance.id), onWorkerAcceptance,
         )
             ?: return SendResult.Unavailable("model service dispatch failed or timed out")
         return parseNonStreamingResult(raw)

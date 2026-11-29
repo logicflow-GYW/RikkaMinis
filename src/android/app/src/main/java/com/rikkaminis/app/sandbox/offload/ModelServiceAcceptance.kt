@@ -65,8 +65,14 @@ object ModelServiceAcceptance {
         .toString()
 
     fun failure(context: Context, budget: ModelServiceAcceptBudget, runId: String): ModelServiceNotAcceptedException =
+        failure(context, budget.timeoutMs, runId)
+
+    fun failure(context: Context, waitedMs: Long, runId: String): ModelServiceNotAcceptedException =
         ModelServiceNotAcceptedException(
-            context.getString(R.string.model_service_not_accepted, budget.timeoutMs / 1000L),
+            context.getString(R.string.model_service_not_accepted, ((waitedMs + 999L) / 1000L).coerceAtLeast(1L)),
             runId,
         )
+
+    internal fun isNotAcceptedResult(result: String): Boolean =
+        ERROR in result && ModelExecutionRetryPolicy.errorCodeOf(result) == ERROR
 }
