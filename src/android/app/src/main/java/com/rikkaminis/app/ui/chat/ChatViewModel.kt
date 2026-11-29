@@ -502,24 +502,25 @@ class ChatViewModel(
      */
     val uiMessages: StateFlow<List<ChatMessage>> =
         kotlinx.coroutines.flow.combine(_messages, _visibleMessageCap) { raw, cap ->
-            // [T-bridge-message-ui-leak-android] Single UI-collection sink for
-            // EVERY path that pushes messages to the list (loadSession, live
-            // stream append, compact rebuild, snapshot reload, sync refresh…).
-            // Filter the internal role-alternation bridge here so it can never
-            // surface as a chat bubble regardless of which path produced it —
-            // the Android analog of iOS applySnapshot (T-bridge-message-ui-leak).
-            // Today the bridge lives in agentHistory only (never in _messages),
-            // so this is defensive; it guards against a future refactor routing
-            // the bridge into _messages. Only allocate a new list when a bridge
-            // is actually present, keeping the identity-equal fast path intact.
-            val full = if (raw.any { it.isInternalBridge }) raw.filterNot { it.isInternalBridge } else raw
-            if (full.size <= LONG_SESSION_THRESHOLD || full.size <= cap) full
-            else full.subList(full.size - cap, full.size)
+            // [T-bridge-message-ui-leak-android] Both UI readers share the
+            // same bridge filter and tail window, including identity reuse.
+            visibleChatMessages(raw, cap, LONG_SESSION_THRESHOLD)
         }.stateIn(
             viewModelScope,
             kotlinx.coroutines.flow.SharingStarted.Eagerly,
             emptyList(),
         )
+
+    private val chatRenderReader = ChatRenderReader()
+
+    /** Main-thread render read: no asynchronous uiMessages payload can lag a drain. */
+    internal fun currentChatRenderSnapshot(): ChatRenderSnapshot = chatRenderReader.read(
+        _messages.value,
+        _visibleMessageCap.value,
+        LONG_SESSION_THRESHOLD,
+        _streamingById.value,
+        currentStreamEpoch(),
+    )
 
     /**
      * Whether the current session has older messages above the window.

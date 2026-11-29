@@ -23,12 +23,10 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.snapshotFlow
-import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -3221,7 +3219,7 @@ fun ChatScreen(
                 // any of the floating bar's padding, even for its first tool.
                 val streamingById by viewModel.streamingById.collectAsState()
                 val mergedMessages = remember(messages, streamingById) {
-                    mergeStreamingOverlay(messages, streamingById, viewModel.currentStreamEpoch())
+                    viewModel.currentChatRenderSnapshot().messages
                 }
                 val legacyToolBlocks = remember(mergedMessages, processFoldEnabled) {
                     if (processFoldEnabled) emptyList()
@@ -3340,13 +3338,9 @@ fun ChatScreen(
                     // finally, same-session turns accumulate forever and no
                     // [StreamPerf] summary is ever emitted.
                     try {
-                    kotlinx.coroutines.flow.combine(
-                        kotlinx.coroutines.flow.flowOf(messages),
-                        viewModel.streamingById,
-                    ) { msgs, stream -> msgs to stream }
-                        .conflate()
-                        .sample(80L)
-                        .collect { (msgs, stream) ->
+                    viewModel.streamingById
+                        .sampleChatRenderSnapshots { viewModel.currentChatRenderSnapshot() }
+                        .collect { (merged, stream) ->
                             val tickStartNs = System.nanoTime()
                             if (stream.isNotEmpty() && !streamWasActive) {
                                 streamWasActive = true
@@ -3354,7 +3348,8 @@ fun ChatScreen(
                             }
                             // One live message-level pipeline; the retired
                             // fragment/ledger implementation is no longer kept.
-                            val merged = mergeStreamingOverlay(msgs, stream, viewModel.currentStreamEpoch())
+                            // The sampled snapshot already merged CURRENT sources;
+                            // never re-merge the effect's captured messages here.
                             // [fix/message-node-item-generator] Message-level
                             // aggregate path: the whole merged list is built
                             // once into one item per message — no ledger, no
