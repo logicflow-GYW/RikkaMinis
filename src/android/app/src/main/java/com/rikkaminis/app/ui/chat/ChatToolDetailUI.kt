@@ -319,7 +319,7 @@ internal fun ToolDetailSheetContent(
                                             .padding(bottom = hudReservePadding),
                                     ) {
                                         Text(
-                                            text = "$ $command",
+                                            text = boundedDisplayLabel("$ $command"),
                                             fontSize = 13.sp,
                                             fontWeight = FontWeight.Bold,
                                             fontFamily = FontFamily.Monospace,
@@ -808,14 +808,16 @@ internal fun ToolDetailSheetContent(
                                         isStreaming = isLive,
                                         stableKey = "tooldetail:${block.id}",
                                     ) {
-                                        Text(
-                                            text = block.content,
-                                            fontSize = 13.sp,
-                                            fontFamily = FontFamily.Monospace,
-                                            color = ChatColors.primaryText,
-                                            lineHeight = 16.sp,
-                                            modifier = Modifier.padding(14.dp),
+                                        val style = androidx.compose.ui.text.TextStyle(
+                                            fontSize = 13.sp, fontFamily = FontFamily.Monospace,
+                                            color = ChatColors.primaryText, lineHeight = 16.sp,
                                         )
+                                        val bodyModifier = Modifier.padding(14.dp)
+                                        if (needsBoundedTextReader(block.content)) {
+                                            BoundedTextReader(block.content, bodyModifier, style)
+                                        } else {
+                                            Text(text = block.content, modifier = bodyModifier, style = style)
+                                        }
                                     }
                                 }
                             }

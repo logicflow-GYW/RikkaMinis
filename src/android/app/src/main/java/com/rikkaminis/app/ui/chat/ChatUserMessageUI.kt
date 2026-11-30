@@ -218,9 +218,9 @@ internal fun UserMessageBubble(
                             // does. User bubbles never stream so isStreaming=false.
                             //
                             // [fix/fold-paste-split-1114] Two segments, not one:
-                            // what the user TYPED renders in full (never folded —
-                            // a 40-char instruction must not hide behind a "content
-                            // too large" card), and only the pasted material folds.
+                            // short typed instructions stay visible independently
+                            // of paste; a long prompt uses its own fold/expand key
+                            // instead of bypassing the 4K presentation budget.
                             // `split.paste == null` (no paste, or a legacy row with
                             // no `pasteStart`) keeps the old single-body behaviour,
                             // folding the whole thing once it passes 4K.
@@ -263,16 +263,24 @@ internal fun UserMessageBubble(
                                     verticalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
                                     if (split.prompt.isNotBlank()) {
-                                        Text(
-                                            text = split.prompt,
-                                            color = textColor,
-                                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 16.5.sp * LocalMarkdownFontScale.current),
-                                            modifier = Modifier
-                                                .background(bubbleBg, shape)
-                                                .clip(shape)
-                                                .then(dashedStroke)
-                                                .padding(horizontal = 14.dp, vertical = 8.dp),
-                                        )
+                                        LargeContentGuard(
+                                            content = split.prompt,
+                                            isStreaming = false,
+                                            stableKey = "prompt:${message.id}",
+                                            collapseThresholdChars = USER_MESSAGE_COLLAPSE_THRESHOLD_CHARS,
+                                            previewChars = USER_MESSAGE_PREVIEW_CHARS,
+                                        ) {
+                                            Text(
+                                                text = split.prompt,
+                                                color = textColor,
+                                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 16.5.sp * LocalMarkdownFontScale.current),
+                                                modifier = Modifier
+                                                    .background(bubbleBg, shape)
+                                                    .clip(shape)
+                                                    .then(dashedStroke)
+                                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                                            )
+                                        }
                                     }
                                     LargeContentGuard(
                                         content = split.paste,

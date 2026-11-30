@@ -19,8 +19,8 @@ import org.junit.Test
  * cannot render, we use a static source assertion: read the production source
  * and assert that BOTH `StreamingMarkdownText(...)` calls in the aggregate
  * path (the per-text-block one and the legacy fallback) carry a
- * `shardId = TextShardId(...)` argument. This is a self-checking textual
- * contract that fails loudly if someone later strips the shard registration.
+ * `shardId` bound to the stable message/block identity. The manually
+ * expanded MarkdownDocument must receive the very same identity.
  */
 class AssistantMessageShardRegressionTest {
 
@@ -57,25 +57,10 @@ class AssistantMessageShardRegressionTest {
 
     @Test
     fun `text-block StreamingMarkdownText carries TextShardId shard`() {
-        // The per-text-block call site in the aggregate path.
-        val call = """
-            StreamingMarkdownText(
-                                content = block.content,
-                                // Only the trailing text block is "still streaming"; earlier
-                                // text blocks (before a tool call) are frozen.
-                                isStreaming = streaming,
-                                // Stage G: register a stable TextShard so MinisTextKit can
-                                // hit-test and select this text (long-press + copy).
-                                // `block.id` is the stable pre-stream-rebuild block key —
-                                // do NOT use index (streaming inserts shift indices).
-                                shardId = TextShardId(
-        """.trimIndent()
-        assertTrue(
-            "aggregate text-block StreamingMarkdownText must register TextShardId(block.id). Source:\n$sourceText\nPreview of the call:\n${sourceText.substring(sourceText.indexOf("content = block.content").takeIf { it >= 0 } ?: 0)}",
-            sourceText.contains("content = block.content") &&
-                sourceText.contains("shardId = TextShardId(") &&
-                sourceText.contains("shardId = block.id,"),
-        )
+        val branch = sourceText.substringAfter("val shardId = TextShardId(message.id, block.id)", "")
+            .substringBefore("val shardId = TextShardId(message.id, \"legacy-text\")")
+        assertTrue(branch.contains("markdownShardId = shardId"))
+        assertTrue(branch.contains("StreamingMarkdownText(content = block.content, isStreaming = streaming, shardId = shardId)"))
     }
 
     @Test
@@ -89,10 +74,9 @@ class AssistantMessageShardRegressionTest {
 
     @Test
     fun `legacy fallback StreamingMarkdownText carries legacy-text shard`() {
-        assertTrue(
-            "legacy fallback must use shardId = \"legacy-text\"",
-            sourceText.contains("shardId = \"legacy-text\","),
-        )
+        val branch = sourceText.substringAfter("val shardId = TextShardId(message.id, \"legacy-text\")", "")
+        assertTrue(branch.contains("markdownShardId = shardId"))
+        assertTrue(branch.contains("StreamingMarkdownText(content = message.content, isStreaming = message.isStreaming, shardId = shardId)"))
     }
 
     @Test
@@ -102,7 +86,7 @@ class AssistantMessageShardRegressionTest {
         // `shardId = ... index` style selection anywhere in the file.
         assertTrue(
             "shard must be keyed by block.id, not index",
-            sourceText.contains("shardId = block.id,"),
+            sourceText.contains("val shardId = TextShardId(message.id, block.id)"),
         )
     }
 

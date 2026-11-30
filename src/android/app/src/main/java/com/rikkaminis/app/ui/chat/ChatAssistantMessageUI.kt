@@ -298,25 +298,14 @@ internal fun AssistantMessageView(
                         val streaming = message.isStreaming && isLastTextBlock
                         // T-android-gc-storm-issue17: defensive guard on the legacy
                         // pre-FlatChatItem path too.
+                        val shardId = TextShardId(message.id, block.id)
                         LargeContentGuard(
                             content = block.content,
                             isStreaming = streaming,
                             stableKey = "legacy-text:${message.id}:${block.id}",
+                            markdownShardId = shardId,
                         ) {
-                            StreamingMarkdownText(
-                                content = block.content,
-                                // Only the trailing text block is "still streaming"; earlier
-                                // text blocks (before a tool call) are frozen.
-                                isStreaming = streaming,
-                                // Stage G: register a stable TextShard so MinisTextKit can
-                                // hit-test and select this text (long-press + copy).
-                                // `block.id` is the stable pre-stream-rebuild block key —
-                                // do NOT use index (streaming inserts shift indices).
-                                shardId = TextShardId(
-                                    messageId = message.id,
-                                    shardId = block.id,
-                                ),
-                            )
+                            StreamingMarkdownText(content = block.content, isStreaming = streaming, shardId = shardId)
                         }
                     }
                 }
@@ -353,21 +342,14 @@ internal fun AssistantMessageView(
 
         // Legacy fallback: render message.content when no text blocks exist (old sessions).
         if (!hasAnyTextBlock && message.content.isNotEmpty()) {
+            val shardId = TextShardId(message.id, "legacy-text")
             LargeContentGuard(
                 content = message.content,
                 isStreaming = message.isStreaming,
                 stableKey = "legacy-fallback:${message.id}",
+                markdownShardId = shardId,
             ) {
-                StreamingMarkdownText(
-                    content = message.content,
-                    isStreaming = message.isStreaming,
-                    // Stage G: same shard registration for the legacy fallback path
-                    // (fixes select/copy on pre-text-block sessions).
-                    shardId = TextShardId(
-                        messageId = message.id,
-                        shardId = "legacy-text",
-                    ),
-                )
+                StreamingMarkdownText(content = message.content, isStreaming = message.isStreaming, shardId = shardId)
             }
         }
 

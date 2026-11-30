@@ -15,7 +15,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -355,6 +355,7 @@ private fun MdText(
     maxLines: Int = Int.MAX_VALUE,
     overflow: TextOverflow = TextOverflow.Clip,
     inlineContent: Map<String, androidx.compose.foundation.text.InlineTextContent> = emptyMap(),
+    rawSlice: RawReadSlice? = null,
 ) {
     // Keep the latest layout outside snapshot state: identical layout passes
     // must not recompose MdText (and rebuild its selection/inline-code caches).
@@ -390,7 +391,7 @@ private fun MdText(
         }
     }
     val selectionController = LocalMinisSelectionController.current
-    val currentShard = remember(shardId, layoutGen, text) {
+    val currentShard = remember(shardId, layoutGen, text, rawSlice) {
         val sid = shardId
         val result = layoutResultHolder[0]
         if (sid == null || result == null) null else buildTextShard(
@@ -398,6 +399,7 @@ private fun MdText(
             plainText = text.text,
             layoutResult = result,
             coordinatesProvider = { layoutCoordinatesHolder[0] },
+            rawReadSlice = rawSlice,
         )
     }
     RegisterSelectionShard(currentShard)
@@ -867,6 +869,7 @@ fun MarkdownDocument(
     modifier: Modifier = Modifier,
     contentPadding: androidx.compose.foundation.layout.PaddingValues =
         androidx.compose.foundation.layout.PaddingValues(0.dp),
+    shardId: TextShardId? = null,
 ) {
     // [T-android-inline-parse-offmain] Theme snapshot for off-main prewarm —
     // the doc viewer benefits the same way: per-block inline scans become
@@ -882,17 +885,28 @@ fun MarkdownDocument(
         coroutineContext.ensureActive()
         blocks = computed
     }
+    val units = remember(blocks) { markdownReadUnits(blocks) }
+    val listState = rememberLazyListState()
     androidx.compose.foundation.lazy.LazyColumn(
+        state = listState,
         modifier = modifier,
         contentPadding = contentPadding,
     ) {
-        // Composite key: index disambiguates blocks with identical raw
-        // bodies (multiple `---` HR lines, repeated empty paragraphs, etc.
-        // would otherwise crash LazyColumn with "Key was already used"),
-        // while raw still helps item reuse when the list is rebuilt with
-        // the same content at the same position.
-        itemsIndexed(blocks, key = { idx, b -> "$idx:${b.raw}" }) { _, block ->
-            RenderBlock(block)
+        // Oversized raw blocks become independent lazy items before annotation/layout.
+        items(count = units.size, key = { it }) { index ->
+            val unit = units[index]
+            val base = shardId?.let { it.copy(shardId = "${it.shardId}:$index") }
+            androidx.compose.runtime.CompositionLocalProvider(LocalShardId provides base) {
+                ShardSubIndexScope {
+                    val range = unit.range
+                    if (range == null) {
+                        RenderBlock(unit.block)
+                    } else {
+                        val text = remember(unit) { unit.block.raw.substring(range.first, range.last + 1) }
+                        MdText(text = AnnotatedString(text), rawSlice = unit.slice.takeIf { shardId != null })
+                    }
+                }
+            }
         }
     }
 }
@@ -959,6 +973,24 @@ private fun parseMarkdownBlocksBlocking(content: String): List<MdBlock> =
 
 @Composable
 private fun RenderBlock(block: MdBlock) {
+    // Code has a separate layout budget below its existing copy/expand header.
+    // All other types decide before inline annotation, math or media layout.
+    if (block !is MdBlock.CodeBlock && needsBoundedTextReader(block.raw)) {
+        val base = LocalShardId.current
+        val allocator = LocalShardSubIndexAllocator.current
+        val slot = remember(base, allocator) { allocator?.next() ?: 0 }
+        val source = remember(block) { RawReadSource(block.raw) }
+        BoundedTextReader(block.raw) { chunk, range ->
+            val chunkId = base?.let { it.copy(shardId = "${it.shardId}:raw:$slot:${range.first}") }
+            androidx.compose.runtime.CompositionLocalProvider(
+                LocalShardId provides chunkId,
+                LocalShardSubIndexAllocator provides null,
+            ) {
+                MdText(text = AnnotatedString(chunk), rawSlice = RawReadSlice(source, range).takeIf { base != null })
+            }
+        }
+        return
+    }
     val colors = currentMdColors()
     // [T-android-streaming-incremental-inline] The live streaming tail block
     // re-parses its growing paragraph every throttle tick; route it through the
@@ -1026,7 +1058,7 @@ private fun RenderBlock(block: MdBlock) {
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = block.language.ifEmpty { "code" },
+                        text = boundedDisplayLabel(block.language.ifEmpty { "code" }),
                         fontSize = 11.sp,
                         color = MdCodeLangColor,
                         modifier = Modifier.weight(1f),
@@ -1059,19 +1091,30 @@ private fun RenderBlock(block: MdBlock) {
                 val visibleCode = if (collapsed && !expanded) {
                     block.code.lineSequence().take(codePreviewLines).joinToString("\n")
                 } else block.code
-                val hScroll = rememberScrollState()
-                Box(
-                    modifier = Modifier
-                        .horizontalScroll(hScroll)
-                        .padding(horizontal = 12.dp, vertical = 4.dp),
-                ) {
-                    Text(
-                        text = visibleCode,
-                        fontSize = BaseFontSize * 0.85f,
-                        fontFamily = FontFamily.Monospace,
-                        color = colors.codeText,
-                        lineHeight = BaseLineHeight * 0.9f,
+                if (needsBoundedTextReader(visibleCode)) {
+                    BoundedTextReader(
+                        content = visibleCode,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                        textStyle = androidx.compose.ui.text.TextStyle(
+                            fontSize = BaseFontSize * 0.85f, fontFamily = FontFamily.Monospace,
+                            color = colors.codeText, lineHeight = BaseLineHeight * 0.9f,
+                        ),
                     )
+                } else {
+                    val hScroll = rememberScrollState()
+                    Box(
+                        modifier = Modifier
+                            .horizontalScroll(hScroll)
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            text = visibleCode,
+                            fontSize = BaseFontSize * 0.85f,
+                            fontFamily = FontFamily.Monospace,
+                            color = colors.codeText,
+                            lineHeight = BaseLineHeight * 0.9f,
+                        )
+                    }
                 }
                 if (collapsed) {
                     Text(
@@ -2678,6 +2721,7 @@ private object MarkdownParseCaches {
      *  anything missed simply computes lazily on first composition (once). */
     fun prewarm(blocks: List<MdBlock>, colors: MdColors) {
         for (b in blocks) {
+            if (needsBoundedTextReader(b.raw)) continue
             when (b) {
                 is MdBlock.Paragraph -> { inline(b.raw, colors); mathLatex(b.raw) }
                 is MdBlock.Heading -> { inline(b.text, colors); mathLatex(b.text) }
@@ -2709,6 +2753,7 @@ private object MarkdownParseCaches {
      */
     fun prewarmLiveTail(blocks: List<MdBlock>, colors: MdColors) {
         val last = blocks.lastOrNull() as? MdBlock.Paragraph ?: return
+        if (needsBoundedTextReader(last.raw)) return
         // inlineIncremental/mathLatexIncremental internally split at the safe
         // boundary and reuse inline(prefix)/mathLatex(prefix). Computing them
         // here (off-main) both warms the prefix AND memoizes the exact full-text

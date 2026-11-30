@@ -82,7 +82,7 @@ internal fun shouldCollapseMessage(
  * previous behaviour. No migration, no field on `MessageEntity`.
  */
 internal data class MessageBodySplit(
-    /** What the user typed. Always rendered in full — never folded. */
+    /** What the user typed. Independent of paste; long prompts fold separately. */
     val prompt: String,
     /** The pasted material, or null when this message has no paste part. */
     val paste: String?,

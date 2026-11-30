@@ -193,13 +193,21 @@ private fun CompactSummarySheet(
         },
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
+            val bounded = needsBoundedTextReader(summary)
             androidx.compose.foundation.text.selection.SelectionContainer(
                 modifier = Modifier
                     .weight(1f)
-                    .verticalScroll(rememberScrollState())
+                    .then(if (bounded) Modifier else Modifier.verticalScroll(rememberScrollState()))
                     .padding(horizontal = 16.dp, vertical = 12.dp),
             ) {
-                Text(
+                if (bounded) {
+                    BoundedTextReader(
+                        summary, modifier = Modifier.fillMaxSize(), maxHeight = null,
+                        textStyle = androidx.compose.ui.text.TextStyle(
+                            fontSize = 14.sp, color = ChatColors.primaryText, lineHeight = 20.sp,
+                        ),
+                    )
+                } else Text(
                     text = summary,
                     fontSize = 14.sp,
                     color = ChatColors.primaryText,

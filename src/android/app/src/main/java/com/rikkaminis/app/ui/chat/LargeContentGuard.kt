@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -127,11 +128,19 @@ internal fun LargeContentBadge(
         // [incr1116-B F-12] `take(previewChars)` alone can bisect a surrogate
         // pair; foldPreview keeps the cut on a code-point boundary.
         val preview = remember(content, previewChars) { foldPreview(content, previewChars) }
-        Text(
-            text = preview,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
-        )
+        // Assistant previews historically allow 8K; keep the preview string but
+        // never feed it to one layout unit. USER previews remain the same 600 chars.
+        if (needsBoundedTextReader(preview)) {
+            BoundedTextReader(preview, textStyle = MaterialTheme.typography.bodyMedium.copy(
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
+            ))
+        } else {
+            Text(
+                text = preview,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
+            )
+        }
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -239,6 +248,7 @@ internal fun LargeContentGuard(
     collapseThresholdChars: Int = LARGE_MESSAGE_THRESHOLD_CHARS,
     previewChars: Int = LARGE_MESSAGE_PREVIEW_CHARS,
     modifier: Modifier = Modifier,
+    markdownShardId: TextShardId? = null,
     renderer: @Composable () -> Unit,
 ) {
     // [T-android-streaming-regex-hang] Proactive streaming degrade. While a
@@ -374,7 +384,11 @@ internal fun LargeContentGuard(
         // collapse control lives here rather than on the renderer because only
         // the guard knows the body is foldable at all.
         Column(modifier.fillMaxWidth()) {
-            renderer()
+            if (markdownShardId == null) {
+                BoundedTextReader(content)
+            } else {
+                MarkdownDocument(content, Modifier.heightIn(max = EmbeddedReaderMaxHeight), shardId = markdownShardId)
+            }
             CollapseBackRow(
                 stableKey = stableKey,
                 contentLength = content.length,
@@ -452,9 +466,8 @@ private fun CollapseBackRow(
  * while the render breaker is active. Shows a one-line notice plus the tail of
  * the content (the part the user is watching grow). No markdown parse, no
  * regex, no AnnotatedString construction — a single Text layout of at most
- * [DEGRADED_TAIL_CHARS] characters per publish.
+ * [RENDER_UNIT_MAX_CHARS] characters per publish.
  */
-private const val DEGRADED_TAIL_CHARS = 4_000
 
 @Composable
 private fun DegradedStreamingTail(content: String) {
@@ -465,11 +478,7 @@ private fun DegradedStreamingTail(content: String) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Text(
-            text = if (content.length > DEGRADED_TAIL_CHARS) {
-                "…" + content.takeLast(DEGRADED_TAIL_CHARS)
-            } else {
-                content
-            },
+            text = boundedDisplayTail(content),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.padding(top = 4.dp),
