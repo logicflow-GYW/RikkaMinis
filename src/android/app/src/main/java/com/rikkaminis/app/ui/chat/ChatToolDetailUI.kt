@@ -803,16 +803,18 @@ internal fun ToolDetailSheetContent(
                                     // result text through LargeContentGuard: >LARGE_MESSAGE_THRESHOLD_CHARS
                                     // collapses to preview + expand/export instead of laying out
                                     // (and linkifying) hundreds of KB on the main thread, which ANRs.
+                                    val style = androidx.compose.ui.text.TextStyle(
+                                        fontSize = 13.sp, fontFamily = FontFamily.Monospace,
+                                        color = ChatColors.primaryText, lineHeight = 16.sp,
+                                    )
+                                    val bodyModifier = Modifier.padding(14.dp)
                                     LargeContentGuard(
                                         content = block.content,
                                         isStreaming = isLive,
                                         stableKey = "tooldetail:${block.id}",
+                                        expandedTextStyle = style,
+                                        expandedTextModifier = bodyModifier,
                                     ) {
-                                        val style = androidx.compose.ui.text.TextStyle(
-                                            fontSize = 13.sp, fontFamily = FontFamily.Monospace,
-                                            color = ChatColors.primaryText, lineHeight = 16.sp,
-                                        )
-                                        val bodyModifier = Modifier.padding(14.dp)
                                         if (needsBoundedTextReader(block.content)) {
                                             BoundedTextReader(block.content, bodyModifier, style)
                                         } else {

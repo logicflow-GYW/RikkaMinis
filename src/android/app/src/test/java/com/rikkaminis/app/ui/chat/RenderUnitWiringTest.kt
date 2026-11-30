@@ -66,10 +66,25 @@ class RenderUnitWiringTest {
         assertTrue(s.contains("stableKey = \"paste:${'$'}{message.id}\""))
         assertTrue(s.contains("splitMessageBody(message.content, message.pasteStartIndex)"))
     }
+    @Test fun expandedUserPromptAndPasteKeepBubbleStyleWithBoundedText() {
+        val s = source("chat/ChatUserMessageUI.kt")
+        val bubble = between(s, "internal fun UserMessageBubble(", "internal fun UserAttachmentList(")
+        for (part in listOf("message.content", "split.prompt", "split.paste")) {
+            val guard = between(bubble, "LargeContentGuard(\n", "Text(text = $part, style = bodyStyle, modifier = bodyModifier)")
+                .substringAfterLast("LargeContentGuard(\n")
+            assertTrue(guard.contains("content = $part,"))
+            assertTrue(guard.contains("expandedTextStyle = bodyStyle,"))
+            assertTrue(guard.contains("expandedTextModifier = bodyModifier,"))
+        }
+        assertTrue(bubble.contains("color = textColor, fontSize = 16.5.sp * LocalMarkdownFontScale.current"))
+        assertTrue(bubble.contains("Modifier.background(bubbleBg, shape).clip(shape)"))
+        assertTrue(bubble.contains(".then(dashedStroke).padding(horizontal = 14.dp, vertical = 8.dp)"))
+    }
+
     @Test fun expandedAndBadgeBodiesNeverReenterWholeRenderer() {
         val s = source("chat/LargeContentGuard.kt")
         val expanded = between(s, "if (expanded)", "CollapseBackRow(")
-        assertTrue(expanded.contains("BoundedTextReader(content"))
+        assertTrue(expanded.contains("BoundedTextReader(content, expandedTextModifier, expandedTextStyle)"))
         assertTrue(expanded.contains("MarkdownDocument(content, Modifier.heightIn(max = EmbeddedReaderMaxHeight)"))
         assertFalse(expanded.contains("renderer()"))
         val badge = s.substringAfter("val preview = remember(content, previewChars)", "")
@@ -132,6 +147,18 @@ class RenderUnitWiringTest {
         assertTrue(compact.contains("summary, modifier = Modifier.fillMaxSize(), maxHeight = null"))
         assertTrue(compact.contains("AnnotatedString(summary)"))
     }
+    @Test fun expandedBrowserKeepsSameMonospaceStyleAsItsRegularBody() {
+        val detail = source("chat/ChatToolDetailUI.kt")
+        val key = "stableKey = \"tooldetail:${'$'}{block.id}\""
+        val style = detail.substringBefore(key).substringAfterLast("val style = androidx.compose.ui.text.TextStyle(")
+        val body = between(detail, key, "Text(text = block.content, modifier = bodyModifier, style = style)")
+        assertTrue(style.contains("fontSize = 13.sp, fontFamily = FontFamily.Monospace"))
+        assertTrue(style.contains("lineHeight = 16.sp"))
+        assertTrue(style.contains("val bodyModifier = Modifier.padding(14.dp)"))
+        before(body, "expandedTextStyle = style", "BoundedTextReader(block.content, bodyModifier, style)")
+        before(body, "expandedTextModifier = bodyModifier", "BoundedTextReader(block.content, bodyModifier, style)")
+    }
+
     @Test fun actualSelectionCopyUsesOriginalCoordinatesBeforeFallbackJoin() {
         val s = source("chat/MinisTextKitSelection.kt")
         assertEquals(2, Regex("TextPosition\\(shard.id, offset, shard.rawReadSlice\\)").findAll(s).count())

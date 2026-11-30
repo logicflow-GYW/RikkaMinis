@@ -225,6 +225,11 @@ internal fun UserMessageBubble(
                             // no `pasteStart`) keeps the old single-body behaviour,
                             // folding the whole thing once it passes 4K.
                             val split = splitMessageBody(message.content, message.pasteStartIndex)
+                            val bodyStyle = MaterialTheme.typography.bodyMedium.copy(
+                                color = textColor, fontSize = 16.5.sp * LocalMarkdownFontScale.current,
+                            )
+                            val bodyModifier = Modifier.background(bubbleBg, shape).clip(shape)
+                                .then(dashedStroke).padding(horizontal = 14.dp, vertical = 8.dp)
                             // [incr1116-B F-04] `bubbleModifier` (the queued
                             // row's `weight`) belongs on whatever is the ROW's
                             // direct child — the guard's root or this column —
@@ -244,17 +249,10 @@ internal fun UserMessageBubble(
                                     collapseThresholdChars = USER_MESSAGE_COLLAPSE_THRESHOLD_CHARS,
                                     previewChars = USER_MESSAGE_PREVIEW_CHARS,
                                     modifier = bubbleModifier,
+                                    expandedTextStyle = bodyStyle,
+                                    expandedTextModifier = bodyModifier,
                                 ) {
-                                    Text(
-                                        text = message.content,
-                                        color = textColor,
-                                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 16.5.sp * LocalMarkdownFontScale.current),
-                                        modifier = Modifier
-                                            .background(bubbleBg, shape)
-                                            .clip(shape)
-                                            .then(dashedStroke)
-                                            .padding(horizontal = 14.dp, vertical = 8.dp),
-                                    )
+                                    Text(text = message.content, style = bodyStyle, modifier = bodyModifier)
                                 }
                             } else {
                                 Column(
@@ -269,17 +267,10 @@ internal fun UserMessageBubble(
                                             stableKey = "prompt:${message.id}",
                                             collapseThresholdChars = USER_MESSAGE_COLLAPSE_THRESHOLD_CHARS,
                                             previewChars = USER_MESSAGE_PREVIEW_CHARS,
+                                            expandedTextStyle = bodyStyle,
+                                            expandedTextModifier = bodyModifier,
                                         ) {
-                                            Text(
-                                                text = split.prompt,
-                                                color = textColor,
-                                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 16.5.sp * LocalMarkdownFontScale.current),
-                                                modifier = Modifier
-                                                    .background(bubbleBg, shape)
-                                                    .clip(shape)
-                                                    .then(dashedStroke)
-                                                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                                            )
+                                            Text(text = split.prompt, style = bodyStyle, modifier = bodyModifier)
                                         }
                                     }
                                     LargeContentGuard(
@@ -293,17 +284,10 @@ internal fun UserMessageBubble(
                                         stableKey = "paste:${message.id}",
                                         collapseThresholdChars = USER_MESSAGE_COLLAPSE_THRESHOLD_CHARS,
                                         previewChars = USER_MESSAGE_PREVIEW_CHARS,
+                                        expandedTextStyle = bodyStyle,
+                                        expandedTextModifier = bodyModifier,
                                     ) {
-                                        Text(
-                                            text = split.paste,
-                                            color = textColor,
-                                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 16.5.sp * LocalMarkdownFontScale.current),
-                                            modifier = Modifier
-                                                .background(bubbleBg, shape)
-                                                .clip(shape)
-                                                .then(dashedStroke)
-                                                .padding(horizontal = 14.dp, vertical = 8.dp),
-                                        )
+                                        Text(text = split.paste, style = bodyStyle, modifier = bodyModifier)
                                     }
                                 }
                             }

@@ -239,8 +239,9 @@ internal fun LargeContentBadge(
  *                    button was laid out with zero — present in the tree,
  *                    unreachable on screen, for exactly the long messages the
  *                    button exists to withdraw.
- * @param renderer    The actual body composable; called when content is small
- *                    or after user explicitly expands.
+ * @param renderer    The normal body composable; used for content within budget and while streaming.
+ * @param expandedTextStyle Optional style for the bounded plain-text reader.
+ * @param expandedTextModifier Optional decoration for the bounded plain-text reader.
  */
 @Composable
 internal fun LargeContentGuard(
@@ -251,6 +252,8 @@ internal fun LargeContentGuard(
     previewChars: Int = LARGE_MESSAGE_PREVIEW_CHARS,
     modifier: Modifier = Modifier,
     markdownShardId: TextShardId? = null,
+    expandedTextStyle: androidx.compose.ui.text.TextStyle = MaterialTheme.typography.bodyMedium,
+    expandedTextModifier: Modifier = Modifier,
     renderer: @Composable () -> Unit,
 ) {
     // [T-android-streaming-regex-hang] Proactive streaming degrade. While a
@@ -387,7 +390,7 @@ internal fun LargeContentGuard(
         // the guard knows the body is foldable at all.
         Column(modifier.fillMaxWidth()) {
             if (markdownShardId == null) {
-                BoundedTextReader(content)
+                BoundedTextReader(content, expandedTextModifier, expandedTextStyle)
             } else {
                 MarkdownDocument(content, Modifier.heightIn(max = EmbeddedReaderMaxHeight), shardId = markdownShardId)
             }
