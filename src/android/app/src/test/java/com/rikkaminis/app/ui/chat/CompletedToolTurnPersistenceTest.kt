@@ -18,10 +18,17 @@ class CompletedToolTurnPersistenceTest {
         val results = mutableListOf<List<AgentContentPart.ToolResult>>()
         var assistantWrites = 0
         var rejectResults = false
+        // [fix/tool-result-receipt-1201] The result write reports its ROW
+        // RECEIPT. `nullReceipt` models a write that returned without one (no
+        // row landed) -- the case the barrier must NOT call a success.
+        var nullReceipt = false
         fun barrier(parts: List<AgentContentPart>, history: (List<AgentContentPart>, List<AgentContentPart.ToolResult>) -> Unit = { _, _ -> }, source: () -> List<AgentContentPart.ToolResult>) =
             CompletedToolTurnPersistence({ parts }, source, history,
                 persistAssistant = { assistant = it; assistantWrites++; "row-$assistantWrites" },
-                persistResults = { if (rejectResults) error("disk unavailable"); results.add(it) },
+                persistResults = {
+                    if (rejectResults) error("disk unavailable")
+                    if (nullReceipt) null else { results.add(it); "result-${results.size}" }
+                },
             )
     }
 
@@ -109,6 +116,40 @@ class CompletedToolTurnPersistenceTest {
         assertTrue(rows.results.isEmpty())
         rows.rejectResults = false
         barrier.flush()
+        assertEquals(1, rows.results.size)
+    }
+
+    // ── [fix/tool-result-receipt-1201] the receipt checkpoints ──────────────
+
+    @Test fun `result row without a receipt does not retire the slice`() = runBlocking {
+        val rows = Rows().also { it.nullReceipt = true }
+        val barrier = rows.barrier(listOf(use("a"))) { listOf(result("a")) }
+        // No receipt == no durable result row. Returning a row id here would
+        // let the caller advance its cursor past a tool_result the transcript
+        // never recorded.
+        assertNull(barrier.flush())
+        assertTrue(rows.results.isEmpty())
+    }
+
+    @Test fun `a missing receipt can still be retried without a second assistant row`() = runBlocking {
+        val rows = Rows().also { it.nullReceipt = true }
+        val barrier = rows.barrier(listOf(use("a"))) { listOf(result("a")) }
+        assertNull(barrier.flush())
+        rows.nullReceipt = false
+        assertNotNull(barrier.flush())
+        assertEquals(1, rows.assistantWrites)
+        assertEquals(1, rows.results.size)
+    }
+
+    @Test fun `throwing result write also reuses the assistant row on retry`() = runBlocking {
+        val rows = Rows().also { it.rejectResults = true }
+        val barrier = rows.barrier(listOf(use("a"))) { listOf(result("a")) }
+        try { barrier.flush(); fail("must throw") } catch (e: IllegalStateException) {
+            assertEquals("disk unavailable", e.message)
+        }
+        rows.rejectResults = false
+        assertNotNull(barrier.flush())
+        assertEquals(1, rows.assistantWrites)
         assertEquals(1, rows.results.size)
     }
 }
