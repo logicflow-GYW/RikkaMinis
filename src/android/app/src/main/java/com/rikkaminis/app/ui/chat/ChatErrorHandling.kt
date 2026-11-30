@@ -103,10 +103,12 @@ internal fun ChatViewModel.reportAgentLoopError(e: Exception) {
  * tool results kept, no new user message, no automatic retry.
  */
 internal fun ChatViewModel.continueAfterFallback() {
+    // Check the run slot BEFORE claiming: a tap that lands while another turn
+    // is in flight must leave the affordance armed, not silently spend it.
+    if (_isStreaming.value) return
     val (next, claimed) = _fallbackContinue.value.claim()
     _fallbackContinue.value = next
     if (!claimed) return
-    if (_isStreaming.value) return
     retryLast()
 }
 
