@@ -5159,7 +5159,9 @@ internal class AgentLoopEngine(
             // The slice is durable only as an assistant/result pair. Keep the
             // cursor behind it until BOTH writes succeed: the failure barrier
             // must still see completed calls if the result insert throws.
-            checkNotNull(assistantDbId) { "Failed to persist tool-turn assistant" }
+            if (turnParts.isNotEmpty()) {
+                checkNotNull(assistantDbId) { "Failed to persist tool-turn assistant" }
+            }
             android.util.Log.i("ChatVMStream", "runAgentLoop turn=$turn persist assistant done (dbId=$assistantDbId), toolResult-begin")
             val toolResultDbId = host.persistToolResultMessage(resultParts, transcriptRedactions)
             checkNotNull(toolResultDbId) { "Failed to persist completed tool results" }

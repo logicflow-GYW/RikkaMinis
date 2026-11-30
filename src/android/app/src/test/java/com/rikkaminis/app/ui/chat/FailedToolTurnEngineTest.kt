@@ -214,7 +214,11 @@ class FailedToolTurnEngineTest {
     }
 
     private suspend fun verifyResultInsertFailure(returnsNull: Boolean) {
-        val fake = fake().also { it.scripts.add(twoCallTurn()) }
+        val fake = fake().also {
+            it.scripts.add(twoCallTurn())
+            it.toolResults.add(ToolExecutionResult(output = "first", success = true))
+            it.toolResults.add(ToolExecutionResult(output = "second", success = true))
+        }
         val primary = IllegalStateException("result insert failed")
         val resultRows = mutableListOf<List<AgentContentPart>>()
         var writes = 0
