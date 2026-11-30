@@ -44,7 +44,6 @@ import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.CircularProgressIndicator
 import com.rikkaminis.app.BuildConfig
 import com.rikkaminis.app.R
 import com.rikkaminis.app.ui.settings.autoExpandThinkingEnabled
@@ -455,10 +454,13 @@ internal fun InlineErrorBanner(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (isRetrying) {
-                        CircularProgressIndicator(
+                        // Reuse the app's shared spinner (keeps the progress
+                        // semantics + one animation source) instead of a second
+                        // Material indicator inside the chat row.
+                        DecorativeSpinner(
+                            color = fg,
                             modifier = Modifier.size(10.dp),
                             strokeWidth = 1.5.dp,
-                            color = fg,
                         )
                     } else {
                         Icon(
