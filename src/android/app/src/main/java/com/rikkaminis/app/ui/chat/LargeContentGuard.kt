@@ -124,23 +124,25 @@ internal fun LargeContentBadge(
     ) {
         // Preview lines — plain Text, not markdown. Capped at [previewChars]
         // (the assistant default is 8K; USER bubbles pass a much shorter one —
-        // see MessageFoldPolicy.kt).
-        // [incr1116-B F-12] `take(previewChars)` alone can bisect a surrogate
-        // pair; foldPreview keeps the cut on a code-point boundary.
-        val preview = remember(content, previewChars) { foldPreview(content, previewChars) }
-        // Assistant previews historically allow 8K; keep the preview string but
-        // never feed it to one layout unit. USER previews remain the same 600 chars.
-        if (needsBoundedTextReader(preview)) {
-            BoundedTextReader(preview, textStyle = MaterialTheme.typography.bodyMedium.copy(
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
-            ))
-        } else {
-            Text(
-                text = preview,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
-            )
+        // see MessageFoldPolicy.kt). [incr1116-B F-12] `take(previewChars)`
+        // alone can bisect a surrogate pair; foldPreview keeps the cut on a
+        // code-point boundary.
+        //
+        // This string is itself display-only derived text, so it is clamped to
+        // the single-layout-unit budget rather than split into chunk Texts: the
+        // chat list's outer SelectionContainer joins selectables with '\n'
+        // (SelectionManager.getSelectedText), which would insert a fake line
+        // break into a copied preview mid-paragraph. One bounded Text keeps the
+        // preview selectable and byte-faithful; the expand path still renders
+        // the full body through the raw-range reader.
+        val preview = remember(content, previewChars) {
+            foldPreview(content, minOf(previewChars, RENDER_UNIT_MAX_CHARS - 1))
         }
+        Text(
+            text = preview,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
+        )
 
         Row(
             verticalAlignment = Alignment.CenterVertically,

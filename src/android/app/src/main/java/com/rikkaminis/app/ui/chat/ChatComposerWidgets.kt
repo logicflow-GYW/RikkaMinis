@@ -667,7 +667,7 @@ internal fun FloatingToolStatusBar(
 
             // Tool title
             Text(
-                text = block.toolTitle.ifEmpty { block.toolName },
+                text = boundedDisplayLabel(block.toolTitle.ifEmpty { block.toolName }),
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
                 color = ChatColors.primaryText,

@@ -1017,7 +1017,7 @@ internal fun ToolDetailSheetContent(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = block.toolTitle.ifEmpty { block.toolName },
+                            text = boundedDisplayLabel(block.toolTitle.ifEmpty { block.toolName }),
                             fontSize = 12.sp,
                             lineHeight = 14.sp,
                             color = ChatColors.secondaryText,

@@ -41,6 +41,18 @@ internal fun csvNeedsSourceReader(rows: List<List<String>>): Boolean = rows.any 
 internal fun boundedDisplayLabel(text: String): String =
     if (needsBoundedTextReader(text)) foldPreview(text, RENDER_UNIT_MAX_CHARS - 1) else text
 
+/** Display text for one reader chunk. A non-final chunk that ends on a real
+ *  newline drops it: the host's `SelectionContainer` re-inserts `\n` between
+ *  selectables (Compose `SelectionManager.getSelectedText`), so a cross-chunk
+ *  copy rebuilds the exact source bytes instead of doubling the line break.
+ *  A mid-line split (unbroken run over the layout budget) has no separator to
+ *  trade with; the host still copies the visible text, only that join point is
+ *  not byte-identical to the source. */
+internal fun readerDisplayChunk(content: String, range: IntRange, isLast: Boolean): String {
+    val text = content.substring(range.first, range.last + 1)
+    return if (!isLast && text.endsWith("\n")) text.dropLast(1) else text
+}
+
 /** Bound before splitting lines; preserve the old last-N-lines thumbnail for ordinary output. */
 internal fun boundedDisplayTail(text: String, lineLimit: Int = Int.MAX_VALUE): String {
     var start = if (needsBoundedTextReader(text)) text.length - (RENDER_UNIT_MAX_CHARS - 1) else 0

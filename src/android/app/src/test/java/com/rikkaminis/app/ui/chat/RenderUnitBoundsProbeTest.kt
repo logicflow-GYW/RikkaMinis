@@ -119,6 +119,37 @@ class RenderUnitBoundsProbeTest {
         assertEquals(8_001, command.length)
         assertFalse(label.dropLast(1).last().isHighSurrogate())
     }
+    @Test fun readerChunksReconstructSourceAcrossNewlineBoundaries() {
+        // Paragraph text: every non-final chunk ends at a real newline.
+        val raw = List(1_200) { "段落$it " + "文".repeat(40) }.joinToString("\n")
+        val ranges = ThinkingReadPlanner.chunks(raw)
+        assertTrue(ranges.size >= 4)
+        val shown = ranges.mapIndexed { i, r -> readerDisplayChunk(raw, r, i == ranges.lastIndex) }
+        assertEquals(raw, shown.joinToString("\n"))
+        assertTrue(shown.dropLast(1).none { it.endsWith("\n") })
+        // CRLF: dropping only the '\n' leaves the '\r' for the host join.
+        val crlf = List(1_200) { "line$it " + "x".repeat(40) }.joinToString("\r\n")
+        val crlfRanges = ThinkingReadPlanner.chunks(crlf)
+        val crlfShown = crlfRanges.mapIndexed { i, r -> readerDisplayChunk(crlf, r, i == crlfRanges.lastIndex) }
+        assertEquals(crlf, crlfShown.joinToString("\n"))
+        // A final chunk keeps its own trailing newline; a mid-line split has none to trade.
+        val tail = "a".repeat(10) + "\n"
+        assertEquals("a".repeat(10) + "\n", readerDisplayChunk(tail, 0 until tail.length, true))
+        val unbroken = "b".repeat(9_000)
+        val u = ThinkingReadPlanner.chunks(unbroken)[0]
+        assertEquals(unbroken.substring(u.first, u.last + 1), readerDisplayChunk(unbroken, u, false))
+    }
+    @Test fun boundedDisplayLabelKeepsOrdinaryUnicodeTitlesIdentical() {
+        for (title in listOf("读文件", "Run tests 🚀", "translate 中文 to English")) {
+            assertEquals(title, boundedDisplayLabel(title))
+        }
+        val unpaired = "a".repeat(3_998) + "😀" + "b".repeat(5_000)
+        val label = boundedDisplayLabel(unpaired)
+        assertTrue(label.length <= 4_000)
+        assertTrue(label.endsWith("…"))
+        assertFalse(label.dropLast(1).last().isHighSurrogate())
+        assertEquals(unpaired, unpaired)
+    }
     @Test fun promptPasteSplitKeepsOriginalSendingAndHistoryCoordinates() {
         val prompt = "P".repeat(12_000); val paste = "Q".repeat(6_000)
         val body = prompt + "\n\n" + paste

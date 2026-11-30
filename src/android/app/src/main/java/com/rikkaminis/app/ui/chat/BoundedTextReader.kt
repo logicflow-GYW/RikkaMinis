@@ -18,7 +18,10 @@ internal val EmbeddedReaderMaxHeight = 420.dp
 /** Lossless ranges, not shell's lossy clipping. Nested hosts supply a finite
  * viewport; a full-page caller may use its own finite vertical constraint.
  * Selection belongs to the host (in particular, user bubbles disable it to
- * keep their Copy/Retry long-press menu). */
+ * keep their Copy/Retry long-press menu). Chunk Texts are registered with the
+ * host's own SelectionRegistrar; a host that spans chunk boundaries with a
+ * native SelectionContainer must keep its whole-copy action (see
+ * CompactSummarySheet) because Compose joins selectables with a newline. */
 @Composable
 internal fun BoundedTextReader(
     content: String,
@@ -36,7 +39,9 @@ internal fun BoundedTextReader(
     ) {
         items(count = ranges.size, key = { ranges[it].first }) { index ->
             val range = ranges[index]
-            val chunk = remember(content, range) { content.substring(range.first, range.last + 1) }
+            val chunk = remember(content, range, index, ranges.size) {
+                readerDisplayChunk(content, range, index == ranges.lastIndex)
+            }
             if (renderChunk == null) Text(text = chunk, style = textStyle, softWrap = softWrap)
             else renderChunk(chunk, range)
         }
