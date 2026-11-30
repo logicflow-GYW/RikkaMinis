@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.CircularProgressIndicator
 import com.rikkaminis.app.BuildConfig
 import com.rikkaminis.app.R
 import com.rikkaminis.app.ui.settings.autoExpandThinkingEnabled
@@ -207,6 +208,8 @@ internal data class ToolPillActions(
 internal fun AssistantMessageView(
     message: ChatMessage,
     onRetry: (() -> Unit)? = null,
+    onRetryLabel: Int? = null,
+    isRetrying: Boolean = false,
     // Stage D: per-tool_use-block actions for the pill (stop/detail/rerun/
     // copy/open-terminal). Null → legacy no-op pill (all defaults).
     toolPillActions: (AssistantBlock) -> ToolPillActions? = { null },
@@ -357,7 +360,10 @@ internal fun AssistantMessageView(
         // [T-error-no-permanent-scars] Neutral style + collapsible technical
         // details — see InlineErrorBanner.
         if (message.error != null) {
-            InlineErrorBanner(error = message.error, errorDetail = message.errorDetail, onRetry = onRetry)
+            // Kept on one line: UxIntegrationWiringTest pins the call shape
+            // `InlineErrorBanner(error = message.error` as the aggregate-path
+            // wiring assertion.
+            InlineErrorBanner(error = message.error, errorDetail = message.errorDetail, onRetry = onRetry, retryLabel = onRetryLabel, isRetrying = isRetrying)
         }
     }
 }
@@ -391,7 +397,13 @@ internal fun BoundsTrackedBlock(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun InlineErrorBanner(error: String, errorDetail: String? = null, onRetry: (() -> Unit)? = null) {
+internal fun InlineErrorBanner(
+    error: String,
+    errorDetail: String? = null,
+    onRetry: (() -> Unit)? = null,
+    retryLabel: Int? = null,
+    isRetrying: Boolean = false,
+) {
     val clipboard = LocalClipboardManager.current
     // [T-error-no-permanent-scars] Neutral presentation: the banner is a quiet
     // notice (warning palette, small text), NOT a red alarm. The raw technical
@@ -438,18 +450,31 @@ internal fun InlineErrorBanner(error: String, errorDetail: String? = null, onRet
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
                         .background(fg.copy(alpha = 0.15f))
-                        .clickable(onClick = onRetry)
+                        .then(if (isRetrying) Modifier else Modifier.clickable(onClick = onRetry))
                         .padding(horizontal = 10.dp, vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Refresh,
-                        contentDescription = null,
-                        tint = fg,
-                        modifier = Modifier.size(10.dp),
-                    )
+                    if (isRetrying) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(10.dp),
+                            strokeWidth = 1.5.dp,
+                            color = fg,
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = null,
+                            tint = fg,
+                            modifier = Modifier.size(10.dp),
+                        )
+                    }
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text(stringResource(R.string.chat_longpress_retry), color = fg, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        text = stringResource(retryLabel ?: R.string.chat_longpress_retry),
+                        color = fg,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
                 }
             }
         }

@@ -1248,6 +1248,10 @@ class ChatViewModel(
      */
     internal val _canResume = MutableStateFlow(false)
     val canResume: StateFlow<Boolean> = _canResume.asStateFlow()
+    // Arm-only explicit continuation for a fully exhausted group fallback.
+    // Separate from `_canResume` on purpose — see [FallbackContinueState].
+    internal val _fallbackContinue = MutableStateFlow(FallbackContinueState())
+    internal val fallbackContinue: StateFlow<FallbackContinueState> = _fallbackContinue.asStateFlow()
 
     /**
      * T187: id of a user message currently being re-edited via the
@@ -3308,6 +3312,7 @@ class ChatViewModel(
         // just cleared came straight back on the new chat's first send.
         resetContextPressureState()
         _canResume.value = false
+        _fallbackContinue.value = _fallbackContinue.value.clear()
         _attachments.value = emptyList()
         // [incr1118 D1-F06] The paste chips are composer content, exactly like
         // the attachments above — and only a send or the composer's own clear
@@ -3534,6 +3539,7 @@ class ChatViewModel(
             }
         ) return false
         _canResume.value = false
+        _fallbackContinue.value = _fallbackContinue.value.clear()
         _error.value = null
 
         // T149 parity: revoke memory_writes in the parts we're about to drop
@@ -3726,6 +3732,7 @@ class ChatViewModel(
     fun retryFromMessage(messageId: String) {
         if (_isStreaming.value) return
         _canResume.value = false
+        _fallbackContinue.value = _fallbackContinue.value.clear()
         // T7-A: 观察 —— 用户请求重试消息（开启新 run；旧 run 若已关闭则事件落空无害）
         traceObserver.t7Retry(
             operationType = "user_retry",
@@ -4391,6 +4398,7 @@ class ChatViewModel(
             if (!editingSend) maybeTriggerAutoCompact()
             rescueAttemptedForCompact = false
             _canResume.value = false
+            _fallbackContinue.value = _fallbackContinue.value.clear()
             rotateForNewTurn("send")
             provider = currentProvider ?: initialProvider
             // Sweep the old turn's overlays BEFORE advancing the render epoch.
@@ -4855,6 +4863,7 @@ class ChatViewModel(
             }
         ) return
         _canResume.value = false
+        _fallbackContinue.value = _fallbackContinue.value.clear()
         _error.value = null
         // [T-error-persist-android] resume() follows finalizeAtTurnLimit's
         // setInlineError (which persisted an error sticker on the last assistant

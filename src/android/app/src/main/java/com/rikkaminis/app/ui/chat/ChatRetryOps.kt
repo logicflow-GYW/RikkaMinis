@@ -22,6 +22,11 @@ import kotlinx.coroutines.CancellationException
 
 internal fun ChatViewModel.retryLast() {
         if (_isStreaming.value) return
+        // A deliberate retry owns this failure now; clear the explicit
+        // continuation affordance synchronously before rollback/launch so a
+        // second tap cannot enqueue another run or leave a stale Resume row.
+        _canResume.value = false
+        _fallbackContinue.value = _fallbackContinue.value.clear()
         // T-streaming-side-channel: belt-and-suspenders flush in case any
         // delta survived an earlier abnormal exit; retryLast is gated on
         // !isStreaming so this is normally a no-op.

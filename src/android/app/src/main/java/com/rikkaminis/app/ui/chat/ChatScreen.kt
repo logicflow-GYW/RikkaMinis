@@ -261,6 +261,7 @@ fun ChatScreen(
     // counter so a stalled link is distinguishable from a long think.
     val awaitingResponseSinceMs by viewModel.awaitingResponseSinceMs.collectAsState()
     val canResume by viewModel.canResume.collectAsState()
+    val fallbackContinue by viewModel.fallbackContinue.collectAsState()
     val error by viewModel.error.collectAsState()
     val modelName by viewModel.modelName.collectAsState()
     val sessionCategory by viewModel.sessionCategory.collectAsState()
@@ -4303,7 +4304,20 @@ fun ChatScreen(
                                     }
                                     AssistantMessageView(
                                         message = item.message,
-                                        onRetry = { safeMutate { viewModel.retryLast() } },
+                                        onRetry = {
+                                            safeMutate {
+                                                if (canStartContinue(fallbackContinue, isStreaming)) {
+                                                    // Explicit continuation of a fallback-exhausted
+                                                    // turn: reuses retryLast (same session/history,
+                                                    // no new user message, no auto-retry).
+                                                    viewModel.continueAfterFallback()
+                                                } else if (!isStreaming) {
+                                                    viewModel.retryLast()
+                                                }
+                                            }
+                                        },
+                                        onRetryLabel = if (continueLabelVisible(fallbackContinue)) R.string.resume_action else null,
+                                        isRetrying = isStreaming,
                                         // [fix/zero-chunk-cancel] Only the live
                                         // trailing message can be awaiting; a
                                         // finished message must never show the
