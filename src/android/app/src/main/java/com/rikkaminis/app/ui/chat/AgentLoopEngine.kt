@@ -5156,23 +5156,25 @@ internal class AgentLoopEngine(
                     commitTranscriptRow(loopState, rowId)
                 }
             }
+            // The slice is durable only as an assistant/result pair. Keep the
+            // cursor behind it until BOTH writes succeed: the failure barrier
+            // must still see completed calls if the result insert throws.
+            checkNotNull(assistantDbId) { "Failed to persist tool-turn assistant" }
+            android.util.Log.i("ChatVMStream", "runAgentLoop turn=$turn persist assistant done (dbId=$assistantDbId), toolResult-begin")
+            val toolResultDbId = host.persistToolResultMessage(resultParts, transcriptRedactions)
+            checkNotNull(toolResultDbId) { "Failed to persist completed tool results" }
             if (assistantDbId != null) {
                 val lastIdx = host.agentHistory.indexOfLast { it.role == LLMMessage.Role.ASSISTANT && it.dbMessageId == null }
                 if (lastIdx >= 0) {
                     host.agentHistory[lastIdx] = host.agentHistory[lastIdx].copy(dbMessageId = assistantDbId)
                 }
-                // [deep-audit-1016c ISSUE-01/A] The row now durably carries every
-                // block in the unpersisted range (its slice starts there) — the
-                // next turn's persistence must not re-send them.
-                loopState.unpersistedBlockStart = loopState.allToolBlocks.size
-            }
-
-            // Persist tool results as user-role message (mirrors iOS)
-            android.util.Log.i("ChatVMStream", "runAgentLoop turn=$turn persist assistant done (dbId=$assistantDbId), toolResult-begin")
-            val toolResultDbId = host.persistToolResultMessage(resultParts, transcriptRedactions)
-            if (assistantDbId != null && toolResultDbId != null) {
-                toolTurnPersistence.markPersisted()
-                pendingToolTurn = null
+                if (toolResultDbId != null) {
+                    // [deep-audit-1016c ISSUE-01/A] Both rows now durably cover
+                    // this range; a later turn must not re-send its blocks.
+                    loopState.unpersistedBlockStart = loopState.allToolBlocks.size
+                    toolTurnPersistence.markPersisted()
+                    pendingToolTurn = null
+                }
             }
             android.util.Log.i("ChatVMStream", "runAgentLoop turn=$turn persist-both done (toolDbId=$toolResultDbId)")
 

@@ -202,4 +202,59 @@ class FailedToolTurnEngineTest {
         assertEquals("the normal path wrote the pair exactly once", 1, resultRows)
         assertEquals(2, fake.toolExecutions.size)
     }
+
+    @Test
+    fun `result insert throwing does not consume the failure barrier slice`() = runTest(mainDispatcher) {
+        verifyResultInsertFailure(returnsNull = false)
+    }
+
+    @Test
+    fun `null result insert does not consume the failure barrier slice`() = runTest(mainDispatcher) {
+        verifyResultInsertFailure(returnsNull = true)
+    }
+
+    private suspend fun verifyResultInsertFailure(returnsNull: Boolean) {
+        val fake = fake().also { it.scripts.add(twoCallTurn()) }
+        val primary = IllegalStateException("result insert failed")
+        val resultRows = mutableListOf<List<AgentContentPart>>()
+        var writes = 0
+        var assistant: List<AgentContentPart> = emptyList()
+        val host = object : AgentLoopHost by fake {
+            override suspend fun updatePersistedAssistantTurn(
+                dbId: String,
+                parts: List<AgentContentPart>,
+                toolBlockMeta: Map<String, AssistantBlock>,
+                anthropicReplay: AnthropicReplay?,
+            ) { assistant = parts }
+
+            override suspend fun persistToolResultMessage(
+                parts: List<AgentContentPart>,
+                transcriptRedactions: Map<String, String>,
+            ): String? {
+                writes++
+                if (writes == 1) {
+                    if (returnsNull) return null
+                    throw primary
+                }
+                resultRows.add(parts.toList())
+                return "recovered-results"
+            }
+        }
+        try {
+            engine(host).runAgentLoop(provider(), systemPrompt = null)
+            fail("the first failed write must still be reported")
+        } catch (e: IllegalStateException) {
+            if (returnsNull) assertEquals("Failed to persist completed tool results", e.message)
+            else assertSame(primary, e)
+        }
+        assertEquals("retry only the result write, never the tools", 2, writes)
+        assertEquals(2, fake.toolExecutions.size)
+        val ids = listOf("finished", "unfinished")
+        assertEquals(ids, assistant.filterIsInstance<AgentContentPart.ToolUse>().map { it.id })
+        assertEquals(ids, resultRows.single().filterIsInstance<AgentContentPart.ToolResult>().map { it.id })
+        val history = fake.agentHistory.flatMap { it.contentParts }
+        assertEquals(ids, history.filterIsInstance<AgentContentPart.ToolUse>().map { it.id })
+        assertEquals(ids, history.filterIsInstance<AgentContentPart.ToolResult>().map { it.id })
+        assertTrue(fake.lastBlocks.filter { it.kind == "tool_use" }.all { it.toolStatus == ToolBlockStatus.SUCCESS })
+    }
 }
