@@ -103,8 +103,12 @@ class UxIntegrationWiringTest {
 
     @Test fun `shared spinners preserve progress semantics and full viewer dimensions`() {
         val ui = source("ui/chat/ChatAssistantMessageUI.kt")
-        // Three live sites remain after the retired tool-run group was removed.
-        assertEquals(3, Regex("DecorativeSpinner\\(").findAll(ui).count())
+        // Three live sites remain after the retired tool-run group was removed,
+        // plus the inline-error busy indicator added by
+        // [feat/resume-after-fallback-1130] (four total). The count is pinned so
+        // a NEW ad-hoc indicator still fails here — the point of the guard is
+        // "one shared spinner implementation", not the literal three.
+        assertEquals(4, Regex("DecorativeSpinner\\(").findAll(ui).count())
         assertFalse(ui.contains("CircularProgressIndicator("))
         assertTrue(ui.contains("DecorativeSpinner(color = textColor, modifier = Modifier.padding(24.dp).size(40.dp))"))
         val decorative = source("ui/components/DecorativeAnimation.kt")

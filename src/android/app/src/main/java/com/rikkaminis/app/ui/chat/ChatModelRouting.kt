@@ -348,6 +348,7 @@ internal fun ChatViewModel.switchModelAndRerun(label: String) {
     val claimToken = streamingClaimToken
     AppLogger.info(ChatViewModel.TAG_STREAM, "$label _isStreaming=true (sync, sid=$activeSessionId)")
     _canResume.value = false
+    _fallbackContinue.value = _fallbackContinue.value.clear()
 
     // [dv29-B01] Hold the setup shell in sendShellJob so cancelStream() can
     // kill the DB re-sync window (before this, Stop reached only `streamJob`,

@@ -65,7 +65,19 @@ internal fun ChatViewModel.unwrapFlowException(e: Throwable): Throwable {
 internal fun ChatViewModel.reportAgentLoopError(e: Exception) {
     if (e is com.rikkaminis.app.data.model.FallbackExhaustedError) {
         setInlineError(e.summary, e.detail)
+        // [feat/resume-after-fallback-1130] Every member of the group failed.
+        // The failure stays visible (summary + collapsed detail); the inline
+        // error's action becomes an explicit "continue this turn" only when the
+        // failed assistant turn still exists. Nothing retries on its own.
+        _fallbackContinue.value = _fallbackContinue.value.offer(
+            e,
+            hasAssistantTurn = agentHistory.isNotEmpty() && _messages.value.any { it.role == "assistant" },
+        )
     } else {
+        // A normal provider/network error must not inherit a stale continuation
+        // affordance from an earlier failure.
+        _canResume.value = false
+        _fallbackContinue.value = _fallbackContinue.value.clear()
         val errActual = unwrapFlowException(e)
         // [fix/stream-error-silent-recovery] A stream interruption reaching the
         // banner means auto-retry AND fallback both failed — show a human
@@ -79,6 +91,25 @@ internal fun ChatViewModel.reportAgentLoopError(e: Exception) {
         }
         setInlineError(errSummary, errActual.message)
     }
+}
+
+/**
+ * [feat/resume-after-fallback-1130] Explicit continuation of a turn whose
+ * model group exhausted every fallback member.
+ *
+ * Single-shot by construction: the claim clears the affordance before the
+ * pipeline runs, so a double tap (or a replayed click) cannot start a second
+ * run. Reuses [retryLast] — same session, same `agentHistory`, completed
+ * tool results kept, no new user message, no automatic retry.
+ */
+internal fun ChatViewModel.continueAfterFallback() {
+    // Check the run slot BEFORE claiming: a tap that lands while another turn
+    // is in flight must leave the affordance armed, not silently spend it.
+    if (_isStreaming.value) return
+    val (next, claimed) = _fallbackContinue.value.claim()
+    _fallbackContinue.value = next
+    if (!claimed) return
+    retryLast()
 }
 
 /**

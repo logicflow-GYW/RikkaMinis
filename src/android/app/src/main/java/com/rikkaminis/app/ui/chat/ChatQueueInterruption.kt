@@ -605,6 +605,7 @@ internal fun ChatViewModel.resumeQueueAfterCancel() {
             }
             AppLogger.info(ChatViewModel.TAG_STREAM, "resumeQueueAfterCancel _isStreaming=true (atomic claim, sid=$activeSessionId)")
             _canResume.value = false
+            _fallbackContinue.value = _fallbackContinue.value.clear()
             _error.value = null
             // Snapshot belongs to this claim, not a re-read after a competing claim.
             if (!isActive || !_isStreaming.value || launchEpoch != streamingClaimEpoch || drainToken !== streamingClaimToken) {
