@@ -70,7 +70,15 @@ class LoopPersistSliceTest {
     fun `every persistence slice reads the run-scoped unpersisted start`() {
         val engine = readRepoFile(enginePath)
         val callLines = engine.lines().filter { it.contains("buildTurnParts(loopState.allToolBlocks,") }
-        assertEquals("expected three persistence slices (terminal / early / tool terminal)", 3, callLines.size)
+        // [fix/persist-failed-tools-1130] Four slices: terminal / early /
+        // tool terminal / the failure-only barrier. Still an exact literal —
+        // a fifth slice must be looked at by a human, and every line below is
+        // checked individually so a new one cannot ride in unverified.
+        assertEquals(
+            "expected four persistence slices (terminal / early / tool terminal / failure barrier)",
+            4,
+            callLines.size,
+        )
         for (line in callLines) {
             assertTrue(
                 "persistence slice must start at the run-scoped unpersisted index: $line",
