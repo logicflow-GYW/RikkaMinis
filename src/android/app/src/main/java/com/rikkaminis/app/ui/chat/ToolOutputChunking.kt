@@ -65,6 +65,15 @@ internal fun chunkToolOutput(text: String): List<String> {
     return out
 }
 
+/** Row totals at each chunk boundary (index 0 is the empty prefix). */
+internal fun toolOutputLineOffsets(chunks: List<String>): IntArray {
+    val offsets = IntArray(chunks.size + 1)
+    chunks.forEachIndexed { i, chunk ->
+        offsets[i + 1] = offsets[i] + 1 + chunk.count { it == '\n' }
+    }
+    return offsets
+}
+
 /**
  * The chunks that should be laid out right now.
  *

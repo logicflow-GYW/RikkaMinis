@@ -208,7 +208,10 @@ internal fun drainOscMarkers(carry: String, text: String): OscDrain {
         var broken = false
         while (t < combined.length) {
             val c = combined[t]
-            if (c == '\u0007') {
+            if (c == '\n') {
+                // A URL marker is line-local in the shell callback protocol.
+                broken = true
+            } else if (c == '\u0007') {
                 end = t; endLen = 1
             } else if (c == '\u001B' && t + 1 < combined.length) {
                 if (combined[t + 1] == '\\') {
@@ -225,10 +228,10 @@ internal fun drainOscMarkers(carry: String, text: String): OscDrain {
             return OscDrain(visible.toString(), boundedOscCarry(combined.substring(start)), urls)
         }
         if (broken) {
-            // Not a well-formed marker; keep it visible exactly like the old
-            // parser did when its regex found no match.
-            visible.append(combined, start, t + 1)
-            pos = t + 1
+            // Preserve the malformed prefix. Resume on the boundary itself:
+            // that ESC may already start the next (well-formed) marker.
+            visible.append(combined, start, t)
+            pos = t
             continue
         }
         val url = combined.substring(start + OSC_MINIS_OPEN_URL_START.length, end)

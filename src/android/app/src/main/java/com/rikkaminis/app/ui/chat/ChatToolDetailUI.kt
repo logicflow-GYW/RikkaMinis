@@ -1451,6 +1451,7 @@ private fun LazyRevealToolText(
     linkColor: Color = Color(0xFF0A84FF),
 ) {
     val chunks = remember(bodyText) { chunkToolOutput(bodyText) }
+    val cumulativeLines = remember(bodyText) { toolOutputLineOffsets(chunks) }
     // Reset the reveal window whenever the underlying text changes (e.g. the
     // user pages to a different tool block, which swaps bodyText).
     var revealed by remember(bodyText) { mutableStateOf(initialRevealChunks(chunks)) }
@@ -1500,9 +1501,9 @@ private fun LazyRevealToolText(
             )
         }
         if (revealed < total) {
-            val remainingChunks = total - revealed
-            val nextLines = minOf(LAZY_TOOL_BATCH_CHUNKS, remainingChunks) * LAZY_TOOL_CHUNK_LINES
-            val remainingLines = remainingChunks * LAZY_TOOL_CHUNK_LINES
+            val next = (revealed + LAZY_TOOL_BATCH_CHUNKS).coerceAtMost(total)
+            val nextLines = cumulativeLines[next] - cumulativeLines[revealed]
+            val remainingLines = cumulativeLines[total] - cumulativeLines[revealed]
             Spacer(modifier = Modifier.height(10.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1514,9 +1515,7 @@ private fun LazyRevealToolText(
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
                     color = color.copy(alpha = 0.9f),
-                    modifier = Modifier.clickable {
-                        revealed = (revealed + LAZY_TOOL_BATCH_CHUNKS).coerceAtMost(total)
-                    },
+                    modifier = Modifier.clickable { revealed = next },
                 )
                 Text(
                     text = stringResource(R.string.chat_tool_load_all, remainingLines),

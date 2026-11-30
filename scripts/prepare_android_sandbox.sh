@@ -1,93 +1,28 @@
 #!/usr/bin/env bash
-#
-# Prepare Android sandbox assets:
-#   1. Download Alpine Linux aarch64 minirootfs
-#   2. Download PRoot aarch64 static binary from Termux packages
-#   3. Place the rootfs into src/android/app/src/main/assets/ and proot into
-#      src/android/app/src/main/jniLibs/arm64-v8a/libproot.so
-#
-# NOTE [apk-size 2026-11-29]: proot is installed as a native library only. The
-# former assets/proot-aarch64 copy was byte-identical and never executed; it
-# added ~322 KB to every APK. The supported source build is deps/build_proot.sh.
-#
-# Usage: ./scripts/prepare_android_sandbox.sh
-#
-
+# Prepare Android sandbox files from the checked-out rootfs and the same
+# PRoot source builder used by CI. Do not put a Termux package in jniLibs:
+# the executable and the standalone loader must be built as a matching set.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 ASSETS_DIR="$PROJECT_ROOT/src/android/app/src/main/assets"
-
-ALPINE_VERSION="3.21"
-ALPINE_RELEASE="3.21.3"
-ALPINE_URL="https://dl-cdn.alpinelinux.org/alpine/v${ALPINE_VERSION}/releases/aarch64/alpine-minirootfs-${ALPINE_RELEASE}-aarch64.tar.gz"
-
-# Termux proot package — aarch64 static binary
-PROOT_VERSION="5.1.107-70"
-PROOT_DEB_URL="https://packages.termux.dev/apt/termux-main/pool/main/p/proot/proot_${PROOT_VERSION}_aarch64.deb"
-
-mkdir -p "$ASSETS_DIR"
-
-ROOTFS_FILE="$ASSETS_DIR/alpine-minirootfs.tar.gz"
 JNILIBS_DIR="$PROJECT_ROOT/src/android/app/src/main/jniLibs/arm64-v8a"
-PROOT_FILE="$JNILIBS_DIR/libproot.so"
 
-# --- Alpine rootfs ---
-if [ -f "$ROOTFS_FILE" ]; then
-    echo "✓ Alpine rootfs already exists: $ROOTFS_FILE"
-else
-    echo "Downloading Alpine Linux ${ALPINE_RELEASE} aarch64 minirootfs..."
-    curl -fSL -o "$ROOTFS_FILE" "$ALPINE_URL"
-    echo "✓ Downloaded: $ROOTFS_FILE ($(du -h "$ROOTFS_FILE" | cut -f1))"
+if [[ ! -s "$ASSETS_DIR/alpine-minirootfs.tar" && ! -s "$ASSETS_DIR/alpine-minirootfs.tar.gz" ]]; then
+    echo 'Missing bundled Alpine rootfs; restore it from the project checkout.' >&2
+    exit 1
 fi
 
-# --- PRoot binary ---
-if [ -f "$PROOT_FILE" ]; then
-    echo "✓ PRoot binary already exists: $PROOT_FILE"
-else
-    echo "Downloading PRoot ${PROOT_VERSION} aarch64 from Termux..."
-
-    TMPDIR="$(mktemp -d)"
-    trap 'rm -rf "$TMPDIR"' EXIT
-
-    DEB_FILE="$TMPDIR/proot.deb"
-    curl -fSL -o "$DEB_FILE" "$PROOT_DEB_URL"
-
-    # Extract .deb (it's an ar archive containing data.tar.xz)
-    cd "$TMPDIR"
-    ar x "$DEB_FILE"
-
-    # Extract data archive
-    if [ -f "data.tar.xz" ]; then
-        tar xf data.tar.xz
-    elif [ -f "data.tar.gz" ]; then
-        tar xzf data.tar.gz
-    elif [ -f "data.tar.zst" ]; then
-        zstd -d data.tar.zst -o data.tar
-        tar xf data.tar
-    else
-        echo "Error: Could not find data archive in .deb"
-        ls -la "$TMPDIR"
+bash "$PROJECT_ROOT/deps/build_proot.sh"
+for binary in libproot.so libproot-loader.so; do
+    if [[ ! -s "$JNILIBS_DIR/$binary" || ! -x "$JNILIBS_DIR/$binary" ]]; then
+        echo "Missing executable: $JNILIBS_DIR/$binary" >&2
         exit 1
     fi
-
-    # Find the proot binary
-    PROOT_BIN=$(find "$TMPDIR" -name "proot" -type f | head -1)
-    if [ -z "$PROOT_BIN" ]; then
-        echo "Error: Could not find proot binary in extracted .deb"
-        find "$TMPDIR" -type f
-        exit 1
-    fi
-
-    mkdir -p "$JNILIBS_DIR"
-    cp "$PROOT_BIN" "$PROOT_FILE"
-    chmod +x "$PROOT_FILE"
-    cd "$PROJECT_ROOT"
-
-    echo "✓ Extracted PRoot binary: $PROOT_FILE ($(du -h "$PROOT_FILE" | cut -f1))"
+done
+if [[ -e "$ASSETS_DIR/proot-aarch64" || -L "$ASSETS_DIR/proot-aarch64" ]]; then
+    echo 'Retired assets/proot-aarch64 is still present.' >&2
+    exit 1
 fi
-
-echo ""
-echo "Assets ready in: $ASSETS_DIR"
-ls -lh "$ASSETS_DIR"
+printf 'Sandbox ready: %s\n' "$JNILIBS_DIR"

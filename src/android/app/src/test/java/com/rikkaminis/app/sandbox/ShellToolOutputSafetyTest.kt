@@ -11,6 +11,7 @@ import com.rikkaminis.app.ui.chat.initialRevealChunks
 import com.rikkaminis.app.ui.chat.revealedChunks
 import com.rikkaminis.app.ui.chat.resetDisplayBuffer
 import com.rikkaminis.app.ui.chat.streamedLinesForDisplay
+import com.rikkaminis.app.ui.chat.toolOutputLineOffsets
 import java.io.File
 
 /**
@@ -373,6 +374,45 @@ class ShellToolOutputSafetyTest {
             }
             assertEquals("before\nafter", buf.render())
         }
+    }
+
+    @Test
+    fun `byte capped chunks report their actual rows including a short last page`() {
+        val body = List(21) { "row $it: " + "a".repeat(3_000) }.joinToString("\n")
+        val chunks = chunkToolOutput(body)
+        val offsets = toolOutputLineOffsets(chunks)
+        assertEquals(listOf(0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 21), offsets.toList())
+        assertEquals(10, offsets[6] - offsets[1])
+        assertEquals(19, offsets.last() - offsets[1])
+        assertEquals(listOf(0), toolOutputLineOffsets(emptyList()).toList())
+        assertEquals(listOf(0, 41), toolOutputLineOffsets(chunkToolOutput("r\n".repeat(40))).let { listOf(it.first(), it.last()) })
+    }
+
+    @Test
+    fun `unterminated osc cannot hide the next line or swallow the next marker`() {
+        val url = "https://example.invalid/object?opaque=" + "x".repeat(3_500)
+        val unfinished = "\u001B]1337;MinisOpenURL=unfinished"
+        val valid = "\u001B]1337;MinisOpenURL=$url\u0007"
+        for (separator in listOf("", "\nnormal stdout\n")) {
+            val visible = StringBuilder()
+            val urls = mutableListOf<String>()
+            var carry = ""
+            val prefix = "z".repeat(5_200) + unfinished + separator
+            for (slab in (prefix + valid + "\nafter\n").chunked(4_096)) {
+                val parsed = drainOscMarkers(carry, slab)
+                carry = parsed.carry
+                visible.append(parsed.visible)
+                urls += parsed.urls
+            }
+            assertEquals("one exact URL must survive", 1, urls.size)
+            assertTrue(url == urls.single())
+            assertEquals("", carry)
+            assertEquals(prefix + "\nafter\n", visible.toString())
+        }
+        val plain = drainOscMarkers(unfinished, "\nnormal stdout\n")
+        assertEquals(unfinished + "\nnormal stdout\n", plain.visible)
+        assertEquals("", plain.carry)
+        assertTrue(plain.urls.isEmpty())
     }
 
     @Test
