@@ -1,11 +1,11 @@
-# RikkaMinis 开发日志合并导出（2026-08-03 ～ 2026-11-28）
+# RikkaMinis 开发日志合并导出（2026-08-03 ～ 2026-11-30）
 
 > 📌 **注意**：本文件是 raw dump（归档快照，按时间正序排列）。
 > 按天索引见 **rikkaminis-dev-history-INDEX.md**，精炼时间线见 **RikkaMinis-开发时间线全记录.md**。
 
-- 合并范围：2026-08-03 ～ 2026-11-28，共 116 天
-- 条目总数：3033（按时间戳正序排序，已剔除与 RikkaMinis 应用开发无关的条目）
-- 总字符数：4791591 / 总行数：56221
+- 合并范围：2026-08-03 ～ 2026-11-30，共 118 天
+- 条目总数：3081（按时间戳正序排序，已剔除与 RikkaMinis 应用开发无关的条目）
+- 总字符数：4839689 / 总行数：56623
 
 ---
 
@@ -56214,6 +56214,408 @@ APK `shared/work/review-top-sheets-1128/artifacts/RikkaMinis-main-3593.apk`及�
 ## 执行过程抽屉跟随合并收口
 
 用户确认已安装分支包并真机验收通过，授权审查后合并。`fix/process-sheet-follow-1128@c4b5a1dde438fc8efc2471d3c4fd48060ff8f079` 经独立 8 项合并前检查无阻塞问题，PR #19 以 merge commit `669525ce64c455cae884e3d15f2c40190f84e01e` 合入 main；双亲为基线 fb72ec775 与分支提交，树完全等价。main run 46118612715 五 job 全 success，android-latest 正式发布完成；PR scan-gate #20 `ALL 415 CASES PASS`。分支保留未删。审查报告 `shared/work/review-process-follow-1128/REPORT.md`，试用 APK `shared/work/process-follow-1128/artifacts/RikkaMinis-process-follow-3594.apk`。
+
+<!-- 2026-11-28 15:30:56 -->
+## 2026-11-28 存储清理 + 开发档案本地/云端同步
+
+
+### 清理（shared 3.0G → 540M，设备可用 32.9G → 35.2G）
+删前判据：12 个临时克隆全部 `dirty=0`，提交逐个经 GitHub API/`ls-remote` 证实存在于远端（HTTP 200 或 ref 指向同一 sha）。删除内容：
+- **11 个 RikkaMinis 审查/施工克隆**（含 2 个孤儿 worktree：process-top-sheet-1128/repo、thinking-sheet-top-1128/repo 的 .git 指向已删的 ui-simplify-1127/repo-integration，先删 `.git` 指针文件再删目录）+ research/fold-solution-1127/repo ≈1.9G
+- 分支/发布 APK 副本 14 个（ui-simplify evidence/apk 56.6M、review-process-follow 双份 main-release + apk-artifact.zip、4 个 artifacts 目录、nextplayer 三份 APK）≈250M
+- memory-audit-1115 向量索引备份 18M、gate-runs 202610*（256 个）39M、fold-solution ci 日志 44.6M、旧 backlog 备份 6M
+保留：rk-main（唯一 main 克隆，已 fetch 到 dc8501a21）、ux-archive-1127/branches-1127.bundle（4 个已删远端分支的唯一副本，勿删）、jvm-libs、_archive-reports-1117.tar.gz、全部 .md/.json 报告与 evidence 小文件、mounts（用户挂载）。
+
+### 档案同步（3010 → 3033 条 / 116 天 / 27 sagas / 245 orphans）
+本地：`rebuild_dev_history.py` → `sanitize_dev_history.py` → `build_sagas.py` → `sanitize SAGAS`，两道独立探针均 NONE；anchors=3033=header、outOrder=0、fences=112 偶数、116 天，11-28 15 条全入 saga。
+saga 维护：`过程折叠 / 发送置顶窗口` 补完 11-28 弧线（顶部抽屉反转 → 合 main +3593 → 跟随 +3594），status 改「已闭环」，kws 加 `过程入口` 收编 11-27 17:18 孤儿（286→245？实际 246→245）。SKILL.md 升 2.3.1 并更新 Current state。
+云端：rk-main `git worktree add` → 复制三件套（sha256 与本地逐字一致）→ 更新 README（111 天/2919 → 116 天/3033 + 晚间记录段补 11-23～28）→ `gh_sync.sh push --branch docs/dev-history-1128` → API merge → main `dc8501a21`，parents 恰 2（669525ce + 3ad70a6），`git diff HEAD origin/main` 为空，三方 sha256 全 MATCH；ahead=0 后删远端分支（204）、移除 worktree。docs-only 分支不触发 CI，验证靠 sha256 三方，不靠 run。
+
+<!-- 2026-11-28 17:22:08 -->
+## 2026-11-28 仓库冗余/复用只读调查
+
+用户要求查 RikkaMinis「冗余能砍/已有却未复用/复用机会」。基线本地与远端 main 均 dc8501a21d16fbdade3f2ec4e611436b0c491e9f，仓库全程干净，无施工/CI/装机。3会话 A-ui d43b1641、B-provider-data 1ef78b86、C-runtime 321e6122 已交 STATUS:DONE，主会话回源并纠偏。总报告 shared/research/rikka-reuse-1128/REPORT.md，原始分域/PRIMARY报告与3个只读探针+JSON同目录。
+主要候选：legacy聊天5文件1669行（刻意冻结，必须整套退役门/旧行/测试）；无正常入口onboarding2文件707行；lightFingerprint只剩测试消费者；无源码消费者依赖okhttp-sse+两mikepenz renderer（待删后编译/依赖图，不承诺APK减重）；ChatFlatItems全量/后缀构建真函数体规范后SHA完全同；OpenAI/Anthropic回退谓词重命名后同体；三家mapError逐字同；AnthropicModelsCache可委托ProviderModelsCache但需目录/schema处理。两新门privacy_switch_scope_check/mediaplayer_release_guard自写词法器，真实函数隔离对照证嵌套注释误留代码/media字符双引号吃真代码；应接已有_kotlin_lexer，但未证明完整门绕过。
+纠偏：原UI报告裸AlertDialog48含注释/字符串，主掩码括号复核=45/23文件，32简单形状候选（27有dismiss）不是全可无损迁。Section/DialogTextField状态/高度/padding不同，暂不抽核。运行时建议机械optArgString换content/new_string会把null变空串导致清空/删除，应必填拒null、可选走fallback；不得仅凭JSON-java JVM绿宣称Android等价。cache生产/test目录入口因静态门要求函数内write被迫重复，是装置债不是永远合理；不可绕门抽，后续应生产与测试同核+门验证委托。保留原子写失败策略差异/已验收上下抽屉差异/旧PendingIntent兼容。
+派发补充send --session运行中返回send_dropped_before_stream/Error但消息实际入史并被原会话处理，已回读证实；不为假失败重派新会话。
+
+<!-- 2026-11-28 17:56:01 -->
+## 2026-11-28 冗余复用第二轮复核（实跑，仓库零改动）
+
+基线 dc8501a21 本地=远端，收尾 dirty=0。方法：git show 取真实 blob → kotlinc 2.1.0 + JUnit 实跑；两道完整门改前/改后全树回放。证据 shared/research/rikka-reuse-1128/VERIFY-ROUND2.md + recheck/（check_gates.py、gate-results.json、8 份门日志、jvm-slice/、ProposalProbeTest.kt、jvm-tests.log）。
+
+**已实跑通过**：①两门（privacy_switch_scope_check 13 臂 / mediaplayer_release_guard）换 _kotlin_lexer 后全树 rc=0，selftest 输出逐字节相同（8/8 run 全绿）②ChatFlatItems buildAggregateChatItems 改一行委托 buildAggregateChatItemsFrom(0)，删 32 行，29 例 OK（真实 AggregateChatItemGeneratorTest 16 + ProviderModelsCacheSchemaTest 8 + 自写差分 5）③三家 mapError 合并 llmErrorOf 实跑等价（LLMError 透传 identity、IOException→NetworkError、其它→Unknown；NetworkError 每建新实例不能 assertSame）④两家 usesBuiltinCatalogOnFailure 12×2 输入全等。
+
+**复核推翻/新增的阻塞**：
+- 缓存合并：旧 Anthropic 文件无 schemaVersion 且平铺在 models-cache/，公共缓存有 v2 且 namespace 子目录 ⇒ 合并后所有 Anthropic 用户首次启动重拉一次列表（decodeCachedModels 对旧行返回 null 是有意 MISS，已实跑证实）。model_defaults_capability_source_check.py:326 的 A4 臂把 AnthropicModelsCache.load 原文当变异锚点，改缓存必须同步该门夹具。
+- 删 mikepenz 有顺序依赖：org.intellij.markdown 无显式声明、仅由 mikepenz-m3 传递，唯一使用者是零调用点的 BorderedMarkdownTable（ChatMiscViews.kt 121 + 125–381 共 261 行，parseInlineMarkdown 545–651 共 122 行）⇒ 必须先删死表格链再删依赖，反之编译失败。okhttp-sse 无此问题（零消费者可直接删）。
+- 删引导页会静默丢两条门覆盖：readonly_mount_write_guard.py:206/212 把 addInstance/saveApiKey 判据挂在 OnboardingScreen，现役同类写入点 AddProviderScreen.kt:430–431 不在清单里 ⇒ 退役时必须改挂，否则为删代码削弱门。删整包不会误红（check_blocking_io 对目录不存在判 [PARTIAL] skipped）。
+- 旧流水线耦合面比上轮估的大：除 legacy 包 1669 行，还有 ChatFlatItems.kt:340–347 八行类型、ChatScreen.kt:4259–4372 八渲染分支、ChatScreen.kt:5483–5513 三个 exhaustive when（删类型必须同步删臂，编译期会兜）、ChatAssistantMessageUI.kt:865 ToolCallRunGroup、8 个测试文件。
+- MetaR3B08WiringTest:180/188 把 usesBuiltinCatalogOnFailure 调用点原文钉成字符串，搬到公共文件必红，须改为断言「公共函数存在 + import」。
+
+方案分四批：1 纯规则归一（两门+聚合委托+mapError，约 110 行零行为变化）；2 依赖与死链（先删表格链再删三条依赖）；3 缓存归一（需选 A 接受重拉 / B 写迁移）；4 两套退役（引导页、旧流水线，各自独立分支+真机验收）。待用户定：缓存 A/B、引导页是否恢复、是否只做批次 1。未跑 gradle/Android 编译/CI/全量 113 门/真机；沙箱无 Android SDK 无法验传递依赖图。
+
+<!-- 2026-11-28 19:04:58 -->
+## Anthropic 缓存复用交付（分支绿，未合 main）
+
+按 TASK-ANTHROPIC-CACHE-1128 完成独立 repo `shared/work/cache-reuse-1128/repo`，base dc8501a21，branch `refactor/anthropic-cache-reuse-1128`，commit `a46d37078df006641ba97abe79d3f6c941a40518`。删旧75行类，改用 ProviderModelsCache("anthropic")，key不变，保留缓存hit enrich；共享save新增Boolean真实写入成功回执+复用keyFile精确invalidateLegacyFlatFile；仅成功save或401/403清同key flat，不遍历/不递归、不动配置与其它provider。已授权旧schema MISS重拉一次；未使用旧key文件不广域扫。
+本地真实完整API/cache/ModelsDev/serialization源码+MockWebServer 35测试0失败，7定向负控各精确1红；A4真实新源码删enrich仅1条A4红；相关门绿。新增装运11测试全部CI PASSED，MetaR3B08不改。build-apk #3597/run46136398001 attempt2同SHA五job success；attempt1 lint Maven hamcrest/javawriter HTTP429，终态仅rerun-failed-jobs后成功，无补丁。云端11129通过/0失败/1既有跳过、122门/415夹具绿，instrumentation仅编译。发布tag/Release步骤skipped，main仍dc8501a21，未装机未下载APK；artifact15259444110(+3597)。报告 `shared/research/rikka-reuse-1128/CACHE-REPORT.md` STATUS:DONE，全部原证据及重跑脚本在施工目录evidence/。
+
+<!-- 2026-11-28 19:05:06 -->
+## 2026-11-28 冗余复用批次 1（reuse-basics）交付，分支 CI 绿即停
+
+
+任务书 `shared/research/rikka-reuse-1128/TASK-REUSE-BASICS-1128.md`（用户确认四批全做）。独立仓库 `shared/work/reuse-basics-1128/repo`，base `dc8501a21`（本地=远端 main），分支 `refactor/reuse-basics-1128`，单提交 **f0e64260e2d6e9275c1d0f64efa9050a1f730ebb**，`+281 −143` / 14 文件。未合 main、未收口、未清分支、未装机。
+
+**四项去重**：① 两扫描门（privacy_switch_scope_check / mediaplayer_release_guard）删私有状态机改 `_kotlin_lexer`，加 `KotlinLexError→""` fail-closed 包装；② 新 `provider/ModelListFallback.kt` public `usesBuiltinCatalogOnFailure(isCustom, statusCode)`，两家 models API 删本地副本；③ 新 `provider/LLMErrorMapping.kt` public `llmErrorOf(Throwable)`，三家删逐字相同的私有 `mapError`；④ `MetaR3B08WiringTest` 从「钉调用表达式字面量」改为「共用文件有定义 + 两家 import + 两家有调用」。
+
+**验证**：改前两门真树+selftest 均 rc=0（留档）；改后 privacy `SELFTEST=PASS (17 checks)`、media `MEDIAPLAYER_RELEASE_SELFTEST=PASS`，`test_scan --single` 两组 `12 0` / `22 0`。真实源码切片 kotlinc+JUnit `OK (35 tests)`；6 臂变异全按预期红（含 2 条接线臂）。CI #3598 run 46136518850 attempt=2 五 job success：unit 11126 PASSED/0 FAILED（本批 5 个测试类逐条 grep 到 PASSED）、scan-gate `122 passed` + `ALL 415 CASES PASS`（本次动了 scripts/scan，夹具真跑）、build-apk versionCode=220003598。
+
+**可复用教训**：
+- **反例必须用旧实现实测一遍再写进门**。任务书要求的「嵌套注释 / 单引号 char」两个反例，凭推理写的形状在旧词法器下并不都失败：实测发现 privacy 门的字符反例在旧实现下也 GREEN（它的字符串跳过逻辑恰好绕开），media 门的嵌套注释反例才是真正的假绿来源。不实测就会写出「永不失败的见证」。
+- 断言「新反例有效」要双向：反例 + 同一反例里把真默认改成违规值仍须 RED，否则只是证明门会跳过。
+- 真值表期望值手写也会错：`usesBuiltinCatalogOnFailure(200)` 我按直觉写了 false，实跑报 `expected:<false> but was:<true>` —— 该函数只在抓取失败时被调用，200 不在输入域内。手写字面量被抓到，说明没有自指。
+- 旧版接线测试跑新树 **11 条全红**，证明它钉死在旧调用表达式上，改它不是放宽而是必需。
+- CI lint attempt=1 失败是 Maven Central 429（hamcrest-integration/hamcrest-library/javawriter），`rerun-failed-jobs` 后全绿——第二次遇到同类（11-27 是 packages.microsoft.com 403）。
+
+**同族剩余**（未在本批允许列表）：`prefs_listener_holder_guard.py:80`、`browser_history_snapshot_check.py:120` 仍各自带私有剥离器。
+
+证据：`shared/research/rikka-reuse-1128/REUSE-BASICS-REPORT.md` + `recheck/reuse-*`（切片、负控脚本、词法反例探针、jvm 日志、`reuse-ci/` 四份原始日志）。
+
+<!-- 2026-11-28 19:10:25 -->
+## Onboarding 退役分支交付
+
+按 `TASK-RETIRE-ONBOARDING-1128.md` 完成 `refactor/retire-onboarding-1128`：提交 `a8f52ca10ee6a5feadc9800318972c8b9607e195`，退役不可达 onboarding UI/孤立路由和 15 个 locale key；readonly_mount_write_guard 两条阻塞写判据迁至 AddProviderScreen，并有分别移出 IO 的负控。79 臂自测、真实仓库门、本地 locale JVM 6 tests、七语言 1681 key parity 均通过。CI 初次因 Maven Central 429 失败，重派 run #3599（46137309980）同 SHA 全绿，415 fixtures pass、122 gates pass。未合 main、不删分支、不做真机安装。报告 `shared/research/rikka-reuse-1128/ONBOARDING-REPORT.md`。
+
+<!-- 2026-11-28 21:01:17 -->
+## 执行过程入口与深色抽屉调查
+
+只读核查当前 main `dc8501a21`。单手入口不建议全屏双击（易撞文本选择、工具点击/滚动、图片双击缩放）；推荐在输入框上方、预留空间的拇指可达区增加状态胶囊，复用现有 `processMessageId → ChatProcessSheet` 路由，保留消息行原入口。深色问题根因是聊天/过程面板/思考详情多处纯黑 `#000000`，黑色遮罩叠黑底无区分；思考详情固定 90% 高度且内容 fillMaxSize，短内容留下大片空区。建议局部提高过程面板暗色层级、思考正文用独立略亮承载面，并让短思考按内容收缩、长文维持有上限滚动；浅色与其他抽屉不变。报告：`shared/research/process-drawer-usability-1128/REPORT.md`。无真机截图/视觉验证，未改代码或设置。
+
+<!-- 2026-11-28 21:08:13 -->
+## 2026-11-28 冗余/复用四批施工 + 并集验证完成
+
+用户授权四批全做（接受 Anthropic 缓存升级后一次重拉；旧 onboarding 不恢复）。前三支独立同 SHA CI：`refactor/reuse-basics-1128@f0e64260` run #3598/46136518850；`refactor/anthropic-cache-reuse-1128@a46d3707` #3597/46136398001；`refactor/retire-onboarding-1128@a8f52ca1` #3599/46137309980。第四支 `refactor/retire-legacy-pipeline-1128b@f0e94028` #3604/46144176290 同 SHA 全绿。四支无合 main。
+独立集成 `integration/redundancy-reuse-1128@d1127fffb249a73a74ea7e9ecc4bf803245896ad`：首轮 #3605 因 Anthropic cache reuse test 缺 shared fallback import 编译失败；并集补 import 后 #3606/46146553834 全绿：unit-tests 10,948 PASSED/0 FAILED/4 SKIPPED，lint/build-apk/scan success，`Summary: 122 passed, 0 failed`，`ALL 415 CASES PASS`，`releaseRuntimeClasspath` 证明 okhttp-sse/mikepenz markdown 目标依赖移除。Publish 步骤 skipped（非 main），APK 未装。并集 diff 65 files +996/-7914，clean。main 保持 dc8501a21。最终总结 `shared/research/rikka-reuse-1128/FINAL-SUMMARY.md`，详细门与 CI `LEGACY-REPORT.md`。下一步待用户单独决定是否批准合入 main；不自动合并。
+
+<!-- 2026-11-28 21:37:29 -->
+## 执行过程双击与三级暗色方案（取代21:01早期建议，待审阅未施工）
+
+用户否决底部胶囊/常驻入口及短思考按内容收缩。确认：聊天内容任意普通区域（助手/用户文字、空白）双击直接开最近可展示过程，非只空白/非只最新消息；排除链接/行内代码复制/媒体/按钮等特殊点击点，保留单击、长按选择/菜单和滚动。用户特别强调三级层级：聊天→从顶向下的过程父抽屉→从底向上的思考详情，每相邻层都须区分，不能父子同色仅靠遮罩。尺寸、思考内容、手势与返回保留；浅色不变。现行规格 `shared/research/process-drawer-usability-1128/SPEC.md`，早期REPORT标过时。源码陷阱：用户气泡detectTapGestures(onLongPress)消费普通down/up；Markdown含URL段全段tap detector会吞普通字，根节点简单按consumed排除会违约，需局部适配真实点位。未改代码/CI/设备，色阶候选未真机验收。
+
+<!-- 2026-11-28 21:41:05 -->
+## 2026-11-28 四支集成独立审查与构建修补
+
+用户授权有问题仅处理、先报告不合 main。独立克隆核四个来源均为祖先、65 文件并集无漏项，唯一生产交叉是 AnthropicModelsApi 继续共享回退且缓存逻辑未被合并覆盖。发现旧 #3606 虽绿，`compileDebugAndroidTestKotlin` 实际执行挂在公共 `preBuild` 的 Release 依赖检查；只改 app/build.gradle.kts 挂到 `preReleaseBuild`（+2/-1），仅快进推 `integration/redundancy-reuse-1128@d7ac323e07ccc83494016a0eaf74349e3cd90727`。同 SHA CI #3607/run46149161662 五 job 绿，10,948 JVM pass/0 fail/1 skip，122 门/415 夹具全过。真实日志 A/B：Debug 原执行 1 次→0，lintDebug 同样不执行，Release 单测及 assembleRelease 各执行 1 次且退役依赖仍不在 releaseRuntimeClasspath。独立本地真实 Kotlin+MockWebServer 86/86；引导替代写保护 79 臂通过。main dc8501a21 和四来源 refs 不动，正式标签/Publish skipped，未装或真机验收。报告 `shared/work/review-redundancy-integration-1128/REPORT.md`，`evidence/ci-verdict.json` 和 `tree-audit.json`。可复用判据：变体专属 Gradle 校验不能挂共享 preBuild；验真看两种变体实际 task 日志，不看 CI 颜色。
+
+<!-- 2026-11-28 21:59:03 -->
+## 全域双击开过程复评：建议不立项（取代前案待施工状态）
+
+用户认为全域双击牵连多、像之前模式争用，倾向不做，要求风险价值评估。回源dc8501a21证用户气泡onLongPress detector消费普通down/up、MdText混合链接段整段detector、根已有选择和关菜单触点观察；尊重consumed会漏普通文字，忽略则难排特殊点，旧方案要协调/改现有触摸协议。结论不是必然冲突/不能量概率，但便利收益局部、风险面涉及高频读点选滚，建议本轮不立项。指出此前“局部薄适配”低估共享扇出、能实现≠值得做。深色三级容器修正独立保留待授权。EVALUATION.md已落shared/research/process-drawer-usability-1128，SPEC标ON HOLD；backlog §1128-CHAT-DOUBLE-TAP登记触发条件/方案/理由。不改生产/CI/设备，用户尚非永久否决。
+
+<!-- 2026-11-28 22:03:14 -->
+## 抽屉对齐收缩为仅深色三级层次
+
+用户明确“双击弹出执行过程暂时先搁置”，当前只对齐抽屉颜色/对比度，未授权施工。COLOR-SPEC.md已落shared/research/process-drawer-usability-1128：聊天原黑→顶部过程Low候选#1C1C1E→底部思考High候选#2C2C2E，两条相邻边分别区分、遮罩仅辅助，具体色需低亮度实机验收。浅色/其它抽屉/尺寸方向/正文间距/手势/跟随返回全不变，不加卡片/入口/开关。SPEC已标用户明确搁置并指向纯配色稿；零生产/CI/设备变更。
+
+<!-- 2026-11-28 22:34:23 -->
+## 仅深色抽屉配色已派发（用户授权）
+
+用户“把这个任务安排出去吧”后已派1个真实异步施工会话，已回读确认TASK.md送达并被读取。任务书 `shared/work/process-sheet-colors-1128/TASK.md`，会话元数据同目录session.json；独立repo/branch fix/process-sheet-colors-1128。只深色聊天→顶部过程Low→底部思考High三级容器，双击搁置，所有交互/尺寸/内容/浅色不动。交同SHA分支CI绿、签名试用APK与REPORT.md即停，不合main、不正式发布、不安装。派发发现main已由另一合并会话推进7a63d4e，三个目标文件与旧调查基线无diff；要求施工先取远端最新main冻结自己的base，不用过期rk-main当权威。报告路径同目录REPORT.md，视觉效果待用户真机验收。
+
+<!-- 2026-11-28 22:42:21 -->
+## 2026-11-28 冗余复用四批合并、发布 +3609
+
+用户授权合并前按技能复核、有问题先处理。三会话＋主会话分段复核累计 65 文件，最终 10,326 diff 行，八项证据 `shared/work/review-redundancy-integration-1128/premerge/PREMERGE.md`（含机械全文；本机 scan exit=3 是仓库主动拒绝全量，同 SHA 用云端）。回退接线原测试只验证 import/调用存在，两家各改错端点布尔量或 HTTP 码仍假绿；测试补丁 `a4d16cf64285cd42f0b0bb9700bde119cae288c2` 唯一改 MetaR3B08WiringTest，11/11 且四臂原全绿→新各一红。真实源码独立 JVM 86/86。另三条 P2 无当前生产影响，登记 `backlog.md §1128-REDUNDANCY-TEST-EDGES`。
+分支 #3608/run46153138633、同树 PR 扫描 #22/run46153136171 全绿后，PR #20 双亲合入 `main@7a63d4eabfe8546f13140d9a5ef47c6a40aeecd9`，两亲 dc8501a21/a4d16cf，树43bc9ddb与已测分支完全一致。main #3609/run46154718545 五 job 全绿，122 门/415 夹具，以及主干附加扫描 #35/run46154718472 通过。实际 JUnit 为 10,948 pass/0 fail/1 skip；裸匹配 ` > .* SKIPPED` 会把另外三条 `> Task :... SKIPPED` 算进来，按事件排除 Gradle task。两个正式发布步骤均真 success；android-latest 指同一 SHA；+3609/220003609 arm64，APK 15103454 B、SHA256 `f7464c92e1a455f52484a33d05d1fed7dd2c75442540a851fb67b334ec5464e7` 与资产一致，v2 签名/证书和旧正式包一致。全部 10 条非主干引用 compare ahead=0，未删（未获删除确认），未装机或做真机验收。收口 `shared/work/review-redundancy-integration-1128/FINAL.md`。
+
+<!-- 2026-11-28 23:10:13 -->
+## 深色三级抽屉配色交付（分支绿，未合 main）
+
+用户授权仅做执行过程/思考详情深色三级容器，双击仍搁置。独立 clone `shared/work/process-sheet-colors-1128/repo`，base 取远端最新 main `7a63d4eabfe8546f13140d9a5ef47c6a40aeecd9`（未用过期 rk-main 当权威），分支 `fix/process-sheet-colors-1128@7e1de13ad0c44a243366f4657f783b17f0f05bb6`。
+
+改动 4 文件 +85/−2，生产仅 **+6/−2**：`TopChatSheet.kt` 父容器 `if (ChatColors.isDark) MaterialTheme.colorScheme.surfaceContainerLow else ChatColors.background`；`StandardChatSheet.kt` 新增可选 `containerColor: Color = ChatColors.background`（放 content 前保尾随 lambda）并转发；`ChatProcessUI.kt` 唯一思考调用显式传暗 High / 浅原背景。阶梯停在第 4 级（用既有 Low #1C1C1E / High #2C2C2E，不造配置/主题层）。暗色判定用 `ChatColors.isDark`（与 MinisTheme 同一个 darkTheme 变量选 palette 与 colorScheme），不引入 `isSystemInDarkTheme`，避免应用内主题与系统主题错配。
+
+验证：探针把三处颜色改动反向还原后与基线 blob **逐字节相同**（证明除颜色+import 外零漂移，含布局/手势/语义）；17 项接线+亮度证据（三级相对亮度 0→0.0117→0.0253 严格递增，正文对比 21/17/13.9）；真实源码 kotlinc+JUnit 24 例 OK（新增 5 + Ux 16 + Follow 3）；5 臂变异各精确 1 红、字节哈希还原；定向门 `chat_ui_interaction_check` / `thinking_wiring_guard` 2/2 GREEN（gate_run 自动定向命中 0 道——122 门无门锚这三个文件）。
+
+CI：#3610 首轮 **build-apk 环境红**（Maven Central 对既有 `sh.calvin.reorderable:reorderable-android:2.4.0` 返回 429、jitpack 401；同轮 scan/unit/lint 全绿，事后同 URL 200）→ 等 run 结束再**同提交重派**，未改依赖/构建文件。#3611/46156949376 同 SHA 五 job success，122 门 0 失败、夹具按机制跳过（未动 scripts/scan）、单测 10,953 PASSED/0 FAILED/1 SKIPPED（跳过是既有 ComposerLiveSourceTest；另 3 条 SKIPPED 是 Gradle task）、publish 两步真 skipped。APK `artifacts/RikkaMinis-process-colors-3611.apk` 15,103,686 B sha256 221f2e8b…，220003611/arm64，apksig v2 PASS，证书 addfd7c6… 与正式 +3609 包相同；main/tag/Release 均未变。
+
+未验证：低亮度真机观感、instrumentation 未执行（仅编译）、R8 后像素。已知登记：思考行蓝字在 High 面 3.60:1、工具胶囊 1.05:1（既有设计，禁改布局故不动）。报告 `shared/work/process-sheet-colors-1128/REPORT.md`，证据在同目录 evidence/（两轮 CI 日志分目录留档）。
+
+## 2026-11-29
+
+<!-- 2026-11-29 00:05:23 -->
+## 深色三级抽屉独立复核→合 main +3612
+
+用户明确真机验收符合预期，授权完整流程复核无问题即合并。独立 clone `shared/work/review-process-colors-1128/repo`，147 行/4 文件全读；生产 +6/−2，三文件颜色逆向后与基线逐字节相同，枚举 Standard 7 个生产调用仅思考覆盖 1、Top 仅过程 1。独立真实源码值流 10 断言：基线恰 2 条深色红→新 10/10，24 个关联 JUnit 重跑通过、3 局部门绿；完整 verify 机械输出原样留档（exit1 仅本地全量保护 scan exit3，未绕过，以同 SHA 云端122门补足）。无产品/测试补丁。
+PR #21 合并前扫描 #23/run46161315652 真跑122门/415夹具通过、候选树与验收分支同；双亲 merge `011ca1ae4fa4052851921a1e31cb6ae3d5149e7a`（父7a63d4ea、7e1de13a），tree ad1433d9 与绿支逐字相同。本地审查clone main干净。main #3612/run46162114829 五job success，实际JUnit10,953pass/0fail/1既有skip，122门绿、build夹具按机制跳过；正式两发布步骤真success、tag同SHA。APK +3612/220003612 arm64 v2签名有效且同正式证书，asset805134620/15103682B，SHA256 fac17090eb17ae0f45f1e79fc902835aa25f3c3066f539ee2db00cf3507b7782 与资产/附件一致。`REPORT.md`、`FINAL.md`、`evidence/final-state.json`在审查目录；未安装/改设置，instrumentation仅编译。全量11条非main ref均ahead0，删除未另行确认故保留。
+取证过程：GitHub传输复用gh_ci既有curl客户端；PR夹具实际汇总前有✅，先看原行再定正则，不能把匹配失败当夹具没跑。全量fetch首轮超时，独立clone已有目标对象，先API/ls-remote验证；收口将审查clone fetch范围收窄至main后成功，无改代理变量。
+
+<!-- 2026-11-29 14:17:35 -->
+## 2026-11-29 任务完成后偶发跳位：只读调查
+
+用户报整体任务结束时从阅读位置跳走，疑似落到最后提示词；仅授权调查。设备只读确认+3612/220003612，安装11-29 00:24:20；调查main本地=远端011ca1ae4fa4052851921a1e31cb6ae3d5149e7a、dirty=0。根因候选已获强证：ChatScreen:3315的LaunchedEffect(messages)捕获flowOf旧占位快照，combine实时streamingById并sample80ms；ChatPromptAndTools:1153先写正式_messages再清delta，但旧effect替换前可采到旧占位+空delta，mergeStreamingOverlay直接返回旧空消息。真实模型/整份FlatItems/终态发布/drain/uiMessages声明+正式协程1.9.0回放5/5：正常/单条drain/全drain均1073→0→1073、key不变；仅避开采样相位无空帧。不是完整Android UI复现。
+真机历史纯净锚定证据：11-29 00:05:37.613 chars0/live→.626高176→.745 chars1073/final→.788高2600；11-28 23:10:21.444 chars0/live→.458高176→.556 chars1892/final→.571高3786。两现场早于当前安装，相关6文件从7a63d4ea/7e1de13a至main无diff，不能冒称+3612现场。Foundation LazyListMeasure:240-262证高度骤减会向前夹紧回填，SIMPLE_FOLLOW在not-streaming停止；这高置信解释跳位，但无用户那一次前后视口/目标ID，未证明精确落最后提示词。建议修读端一致性交接，不加延迟强制回底；未改产品、开分支、推送、CI、安装或设置。报告及可重跑证据shared/research/completion-scroll-jump-1129/REPORT.md、run.sh、evidence/jvm/junit.log。
+
+<!-- 2026-11-29 14:22:50 -->
+## 2026-11-29 完成后聊天跳位已派发
+
+用户确认对已证实的流式→终态交接空帧安排修复。单一真实异步施工会话 `***UUID***`，已回读确认开局消息入史、任务书与原调查报告实际被读取。任务书 `shared/work/completion-scroll-fix-1129/TASK.md`，回执 dispatch.json / delivery.json；独立 repo、`fix/completion-scroll-jump-1129`，派发时 main `011ca1ae4fa4052851921a1e31cb6ae3d5149e7a`，开工再核。修共享数据交接，不强制滚动、不改随动或抽屉行为；要求真实接线修前红/修后绿及同族回归。交同提交分支 CI 绿、签名试用 APK、同目录 REPORT.md 即停，不合 main、不发布、不安装、不改设置。派发时尚无修复结果。
+
+<!-- 2026-11-29 14:30:45 -->
+## 聊天区左滑开执行过程可行性（只调研，未授权施工）
+
+用户提出单手难够状态条，要左右滑入口对称，原点击不动。核远端 main `011ca1ae4fa4052851921a1e31cb6ae3d5149e7a`、真机 +3612 base.apk 同 SHA256，手势导航开启。Material3 1.3.2 ModalNavigationDrawer 只有 start/LTR 左侧，Foundation 1.9.1 双向先消费过 slop 再钳位，历史关着向左不动也占手势；不能简单套 RTL 第二抽屉或靠 confirmStateChange 仲裁。
+推荐：消息视口内层 Main 在子控件后、历史外层前，仅认领明显左向未消费的移动，真实抬手够量才写原 `processMessageId`、开原顶部 ChatProcessSheet。历史右滑/状态条点击/系统边缘返回/原面板配色跟随与详情不动。不加右侧壳或可见入口；候选取已加载当前会话最近有可见过程的助手轮（合并流式、复用思考过滤），无目标或折叠关时不动作。左右开关、取消、输入区、短滑、横滚旧行为需 Android 实机验证；右侧跟指是另规格，非同样低改动。
+`shared/research/process-swipe-1129/PLAN.md` 与 `probe.log`：真实 Compose 类型/阈值及锚点切片＋生产过滤/流式回放 14/14；不是 Android 触摸分发测试。结合用户摩擦开始评估，入口独立频次未量；未写生产/分支/CI/装机/设置。
+
+<!-- 2026-11-29 15:00:23 -->
+## 左滑执行过程已确认 A 并派发
+
+用户中途补齐内容范围并选择 A（单轮快捷，不做全会话过程时间线），再次授权派发。单一真实异步施工会话 `***UUID***`，send Running 且回读已见任务书实际读取；没有重复派发。任务 `/var/minis/shared/work/process-swipe-1129/TASK.md`，独立 clone、branch `feat/process-swipe-1129`，dispatch.json/delivery.json 同目录。
+新口径取代调研默认：当前运行轮/结束后最近轮，当前轮无可见工具/思考暂不开且不回退旧轮；正文留聊天，工具思考/详情/跟随原样，旧点击和历史右滑不动。任务书要求用真实轮次标识，区分排队提示与当前轮，滑动期间换轮取消；原探针中向前回退的案例已标过时。相邻 completion-scroll 修复也改 ChatScreen，串行节点：相邻报告 DONE/代码冻结前不写 ChatScreen，只做独立新适配与测试；互不写 clone，不 cherry-pick/收口相邻任务。交同 SHA 分支 CI 绿+已核签名试用 APK+REPORT.md 即停，不合 main、不发布、不安装/改设置。派发时最新 main 仍 `011ca1ae4fa4052851921a1e31cb6ae3d5149e7a`；此时无实现结果。
+
+<!-- 2026-11-29 15:20:13 -->
+## 模型等待五分钟：系统服务交接丢受理，非最新抽屉回归
+
+用户仅授权调查“刚才等响应四五分钟”。+3612安装APK哈希=正式包fac17090…；main011ca1ae。关键现场14:54:31.636新offload→系统.654 Failed delivering service starts/DeadObjectException→.656旧worker598死亡，直到14:59:38.583用户换模型重跑/.695新起4050才恢复，约307s；另14:42:18→14:51:15约537s同形。SIGNALED/status9不能证明selfReap而非系统；未拿完整run私有账本。真实ChatStreamOffloadHandler无首次beat继续等，无独立启动期限；当前generation30min、slots12加queueExtension，最坏可等60min。真实425–473分支JVM5特征绿，独立“未受理307s应收敛”需求1预期红（不是修后绿/Binder端到端）。11/24→HEAD七关键链文件逐字同；无beat分支与11/19旧快照逐字同。11/22回收代际/process-scope修复可能改变时点但无旧版A/B，不断言整周无回归。报告shared/research/model-wait-1129/REPORT.md；backlog §1129-WORKER-START-LOST待用户授权窄修，需未受理独立有界+同run幂等/取消/迟到见证，不砍长生成或盲重发。未改产品/分支/CI/设备设置。
+
+<!-- 2026-11-29 15:20:59 -->
+## 整体任务完成跳位修复交付（分支绿，未合main）
+
+执行TASK completion-scroll-fix-1129，独立clone base远端main011ca1ae4fa4052851921a1e31cb6ae3d5149e7a；分支fix/completion-scroll-jump-1129@3748ffbd1f6a84c441b53b69d0b7b5f796bbc816。4文件+265/-24，生产+81/-24：采样仅唤醒，在原conflate.sample80后同步读_messages/cap/delta/epoch；ChatRenderReader只缓存canonical可见投影（raw/cap/threshold全失效），无保留live/无delay/无改随动；过程抽屉同族读者共用。原写端/overlay/聚合/follow/过程UI逐字不变。
+证据：修前真实生产终态/单条/全量drain5例复现1073→0→1073；修后随仓12新+16聚合+27follow=55/55，实际写端/读端切片5/5；恢复旧闭包行为55例中9行为红（六交接明确空占位）、SHA字节还原后55绿；wiring10/10；定向18门0fail。
+CI build-apk#3613/run46236100578 attempt1同SHA五job success，10965PASSED/0FAILED/1既有skip；12新例逐条PASSED；122门绿，扫描夹具因untouched跳过、instrumentation仅编译。publish正式两步skipped；main/tag仍011ca1a。APK+3613/220003613 arm64 15104798B sha256 0a38e5ca6a057b63a9a62c688cd50869c9425d93ec9890ec993d1ff670633713；apksig v2有效、正式+3612同证书；施工artifacts及本会话attachments。报告shared/work/completion-scroll-fix-1129/REPORT.md STATUS:DONE。未合并/删分支/安装/改设置，物理像素及真机体验未验。
+
+<!-- 2026-11-29 15:22:44 -->
+## 长等待处理意见：运行时受理期限可调，仍在对齐方案
+
+用户问打算怎么处理，倾向把本次问题作为Agent运行时能力纳入可调部分；当前是征求意见，不等于授权施工/派发/改设置。已查现有runtime只有generation/firstChunk/direct-proxy/providerSlots/queueAdmission，没有worker启动受理期限。建议区分正确性（同run单次执行、取消/迟到、投递失败有界恢复）与策略（受理确认等待秒数）；只加一个受理期限参数复用既有运行时页/minis-config，默认候选15s需冷启动测量校准，不把网络90s或生成30min改短，不提供关闭保障或无限重试。
+
+<!-- 2026-11-29 15:47:19 -->
+## 模型服务受理超时已校准并派发施工
+
+用户授权默认/分区研究后派出。+3612 单台真机 14:19–15:28 的系统 startService 派发与同 PID 首个请求线程配对，15 个可闭合冷启动 111–231ms、P50 145ms；41 次进程启动有 26 条缺入口/并发歧义未计，不能外推设备尾部。定默认15秒，5–60整数秒不可关闭，现有「Agent 运行时 → 运行时限制 → 网络与 worker」首项（生成硬墙前），仅对新逻辑请求拍快照，不计接单后排队/网络/生成。原期限内同 run 最多一次已证明幂等的恢复，否则明确报错，禁止外层重试/回退加新预算。决策与脚本 `shared/research/model-wait-1129/{ACCEPT-DECISION.md,accept-calibration.json,calibrate_accept.py}`。独立实际会话 `***UUID***` 已回读任务书，`shared/work/model-worker-accept-1129/{TASK.md,dispatch.json,delivery.json}`，`fix/model-worker-accept-1129`，派发基线远端 main `011ca1ae4fa4052851921a1e31cb6ae3d5149e7a`。验接单/迟到/取消/双投递及设置真实读回，交同 SHA CI 绿、签名试用 APK、REPORT 即停；不合、不发、不装、不改现行设置，派发时无实现结果。
+
+<!-- 2026-11-29 15:49:00 -->
+## 模型服务受理期限施工规格更新
+
+在 model-worker-accept-1129 独立施工会话中，用户明确将默认受理期限从15秒改为30秒。已在TASK.md首屏记录覆盖规则；5–60秒整数范围、不可关闭、网络与worker首项及其它规格不变。原15次冷启动历史校准数据不改。分支已从远端main011ca1ae冻结，尚未实现/CI。
+
+<!-- 2026-11-29 15:52:22 -->
+## 接单空等缺口追溯：起于8/22自回收+8/23心跳换proc，非UI回归
+
+逐提交追溯（旧包路径 com.openminis 才可见早于9/9历史）：①8/17 a91afa2a4 聊天流式 offload 依赖文件+startService；②8/22 c09e164ab quiescent-reap 让 worker 用完即退——派发撞退出的前提成立（此前worker常驻）；③8/23 0a57f8eff TF-J2 用心跳替换 /proc 判死：改造前 probeLiveness 读 /proc，MISSING或身份不符均判 DEAD（首块前死亡5秒内可判死重试），改造后 beatPresent=false 被当 still starting，继续等30分钟生成预算；两版共有盲区=worker.pid不存在时 UNKNOWN。故缺口年龄约3个月，8/23 严重度上一档。为什么久未暴露：毫秒级投递竞态、系统丢 start、客户端无"已派发未受理"计数、用户重试即恢复。今日暴露放大：14点整小时124次派发，3次丢单(14:42:18/14:52:50/14:54:31)集中在12分钟；换代密度11/27 36/489=7.4%、11/28 228/1328=17.2%、11/29 34/344=9.9%。排除UI根因：dda2173只退役渲染、f0e9402只改liveness_audit.py+一个测试；f720a5a仅在折叠ON时关掉聊天记录内的等待条，折叠状态行ChatProcessUI.kt:170仍显示"等待响应中—N秒"。11/21-22回收修复改退出时点，但11/27与11/29换代密度接近，无证据说明变密。边界：仅3天日志，不能证明更早未发生；SIGKILL归属仍未定。证据 handler-pre-J2.kt/handler-post-J2.kt/file-history*.json，REPORT.md §8。
+
+<!-- 2026-11-29 15:56:41 -->
+## 接单空等其实一直发生：1分钟级卡顿被正常慢首包吞没
+
+用户问"之前是没受影响还是没察觉"，数据结论=没察觉。三天同形静默(派发后无完成记录)且>60s：11/27 3次(80–93s)、11/28 3次(64–92s)、11/29 5次(307/537s等)。同期正常firstContent分布：11/27 p99=101s、21次≥60s、最长146s；11/28 40次≥60s、最长123s；11/29 4次≥60s、最长89s——60–90s丢单与合法中转排队不可分辨。反直觉点：11/29延迟分布比前两天"更健康"，因为丢单不产生first-content行⇒只看慢分布永远发现不了。历史同族投诉：9/20报"卡死很长时间出不来"(2分33秒)归因看门狗饿死；8/23类似归因SSE首行无界等待，从未算"派发没被接住"。今天三次丢单14:42:18/14:52:50/14:54:31挤在12分钟，那小时124次派发⇒抽样次数骤增。边界：以全局下一事件计可能低估；前两日只是同形候选非同一路径。推论：修完必须让"没接住"可单独观测，不能只调小默认值。REPORT.md §9。
+
+<!-- 2026-11-29 16:03:12 -->
+## 2026-11-29 左滑打开当前执行轮 分支交付（+3617，未合 main）
+
+
+用户确认 A 单轮后施工：`feat/process-swipe-1129@a86ae00302bf155202173c7d92610af98b9855f2`，base `011ca1ae`（远端起止两次 ls-remote 均同），独立 clone `shared/work/process-swipe-1129/repo`。
+
+**串行节点遵守**：相邻 completion-scroll 修复先报 `STATUS: DONE`（HEAD `3748ffbd`、树干净）后才首次写 `ChatScreen.kt`；只 fetch 其对象读最终 diff，未 cherry-pick/合并。接缝：相邻改 `mergedMessages` 与 3343/3357 采样读端，本支两处一行未动，只在 3777 视口外层加 `Box(Modifier.processSwipe(...))`。`evidence/SEAMS.md`。
+
+**实现**：新文件 `ChatProcessSwipe.kt`（136 行）= 单轮选择 `processSwipeRoundIndex/Message` + 纯状态 `ProcessSwipeDrag` + 历史关闭锚点守卫 `ProcessSwipeHistoryGate` + `Modifier.processSwipe`（`awaitEachGesture`；Main 让孩子先消费移动；Initial 只读分真实 UP/CANCEL；横轴过 slop 且横向≥1.5×竖向才认领；56dp 真抬手）。`ChatScreen` +62/−1：4 import、门控装配、原 `Box` 加 modifier。2 个测试文件 +308。
+
+**判据**：运行中只认 `isStreaming` 助手；结束只认最新一轮；排队用户 `isQueued` 不算轮次；纯文字/关闭思考/无工具不开且不回退。身份 = `session+streamEpoch+assistantId`，起手/认领/抬手各查；另以 canonical 内存 list 尾轮 id 反证，堵住「新轮已进内存但界面未重组」那一帧。结构索引 `remember(messages)`，不逐 token 重扫。
+
+**证据**：L1 `OK (27 tests)`；L2 隔离快照三臂 5/1/8 红且源 sha256 复原；L3 wiring 12/12 + 9 相邻文件 sha256 同基线；gate_run 12/12；CI #3617/46239180535 五 job success，21 条新用例真跑 PASSED、`Summary: 122 passed, 0 failed`、夹具因 `scripts/scan` untouched 跳过、compileDebugAndroidTestKotlin 只编译；APK 15,108,186 B sha256 `f3e1bc94…7312f`，220003617/arm64/v2/正式证书 `addfd7c6…`。
+
+**可复用教训**：
+- Compose `WindowInsets.getLeft/getRight` 必须传 `layoutDirection`（#3614 编译红，本地无 android.jar 看不到）。
+- 「最新轮身份」不能只看已渲染快照：`uiMessages` 是异步投影，新 user/占位已进 `_messages` 而界面未重组时，旧快照仍可被当成当前轮 → 提交前用 canonical 尾轮 id 反证。
+- 第一次写 `ChatScreen.kt` 前必须核相邻报告的 `STATUS:`（不是会话消息转述）+ HEAD + 工作树干净三件。
+- 分支 CI 必须手动 dispatch；`grep -c FAILED` 会命中用例名里的 FAILED，判读要看整行。
+
+未合 main、未发 Release、未装设备、未改设置。
+
+<!-- 2026-11-29 16:04:20 -->
+## 自启动关闭放大接单空等；默认受理超时改30秒（用户拍板）
+
+用户发现关掉系统「自启动」后卡顿更频繁，核实吻合：ModelExecutionService 全部 START_NOT_STICKY，系统永不重启，唯一复活=下一次 startService；今天 exit-info 17次退出中16次 SIGNALED/9 且无 Killing 行=应用自回收。正常时系统日志显示 died→25–1100ms 后 Start proc，即下一次 start 拉起。失效形态 15:53:21.013 start 已投递到 pid 28206，11ms 后该进程退出，请求被吞，直到 15:55:52 用户发消息才起 28545，空等 2分31秒。推断（未逐条归属）：关自启动后 MIUI 后台拉起更严、清理/冻结更频繁（15:34:58 LockScreenClean、15:49:42 OneKeyClean、frozen apps error -74 不带包名）。短期缓解=重新打开自启动；根治=客户端期限+前台重派并核受理+worker 回收前复查未受理 run 目录，不得依赖系统重启。默认值经用户拍板 **30 秒**（范围5–60、整数、不可关闭），≈实测冷启动最大231ms的130倍；代价比15s多等约15秒，仍远低于合法慢首包146s。已撤回此前误发的15秒"更正"，TASK-BODY/ACCEPT-DECISION 同步；施工会话已确认。REPORT §10。
+
+<!-- 2026-11-29 16:41:52 -->
+## 最便宜优先整套退役调查完成（仅方案，未施工）
+
+用户最终范围：砍掉模型组 cheapestFirst 及当初为它引入的成本档位/成员右侧三点菜单附属功能，要求连根拔除；同时采官方添加按钮上移到成员列表之后、会话默认值之前。未授权实际施工。
+固定远端 main 011ca1ae4fa4052851921a1e31cb6ae3d5149e7a；本地 rk-main 工作树仍旧 dc8501a21且干净，调查全部 git cat-file/grep 固定SHA，未checkout。官方 main 1a71df0f 原文已取并哈希一致。该功能只按全局 ModelEntry.costTier 手工0–3排序，非真实价格；两处成本行为 GroupRouter.select/fallbackOrder，菜单成本项不限当前组策略。只读当前3组均fallback。
+报告 shared/research/retire-cheapest-first-1129/REPORT.md（STATUS INVESTIGATION COMPLETE / NOT IMPLEMENTED）+ references.txt(220行/33文件)/snapshot/baseline。推荐整删 enum/路由成本分支/CostTier UI/全局字段/Entity列/双向映射/备份导入导出/CLI RPC允许值/七语言/专属测试门；v11→v12正式重建模型表删cost_tier保其他列/索引/FK，历史6→7迁移保留；旧策略→fallback，不暗自按旧成本重排成员，保会话lastEntryId。JSON mirror+DB+hash需统一回写；旧文件仅导入时兼容。三点删档位后只剩移除，建议改直接移除图标复用原确认弹窗（尚待方案决定）；不误删全局entry。保顺序回退/负载均衡/429冷却/5xx熔断/语音/压缩/长按及无障碍调序，不碰worker受理超时。
+实跑：真实完整模型/路由/Entity/mapping+逐字backup组seam JUnit65/65；仅研究复制件删enum/字段/映射后真实serializer/DB旧值/backup兼容7/7；内存SQLite候选迁移10/10含不可读blob保留/外键CASCADE/索引/回滚。非Android Room schema验证/真机，未改产品/设置/DB/分支/CI/安装。
+
+<!-- 2026-11-29 16:45:30 -->
+## 最便宜优先整套退役已派施工（用户授权）
+
+用户「把任务安排出去吧」后，生成标准任务书并派1个真实异步会话 ***UUID***，CLI返回Running；回读已确认TASK.md完整读取及开工工具活动，无重复派发。任务 shared/work/retire-cheapest-first-1129/TASK.md（BODY/prepare_dispatch.py/dispatch.json/delivery.json同目录），独立clone repo、refactor/retire-cheapest-first-1129，派发远端main仍011ca1ae4fa4052851921a1e31cb6ae3d5149e7a，开工重核。
+授权范围：整删cheapestFirst+全局costTier/DB列/路由/备份导入导出/CLI RPC/七语言/专属测试门；正式迁移旧策略→fallback保原成员顺序，DB+mirror+hash一致；成员三点改直接移除图标复用确认，只移出本组；添加按钮在成员列表后/会话默认值前。保护负载均衡/回退/冷却熔断/语音/排序和其他元数据。
+单会话完整交付不再派下级；相邻worker受理期限任务语义禁改，七套strings仅删成本键；ChatScreen/ConfigBuiltins/offload/其他clone禁碰，不cherry-pick其他任务。分支最后代码SHA CI绿+核签名试用APK+首屏STATUS报告即停，不合main/发布/删分支/安装/改现行设置与用户DB。派发时尚无实现与CI结果。
+
+<!-- 2026-11-29 19:01:14 -->
+## 最便宜优先整套退役交付完成（分支绿 + APK 验签）
+
+
+接续上一 BLOCKED 会话，保留全部 dirty 修改（`evidence/resume.diff` 快照）后完成交付。
+`refactor/retire-cheapest-first-1129@e24247c738e9ce944a309ef956123cff4813cd39`，base `011ca1ae4fa4052851921a1e31cb6ae3d5149e7a`；37 文件 +438/−498，3 个提交。
+
+**实现**：RoutingStrategy 只剩 fallback/loadBalance；删 GroupRouter 成本分支/`costTierOf`、ModelEntry/Entity/双向映射/导出导入/OpenMinis 透传成本键；成员三点改直接删除图标复用原确认（只移出本组）；添加模型按钮在成员列表后、会话默认值前；`GroupsCollection.parseWritableStrategy` + Debug `parseStrategy` 统一严格拒绝旧值（create 不再静默 fallback）；八语言各删 8 个成本键，其余键逐字节相同。**迁移 11→12**：建新表→显式列复制（不 decode blob）→drop→rename→重建索引/CASCADE→仅 `cheapestFirst→fallback`；历史 6→7 保留；启动加载时若镜像仍含旧键，经 `persistToDbAndMirror` 归一一次，失败不外抛、不覆盖真实配置。
+
+**证据**：本地 234/234（25 真实生产文件 + 16 既有测试类 + 逐字接缝：loadConfigSuspending/persistToDbAndMirror、exportInstanceJSON/parseImportedModelEntries、8 例启动故障重启）；迁移 37 项（含逐级 1→12 链、回滚、blob 保真、FK/索引）；wiring 17/17；定向门 25/25；三守卫 selftest PASS；i18n ALL CLEAN。**L2 九臂隔离负控全部按预注册集合变红**，772 个 production 文件 sha256 前后一致；另加长按测试臂（新树 19/19 绿、旧菜单 1 红）。
+
+**CI** #3622/46248616213 同 SHA 五 job success，10,956 passed/0 failed/1 skipped，122 门，`ALL 415 CASES PASS`（本轮改了 scripts/scan，夹具真跑），publish 两步 skipped；main 与 android-latest 仍 011ca1ae。首轮 #3621 因旧 `LongPressOrderTest:186` 强断言 `MoreVert` 失败——只换该断言为删除图标+原确认入口（+4/−1），其余对齐/调序/无障碍断言全保留；原日志留档。
+
+**APK** `artifacts/RikkaMinis-retire-cost-3622.apk` 15,099,290 B sha256 `84ccb6c4…583f`，220003622/arm64-v8a，apksig v2 PASS，证书 `addfd7c6…8514` 与正式 +3612 相同；resources.arsc 双编码确认无 `Cheapest first`/`Cost tier`/`最便宜优先`，保留 Remove from group/Add Models/Load Balance。
+
+**教训**：负控第一轮预注册漏了「整页回滚/漏列必然连带」的失败项 → 判定器报不一致；不篡改观测，另建目录重新预注册后复跑才算有效见证。未合 main、未发布、未安装、未改设置；Android instrumentation 仅编译未执行。
+
+<!-- 2026-11-29 21:24:25 -->
+## 11-29 四支主控收口：并集 +3626，全量真绿，未合 main
+
+远端开工时 15 非主干 refs 中仅 4 个 ahead>0（其余 11 已合未删）：scroll 3748ffbd/#3613、swipe a86ae003/#3617、worker dbb78fa6/#3624、cost e24247c7/#3622，base main/tag 011ca1ae。独立 clone `shared/work/control-four-branches-1129/repo`，四个 `--no-ff` 保历史，原并集 65 路径：57 单源同 blob，ChatScreen+7 translations 8 接缝与独立补丁组合逐字相同。最终 `integration/1129-four-branches@1aa3e9558a845233d32d50d6e74682a51fd007ca` tree cd5791f6626d364346f63dde59eba7684e215022，67文件 +2376/-587。
+主控三处补修：①非流式同逻辑请求设定读一次；既有策略批准的新 run 有独立受理时钟，同 run 恢复不续期、全逻辑请求至多一次同 run 恢复；未受理超时禁止外层重派。修前3红→最终85 JVM绿。②v11→v12首启仅结构化移除旧镜像两字段+同步等价哈希，不重编码 Room 行（原会吞损坏/未知字段）；写哈希后中断凭结构投影识别等价旧镜像。修前4红→231绿；真实SQLite 37/37。③#3624/#3625 假绿：AGP mock PID=0/cache=null，真实 selfReap 误建相对 staging，mock kill 后 exitProcess(0) 提前退出，#3625只有6612测试且遗漏聊天类；隔离真实方法 A/B 证实。退出前要求有效 PID 与附着缓存，真路径仍持租约退出；修后原断点测试通过。可靠见证＝完整原日志数量+关键新旧用例过；成功退出码不能证明测试执行完。
+并集 #3626/run46266063662 同 SHA 五 job success，11,020 pass/0 fail/1 既有 skip，终态12与左滑21逐条，122 门与415夹具真跑，仪器仅编译。+3626/220003626 arm64 APK 15113718B，SHA256 20360a3d71bdaebd3dbf2f282485190ede303f9dc7b61d82be6b96c3a5be283e，v2证书与正式+3612一致，asset/artifact ***PHONE***。本机聊天并集82例；本机全量扫描主动拒绝 exit3，不绕过，凭同 SHA 云端。产物、报告、原日志与真机清单 `shared/work/control-four-branches-1129/{REPORT.md,TRY.md,artifacts,evidence}`。主干/正式标签仍011ca1ae/+3612，未删分支、未装机/改设置。真机优先有备份的测试环境，v12无v11反迁移，不以强降级作回退。
+
+<!-- 2026-11-29 22:44:35 -->
+## 11-29 四支并集独立复核、修压缩误回退、合 main +3628
+
+用户真机验收 +3626（设备 base.apk SHA256=候选20360a3d…283e）后授权有问题修、无问题合。独立 clone `shared/work/review-four-branches-1129/repo`，全量4542行逐文件、42符号调用点、四支65路径重算（57独占blob/8共享接缝独立组合）；本机聊天82、Worker85、备份配置231、真实SQLite37、跨JVM租约12例。卷入P1：自动压缩外墙30s能在受理30s同点或设60s时抢先触发，误记模型超时并换模型。真实生产派发轮询/取消/错误解码/压缩决定点+虚拟时钟，原版3红→最终8绿；按本次run回报/取消前补查接单，不改压缩墙/已接单回退/手动取消。可复用：并存外层墙与进程受理墙时，不能仅凭外层null推断远端慢，须对同一run观察受理并覆盖边界次序和外部取消。单补丁 `0deca63ffb7e94f37400c5384dc5913ab081a1d3`（7文件+58/-18），分支+#3627/46271679635完整真绿、APK已验；PR #22 新合并树扫描 #25/46271628331 122门/415夹具绿，实际树同候选。双亲合并 `d6ff025db79475a1233a6c02548d8598eb20e5bd`（父011ca1ae、0deca63；tree9a32ebec与绿树同），main #3628/46272985840 五 job 成功，11,020 pass/0 fail/1既有skip、122门/415夹具，附加扫描#36/46272985817真绿，正式发布两步实际执行，tag同main。+3628/220003628 arm64 v2，asset808707917/15,115,562B，SHA256 7922958299dbc284888b958a3a571ee568fbfa675c9619d1186b4f71fa01db30，与GitHub digest一致且同正式证书。`REPORT.md`/`FINAL.md`/`evidence/`在审查目录；本机全量扫描保护exit3未绕过，以同 SHA 云端补足。16非主干refs均ahead0留存；未装新包/改设置/数据，仪器只编译，用户实机只验+3626。
+
+<!-- 2026-11-29 23:03:11 -->
+## 11-29 合并后两项体验修正已派发
+
+用户试用合入主干后的 +3628 后，确认两个低风险 UI 问题：①执行过程状态行点击可打开但当前轮无工具/思考时左滑不开，要求两入口统一判据且不回退旧轮；②模型组成员右侧直接垃圾桶不美观，要求恢复上游样式的三点菜单，菜单仅有“从分组中移除”，复用现有确认弹窗，不恢复已退役成本体系。已取证主干 `d6ff025db79475a1233a6c02548d8598eb20e5bd`：左滑 `processSwipeMessage` 与点击条件不一致；合并前确有 `MoreVert + MinisMenu`。已生成任务书 `/var/minis/shared/work/process-entry-menu-1129/TASK.md`，派发真实异步会话 `***UUID***`，回读确认任务书已送达并读取；子代理仅改独立分支，禁止合 main/发布/安装/改设置。
+
+<!-- 2026-11-29 23:04:09 -->
+## 11-29 APK 体积增长只读调查完成
+
+固定main/tag d6ff025/+3628，10份真实release APK逐entry压缩字节对账、v2/非debug/arm64实际验真；六份历史artifact摘要已核，当前包digest同release。8/31 +1212 13,710,991B→最新15,115,562B，+1,404,571/+10.244%；DEX+909,934(64.8%)、res+345,437(24.6%)、assets+107,248、native+42,555。rootfs+2份jieba全十样本SHA256不变，不是缓存/开发档案/万条单测混包。ARSC+342,108，字符串池+225,288，string配置块+109,360，ID槽1581→1785；86语言配置含默认，ca翻译不变91条仍空索引+816B。AGP8.7.3/Kotlin2.1/Compose BOM相同，代码存活类6794→8432。坐实资源收缩从未开(五代只有minify=true，真实任务无shrinkReleaseRes)；更正backlog§39旧「两者全开」并记LRN-20261129-PULS3。另同hash重复proot asset/native：asset322312B不压缩、当前执行native，需连生成器/CI去重不能直接删包。并非每版涨：+3595→+3609净减20095B；+3612→+3628仅+11880B；删不可达源码原已R8裁掉。REPORT/sizes.csv/脚本/原证据在shared/research/apk-size-1129，新增历史样本约88MB。建议仅待授权做资源收缩单变量A/B，再去重复proot；语言不擅砍、jieba/rootfs不动。backlog§1129-APK-SIZE记触发/方案/搁置。零产品/分支/CI/安装/设置改动。
+
+<!-- 2026-11-29 23:37:30 -->
+## 11-29 资源收缩分支交付：APK −232,480 B（实测）
+
+用户授权「开分支、打包即见结果」。分支 `perf/apk-resource-shrink-1129@3b925cb5cba1a91ddf2950e6c09db3060ffd8552`，base 远端 main d6ff025。唯一改动：`src/android/app/build.gradle.kts` release 增加 `isShrinkResources = true`（+10 行含注释），未动 proguard/依赖/workflow。
+**实测结果**：APK 15,115,562 → 14,883,082 B（**−232,480 / −1.538%**），resources.arsc 1,865,672 → 1,637,340（−228,332 / −12.24%），条目 243→237。DEX 逐字节未变（24 字节差异=头部校验+签名+版本串 3628→3629），即被删资源只被已裁掉的库代码引用。
+**删掉的 58 条**：6 drawable（ic_call_answer*/ic_call_decline*，无通话功能）、50 string（m3c_date_*/m3c_time_*/m3c_tooltip_*、copy_toast_msg、dropdown_menu、snackbar_pane_title）、2 dimen（compat_notification_large_icon_max_*）。src 全树 grep 0 命中；Compose 侧无 DatePicker/TimePicker 使用。
+**安全核验（机械）**：解析两份 arsc 求 (类型,名字,配置) 差集 vs 源码 1691 个资源引用 → MISSING=NONE；manifest 的 @string/@mipmap/@xml 全部保留（xml 类型 7→7）；七套自有语言全留，简中字符串 1690→1690 未变；locale-config 7 个 locale、86 个配置标签一个没少；除 arsc/6 个被删 XML/dex/manifest/baseline.prof（构建非确定，3612 vs 3628 也不同）外，其余载荷逐字节相同。
+**CI**：#3629 / run 46277289019 同 SHA 五 job 全 success（publish 按 main 门控 skipped）；真实日志确认 `> Task :app:shrinkReleaseRes` 执行。APK apksig v2 PASS、debuggable=false、arm64 only、versionCode 220003629、证书 addfd7c6…8514 同正式包。产物 `minis://attachments/RikkaMinis-res-shrink-3629.apk`。
+**边界**：instrumentation 只编译未执行，图标/七语言/终端字体/通知音/无障碍标签属逻辑安全但未真机目视。未合 main、未发布、未安装、未改设置。回收的增长 = 8/31 以来累计 1,404,571 B 的 16.6%。
+**下一步（未做）**：PRoot 重复资产（assets/proot-aarch64 322,312 B 未压缩 vs lib/arm64-v8a/libproot.so 同 SHA256）约 322 KB，但涉及 deps/build_proot.sh、noCompress、CI 守卫与 4 处 instrumentation canBoot()，须单独一支+真机验证，不混入本分支。
+报告/脚本/证据：`shared/work/apk-shrink-res-1129/{REPORT.md,fetch_apk.py,check_log.py,verify_resources.py,evidence/}`。
+
+<!-- 2026-11-29 23:50:42 -->
+## 11-29 执行过程入口统一 + 成员三点菜单 分支交付（未合 main）
+
+
+TASK process-entry-menu-1129，独立 clone `shared/work/process-entry-menu-1129/repo`，base 远端 main `d6ff025db79475a1233a6c02548d8598eb20e5bd`（开工/收尾两次 ls-remote 一致，未用旧 011ca1ae），分支 `fix/process-entry-menu-1129@d7e003a5d5e5adb79dc33783464676b2be3285c2`，3 提交，10 文件 +106/−29。
+
+**A 入口统一**：`ChatProcessPresentation.kt` 新增唯一纯判据 `ChatProcessStatus.canOpenChatProcess(isStreaming) = hasDetails || isStreaming`；状态行点击（ChatAssistantMessageUI）与 `processSwipeMessage`（ChatProcessSwipe）都改调它。阶梯停在第 2 级。ChatScreen 整文件、ProcessSwipeTarget 之后的手势/历史门/身份校验、轮次选择器全部逐字节未动。空流式当前轮可开，纯文字终态/关闭思考纯思考块仍不可开，排队 user 与 bridge 不算轮。
+
+**B 成员菜单**：正常成员行恢复 `MoreVert + MinisMenu + 单个 DropdownMenuItem(移除) → 原 entryToRemove/AlertDialog`；`showMenu` 用 `remember(entryId)`。失效成员直删与确认弹窗逐字节未动，成本符号（CostTier/costTier/cheapestFirst/updateEntry）全文不存在。
+
+**关键教训（可复用）**：退役功能的契约测试会把「旧 UI 形状」一起钉死 —— `RetiredCostWiringTest` 用 `assertFalse("CostTier|costTier|cheapestFirst|MoreVert")` + 钉死直接垃圾桶入口，与本次需求正面冲突，首轮 CI #3630 就红在这一条。处理只改这两条形状断言、成本禁令与迁移/导出/策略断言全保留。**同族回查还挖出 2 处会失真**：`ModelGroupDetailSystemVoiceTest.s3` 与 Android 仪器测试 `ChatProcessSwipeRenderTest`（CI 只编译不执行，容易漏）。仪器测试不改则将来真跑必红在旧语义。
+
+**证据**：L1 真实生产源码 JVM 78/78（修前同一套 72 例 7 红，证明断言不恒真）；四臂隔离变异各精确 6/1/3/4 红（含 `open-all` 防过度放开），真实工作树 sha256 未变；wiring 16/16 exit=0；定向门 5/5 绿。CI #3632/46278965957 同 SHA 五 job success，11,022 pass/0 fail/1 既有 skip，122 门绿、`All four layers consistent`，夹具因 scripts/scan untouched 跳过（349 夹具未跑），仪器仅编译。APK +3632/220003632 arm64 v2，15,115,614 B sha256 b8074b1f…2156c，证书 addfd7c6…8514 与正式 +3612 相同；资源含 More options/Remove from group，不含成本词。
+
+**DEX 符号不能作为证据**：release 变体 `isMinifyEnabled=true`，R8 混淆，新旧包的 `canOpenChatProcess`/`processSwipeMessage`/`ChatProcessSwipeKt` 都查不到（旧包同样查不到）。只能靠 artifact 同 run + 检出 SHA 日志 + 版本号/证书/资源。`cheapestFirst` 在 dex 里能查到是 MIGRATION_11_12 的 SQL 字面量，属预期。
+
+未合 main、未发布、未安装、未改设置/数据库；main 与 android-latest 仍 d6ff025d。真机手感与空轮抽屉观感未验。报告 `shared/work/process-entry-menu-1129/REPORT.md`。
+
+## 2026-11-30
+
+<!-- 2026-11-30 00:01:39 -->
+## 11-29 第二步完成：PRoot 重复资产退役，APK 累计 −554,910 B
+
+分支 `perf/apk-resource-shrink-1129` 第二步提交 `26da7f078857f3ed9b9a6ddda535643026b00ceb`，CI #3633/run 46279832636 五 job 全绿（instrumentation 只编译）。
+**结果**：3628 15,115,562 → 3633 **14,560,652 B**，两步合计 **−554,910 B / −3.67%**，回收 8/31 以来增长的 39.5%。第二步本身 −322,430，恰等于退役条目 assets/proot-aarch64（322,312 B，ZIP_STORED）。
+**四层证据**：①生产只执行 nativeLibraryDir/libproot.so，PROOT_ASSET 零读取方；②设备已装包日志 `PRoot binary available at /data/app/.../lib/arm64/libproot.so`，Shizuku 读出该文件 322,312 B SHA256 79933a46… 与 APK 内 asset 逐字节相同（被删那份从未被读）；③3 处 instrumentation 的 canBoot()/hasAsset("proot-aarch64") 原本以资产存在判断能否起沙箱，删资产后会**永久静默 SKIP**，已改探 nativeLibraryDir/libproot.so；PRootKernelInstrumentedTest 的 `cmd[0].endsWith("proot-aarch64")` 断言旧路径已改正；④CI 守卫由 `test -s assets/proot-aarch64` 改为**反向断言**（存在即失败）+ APK 内含即失败，五臂变异（bash -e 同 Actions 语义）A通过/B红/C红/D红/E通过，APK 侧对 3628 红、对 3633 绿。
+**改动 8 文件**：build_proot.sh（只装 libproot.so+loaders，并主动删工作树残留旧副本防切分支复原）、build.gradle.kts（noCompress 去 proot-aarch64）、build-apk.yml（两处反向守卫）、RootfsManager.kt（删死常量）、prepare_android_sandbox.sh、sync_official_binaries.sh、3 个 instrumentation。
+**产物**：14,560,652 B sha256 d37d7e75…76a5，v2 PASS、非 debug、arm64 only、220003633、证书 addfd7c6…8514；包内只剩 lib/arm64-v8a/libproot.so（322312→压缩134464）+ 两 loader，assets/proot-aarch64 不存在。manifest 除版本串外与 3628 完全一致，useLegacyPackaging=true 未动。
+**未验证**：instrumentation 未真机执行，沙箱首次安装/重建/终端无本包实测；旧包运行正常只证旧包。未合 main、未安装、未改设置。报告 `shared/work/apk-shrink-res-1129/REPORT-STEP2.md`。
+**可复用教训**：删掉一个「测试用来判断能不能跑」的资产时，必须同时改探针，否则测试静默 SKIP 而 CI 仍绿——这类假绿只有读探针实现才能发现，跑测试看不出来。
+
+<!-- 2026-11-30 00:29:52 -->
+## 11-30 交互与减包两支独立复核（未改产品或安装）
+
+固定远端 main/tag `d6ff025d`（+3628）、UI `d7e003a5`（+3632）、仅资源 `3b925cb5`（+3629）、最终减包 `26da7f07`（+3633）。独立取快照逐文件、四份 APK v2 同证书重验，远端 refs 起止一致。UI 真实生产逻辑独立9例基线精确3红→新支9绿，三点只移出本组并保留确认，无阻塞发现。本机原有+3632 SHA b8074b1f…2156c 起止不变；+3633不是两支并集。
+减包 −554,910B/−3.67%；资源收缩 −232,480B，58 资源名/4308 配置条目无生产引用/现有ID不变；真机 Android 15 系统解析三包七语言各1677自有字符串、5密度图标、2字体、WAV、6个XML，删图标负控真红。PRoot后半 −322,430B，唯一移除资产与保留native同字节；系统 NativeLibraryHelper 从A/B真实提取3个同SHA可执行，独立冷ash与文件写读皆过；生产TAR函数本地JVM两包解出520节点类型/权限/软链/文件哈希同， Android app_process 生产函数回放137不计绿。未运行完整App首启/重建/覆盖升级。
+**验收缺口**：实际 APK 只有 `.tar`，3组仪器用例仍只探 `.tar.gz`，ShellExecutor 辅助return也不退出调用者；反射 isBooted 已无字段。CI仅编译，不能宣称补好用例。独立旧缺口：+3628和+3633各自清临时根 repositories，随包三件运行生产apk命令均exit4缺libncursesw，ash可用；仅在夹具补同版libncursesw和ncurses-terminfo-base，两套5包、Bash5.2.37及读写全过，未改包。旧手工脚本固定下载404，夹具证若下载成功会写真实native目录却不带loader，正式CI不走它。建议资源收缩可独立放行，PRoot不退但先补release冷启/重建/覆盖升级见证；离线Bash旧问题单列。报告 `shared/work/review-apk-and-ui-1130/REPORT.md`，backlog §1130-APK-COLD-REVIEW；真机临时目录已清，未合并/发布/安装/改设置。
+
+<!-- 2026-11-30 01:48:29 -->
+## 11-30 审计「300KB Shell stdout native 尖峰」：现象真、报告机理假
+
+
+附件 `shared-172a6dc2_1.md` 实际不在 uploads（目录空），真身是 `shared/work/advance-ui-apk-1130/PEER-REPORT.md`。审计报告落 `shared/work/advance-ui-apk-1130/AUDIT-STDOUT-SPIKE.md`；代码基点 main `d6ff025d`（与装机 +3632/d7e003a5、APK 候选 +3633/26da7f07 做过路径级 diff，相关文件未变）。
+
+**真机三源坐实（本机，01:27:00，peer session 2d3f3546）**：`python3 -c "...write('A'*300000...)` 不加管道 → cmd-end 315MB（153ms）→ 01:27:07 起 9.2s 涨到 rss=2728MB/native=2479MB/anon=2541MB（java 仅 32MB）；`stall-2026-11-30.log` 三条 HANG 主线程栈 `LineBreaker.nComputeLineBreaksWithHelperIndex ← StaticLayout`；`minis-…log:14398` `contentLen=300021`；pid 29004 于 01:27:13.18 被 ANR dump、18790 于 01:27:22 起 ⇒ 进程被杀。同一命令加 `| tail -c 120`（01:26:54）rss -2MB 无尖峰 = 天然 A/B。
+
+**机理**：不在 stdout 后处理（那条路有界：`PersistentShell.kt:302` 预算 + `:581 appendOutput` + `ExecutionCoordinator.kt:602` 二次 truncate；真机 `outputLen=256000`、`truncated=true`）。真实无界出口在展示侧：`PersistentShell.kt:583 feedLines(scan.beforeMarker)` 喂**未裁剪**文本 → `DisplayLines.kt:61` 只限 50 **行**不限字节 → `ChatPromptAndTools.kt:768` 写块 → `AgentLoopEngine.kt:4916` 取较长者（300021 > 256000）→ `ChatTurnPersistence.kt:77` 落库。30 万字符**单行**被 Compose/StaticLayout 原生排版吞掉 2.4GB。
+
+**报告被证伪**：shellOutputKb 未生效（假，实际 250KB 生效）、MARKER 完好（假，模型侧被裁掉）、offload 未生效（假，01:27 实测 23 parts 写入 offloads/tools/）、设备 HUAWEI DBY-W09/Android12/4.19（假，本机 23049RAD8C/Android15/5.10.236）、引用 01:04 日志行不存在。`peak=43390MB` 可判：peak 取 `VmPeak`（MemorySpikeRecorder.kt:146），本机同事件 peak=65615MB vs rss 2728MB。
+
+**修复边界**：DisplayLineBuffer 加每行字节 cap + `AgentLoopEngine.kt:4916` 抽纯函数按 cap 裁剪（防落库/历史行重排版）。现有测试最长只测 1000 字符单行，是空白。未跑设备复现实验（80 列对照仍 UNVERIFIED）。
+
+<!-- 2026-11-30 02:36:54 -->
+## 11-30 大输出展示卡死派独立会话施工
+
+用户明确：这个任务量大就派子代理。`TASK-STDOUT-SPIKE-1130.md` 在 `shared/work/advance-ui-apk-1130/`，独立真实异步会话 `***UUID***`（send Running），只修 `fix/shell-stdout-long-line-1130` / 专属 union worktree。主会话此前 `--no-ff` 合了已验收 +3632 `d7e003a5` 和 +3633 `26da7f07`，基于 main d6ff025，合提交 7bcac6a6、87f1572b，树 2da760134，均未推远端。专项报告证明 shell 结果截断正常，失控是未裁展示/persist tool block 与历史单行长行排版。禁止再次卡死用户 App，交负控/真实源码 JVM/同 SHA CI/APK/报告即停，不合 main。主会话负责复核、合并和离线 Bash 独立缺口。
+
+<!-- 2026-11-30 03:11:47 -->
+## 11-30 派子代理又踩了 spawn_agent（用户当场纠正「用错工具了/方式错了」）
+
+
+用户要求「分出两个子代理：一个盯施工会话、一个接替我」。我第一次调了 `spawn_agent`（阻塞式进程内子代理），用户打断指出工具与方式都不对——正确做法是 `minis-sessions-cli send --async` 起真实会话 + 任务书写在 `shared/` 下。GLOBAL.md 早有这条（「子代理默认指会话子代理」），是我没照做。
+
+后续落地：`TASK-WATCH-1130.md`（只读监控：轮询 3c01fed0、抽查 REPORT 证据、只发纠正不写代码）与 `TASK-TAKEOVER-1130.md`（接替收口：独立 worktree 复核、JVM 红→绿、定向门、APK 验签、合并准备但无许可不合）。监控用被 spawn_agent 取消后残留的空会话 `e307657f` 续上（send 返回 send_dropped_before_stream 但消息实际入史并被处理，回读确认），接替新会话 `f5808159`。
+
+教训：用户说「派子代理」时直接 `send --async`，不要再走 `spawn_agent`；`send` 报 SEND_FAILED/send_dropped_before_stream 时先回读 messages 确认是否已入史，别重复派发。
+
+<!-- 2026-11-30 08:07:25 -->
+## 11-30 长 stdout 展示路径有界化交付（分支 CI 绿，未合 main）
+
+
+修复真机 300,021 字符无换行行导致 StaticLayout 原生 RSS +2.4 GB。分支 `fix/shell-stdout-long-line-1130@ba97a34823345f5781a057ee0a64eba1b7f7a7f0`（parent 并集 87f1572ba，单人提交），worktree 干净，远端同 SHA；main 与 android-latest 仍 `d6ff025d`。
+改动 5 文件：DisplayLines（行 4 KiB head+tail 标记、窗口 64 KiB、splitDisplayLines 在拼接前限 pendingPartial、toolOutputForStorage）；新 ToolOutputChunking（行先限、chunk 8 KiB<首屏 10 KiB、initialRevealChunks 跨预算前停止、revealedChunks）；ChatToolDetailUI 每 chunk 独立 Text、不 join；AgentLoopEngine 仅 shell_execute 落库走有界函数；新 16 条 JVM 回归。模型 outputForLLM/result.output、命令真实输出、offload 未截。
+本地：修改前预注册 4 红；改后 16/16；两变异（回退 partial、回退 join）各精确 1 红并字节还原；4 定向门 0 失败。
+CI #3634/46299666318 attempt1 head 同 SHA success；5 job 全 success；publish 的 tag move 与 Publish 两步骤 skipped；unit 11,038 PASSED/0 FAILED/4 SKIPPED（新增 16 全 PASSED，PersistentShellTest 62、ChatToolDetailUiLogicTest 35）；scan 122 passed 0 failed，但夹具因 scripts/scan untouched **跳过**，无 415 CASES。
+APK artifact ***PHONE***：14,562,820 B，sha256 bce60056…1b8f，versionCode 220003634/1.0.0+3634，arm64 only；本地 v2 验真（0x104 SHA-512 摘要匹配 + openssl Verified OK），证书 addfd7c6…8514 同正式。
+可复用教训：①只给 chunk 上限但把 chunks join 回一个 Text 等于没上限——逐 Text 才是边界；②pending 必须在上限拼接点前裁，否则每读块 O(N²)；③initialRevealChunks 先加后判会把越界 chunk 算进窗口；④v2 内容摘要顶层是 0x5a||块数||各块摘要，缺了会误判 mismatch；⑤"无孤立代理对"负控要用 UTF-16 截断，UTF-8 解码非法字节会变 U+FFFD 测不出来。报告 `shared/work/advance-ui-apk-1130/{REPORT.md,REPORT-STDOUT-SPIKE-1130.md,stdout-spike-evidence/ci-3634/ci-result.md}`。
+
+<!-- 2026-11-30 09:28:08 -->
+## 11-30 +3634 两条回归窄修完成（+3635，分支绿，未合 main）
+
+
+分支 `fix/shell-stdout-long-line-1130` 最终 SHA `4e49013075206b6a1e272ce6a6d3e7e9c16a399a`（父 ba97a348/+3634，其父 87f1572b/+3633 并集）。union 工作树干净，远端同 SHA，main 仍 d6ff025d。CI #3635 / run 46333118174 同 SHA 五 job 全绿，publish 两步 skipped。
+
+**独立复核证实的两条回归（baseline 87f1572b 绿、候选 ba97a348 红）**：
+① `regularWindowDoesNotAcquireExtraRowWhenPartialComesAfterFifty` —— `DisplayLineBuffer.render()` 用 `start > 0` 判提示，但 start 也被普通 50 行窗口置位，50 行 + 新 partial 变 51 行。修法：记 `lineWindowStart`，只有**字节预算淘汰**才提示（行数淘汰是基线 takeLast 的静默行为）。
+② `longRealMinisOpenMarkerKeepsExactPayloadAcrossRealReaderSlabs` —— `feedLines` 把原始 chunk 直接给 `splitDisplayLines`，后者的 head+tail 逐行裁剪把超长行**中段**的 OSC `MinisOpenURL` 切掉，URL 投递 0；终态 TerminalSanitizer 先剥 OSC 无法补救。
+
+**修法（不新增 UI/字段/协议）**：协议提取先于展示裁剪。`DisplayLines.kt` 新增 `drainOscMarkers(carry, text)` → `OscDrain(visible, carry, urls)`；协议缓冲上限 `MAX_OSC_PROTOCOL_CARRY_CHARS = 16 KiB`（超预算未终止标记整段丢弃）；接受 BEL 与 `ESC \`；非良构标记按旧正则无匹配语义原样保留。`PersistentShell.CommandCallback` 加有界 `pendingOscCarry`；`feedLines` 先 drain，再把每个 URL 以**纯标记行**经同一 lineCallback 回放 —— 这正是既有可用形状（ChatShellExecution extract+offer+丢行、DebugRPCHandler 收集），因此是恢复既有契约而非新增。
+
+**证据**：仓库内 ShellToolOutputSafetyTest 21/21（新增 5 条：窗口不误提示、字节淘汰仍提示、超长行中段 payload、BEL/ST 跨块、协议缓冲上限）；独立 reader 探针 11/11（同装置 ba97a348 上 2 红、87f1572b 上 5 红）；两条变异各精确打红一条并字节还原（先分块后取 → URL 投递 0；恢复 `byteEvicted = start` → 51 行）；定向门 marker_boundary_check / storage_budget_check 真树绿 + selftest 21/26 臂，test_scan --single 四组 14/2/2/20 全 0 失败。CI 单测 11,043 PASSED / 0 FAILED；scan-gate 122 门 0 失败。APK 14,563,508 B sha256 cb4dea10…c25ba，220003635 / 1.0.0+3635 / arm64 / v2 验签 OK / 证书 addfd7c6…8514，zip digest 与 API 一致。
+
+**可复用教训**：① 「窗口淘汰要不要提示」必须区分**行数窗口**（终端正常滚动，静默）与**字节预算淘汰**（异常，须提示）—— 用一个 `start > 0` 兼判两者必然误报。② 有界化裁剪不能无差别套在**带协议语义**的流上：先取协议再裁展示，否则 marker 落在裁剪窗口中段就永久丢失，且终态 sanitizer 会把它剥净使问题不可恢复。③ 变异负控必须在能解析真实源码的 cwd 下跑，否则 `source()` 找不到文件造成假红。④ 上一轮为误报写的历史按钮方案（OscUrlPrompts/displayUrls/AgentLoopEngine 重附/UI 提示）已全部删除未提交。
+
+未合并、未发布、未安装、未改设置、未删分支。报告 `shared/work/advance-ui-apk-1130/REPORT.md`（STATUS: DONE），CI 取证 `stdout-spike-evidence/ci-3635/ci-result.md`。
+
+<!-- 2026-11-30 09:49:58 -->
+## 11-30 大输出卡死合并前接替复核：+3635 分支交付
+
+原会话 3c01fed0 独占 `union`，接替独立 `shared/work/advance-ui-apk-1130/takeover-review/tree`。+3634 CI 真绿但同一真实 Kotlin A/B 证实两个次生问题：正常满 50 行再来 partial 多一提示、合法长 OSC 在 4096 字符读块跨界后不投递。历史 OSC 按钮初判为误报，回源两版均无此 UI，撤回，原会话未提交推测改动。实证两项仅返给原会话；`send --session ... --async` 的 `send_dropped_before_stream` 仍可实际送达，以回读为准。最终 `fix/shell-stdout-long-line-1130@4e49013075206b6a1e272ce6a6d3e7e9c16a399a`，树 bb6f93e6；基线 5 红→+3634 原 5 转绿另 2 红→+3635 独立 11 全绿。25 路径=UI10/减包9/stdout6，已验收两支 blob 继承不漂移；16 个独立本地定向门绿。CI #3635/46333118174 同 SHA 五 job 成功，11043/0/1，21 安全测试/122 门真跑，instrumentation 仅编译。独立 artifact ZIP digest 一致且 APK 与原交付相同，220003635/arm64/v2 正式证书 addfd7c6…8514；报告 `TAKEOVER-STATUS.md`，证据 `takeover-review/evidence/`。`merge-tree` 预检同树，main/tag d6ff025d 不变，未合并、发布、安装或删分支。F2 已在 backlog §1130-APK-COLD-REVIEW，未改；实机大输出/冷启动未验证。
+
+<!-- 2026-11-30 10:30:01 -->
+## 11-30 +3635 真机验收通过（用户装机后实测）
+
+装包与候选逐字节同（base.apk SHA256 cb4dea10…25ba，220003635，10:19:52 覆盖升级，firstInstall 10-27，数据/rootfs 保留）。①30 万字符无换行单行：完整返回，rss 235→250MB/native 37MB；对照 01:27 旧包同机同载荷 rss=2728MB/native=2479MB + 3 次 LineBreaker HANG。加压 3×300k+5×500k+4000 行后 native 恒定 40–54MB、rss 峰值 371MB、0 新 HANG。②跨 4096 读块长 OSC URL：标记从展示剥离且真投递（ChatLinkDiag resolve + WebViewHolder loadUrl），+3634 必红项已修复。③HOME→回前台重排版历史 native 43MB 不累积。④减包支同包生效：lib/arm64 只有 libproot.so 322312B+两 loader，无 assets/proot-aarch64，沙箱正常运行。
+未覆盖：冷装/首次建 rootfs、离线 apk add 缺 libncursesw（F2 未动）、低亮度观感、真实浏览器整链。记录 `TAKEOVER-STATUS.md §10:32`。
+
+<!-- 2026-11-30 11:18:37 -->
+## 11-30 合并前复核、窄修并正式发布 +3637
+
+用户明确授权「有问题处理、没有问题合并」。独立 clone `shared/work/premerge-stdout-1130/repo` 审查 25 路径/40 符号，已验 +3635 `4e490130` 在同一真实 Kotlin 夹具原 11 绿、三新增精确红：21×3KiB 输出分页实际 10/19 却报 200/400；未结束 OSC 吞后续普通行、相邻合法跨读块 OSC。正式路径无关的手工准备脚本仍可误报缺 loader 的 native 包就绪。独立分支 `fix/premerge-stdout-1130@07da13524b4d4f01e152f2542683f2ce047faf26` 仅碰候选内5路径：真实行数索引、OSC 在 LF/ESC 处恢复、准备脚本委托同一 source builder+缺件失败。补丁 14/14 真实源码对照、脚本7/7夹具、定向16门绿；分支 #3636/46343069963 五 job 绿、11045/0/1、23条安全测试与122门真跑。+3636与真机+3635相比，ZIP内只有AXML版本/DEX/派生profile字节变化，native/rootfs/resources全同。PR #23 同树扫描 #26/46343366976 122门/415夹具真绿，双亲合 main `c8cf3fbcc70cd4b9c66d72051219123dd7a10a02`（父 d6ff025d、07da1352，tree91ea2a1f、diff空）。main #3637/46344552276五 job绿，11045/0/1、122门，两正式发布动作成功，滚动标签同 main。正式 asset810907735 / 220003637 / 14,563,656B / SHA256 f0643aad1f806566e44d396471efc5faf9673e9942b7afbc650e9421df363aab 与 GitHub digest 同，v2 正式证书、arm64；较 +3628 −551906B/3.65%。报告 `shared/work/premerge-stdout-1130/REPORT.md`。保留原分支，未装新包/改设备。回读到用户 01:09 确认另一机 +3633 删除重装通过，本机 +3635 覆盖升级已验；旧完全离线 Bash 依赖、旧仪器探针、显式 reset 待办未动，backlog 已续记。可复用：改变分块预算须按真实块更新分页计数；验包要区分 DEX 派生 profile 与固定运行载荷（LRN-VPPP3/RTJ0A）。
 
 ---
 
