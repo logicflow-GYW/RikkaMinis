@@ -13,31 +13,18 @@ import com.rikkaminis.app.data.model.FallbackExhaustedError
  * completed `tool_use`/`tool_result` pairs preserved, no new user message,
  * and no automatic retry (only a deliberate tap arms it).
  */
-internal data class FallbackContinueState(val available: Boolean = false) {
+internal data class FallbackContinueState(val assistantMessageId: String? = null) {
+    val available: Boolean get() = assistantMessageId != null
 
-    /**
-     * Arm from a terminal failure. Only a fully exhausted group fallback with a
-     * surviving assistant turn can be continued; plain network/provider errors,
-     * a user Stop and an empty session never arm it.
-     */
-    fun offer(error: Throwable, hasAssistantTurn: Boolean): FallbackContinueState =
-        FallbackContinueState(available = error is FallbackExhaustedError && hasAssistantTurn)
+    /** Only the specific assistant row that received this failure can offer Continue. */
+    fun offer(error: Throwable, failedAssistantId: String?): FallbackContinueState =
+        FallbackContinueState(if (error is FallbackExhaustedError) failedAssistantId else null)
 
-    /**
-     * Single-shot claim: the first caller wins and clears the affordance, a
-     * second tap (double click, replayed event) gets `claimed = false` and must
-     * not start a second run.
-     */
-    fun claim(): Pair<FallbackContinueState, Boolean> =
-        if (available) FallbackContinueState(available = false) to true
-        else this to false
+    fun belongsTo(messageId: String): Boolean = assistantMessageId == messageId
 
-    fun clear(): FallbackContinueState = FallbackContinueState(available = false)
+    /** A stale click or a click on any other banner cannot consume the affordance. */
+    fun claim(messageId: String): Pair<FallbackContinueState, Boolean> =
+        if (belongsTo(messageId)) clear() to true else this to false
+
+    fun clear(): FallbackContinueState = FallbackContinueState()
 }
-
-/** The inline error's action reads "Continue" only while the affordance is armed. */
-internal fun continueLabelVisible(state: FallbackContinueState): Boolean = state.available
-
-/** Both the armed state and a free run slot are required to start the continuation. */
-internal fun canStartContinue(state: FallbackContinueState, isStreaming: Boolean): Boolean =
-    state.available && !isStreaming

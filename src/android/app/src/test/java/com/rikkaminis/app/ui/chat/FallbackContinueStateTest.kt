@@ -18,36 +18,22 @@ import org.junit.Test
 class FallbackContinueStateTest {
 
     private val exhausted = FallbackExhaustedError("all models failed", "trail: m1=closed, m2=closed")
+    private val failedId = "failed-assistant"
 
     @Test
     fun armedOnlyForExhaustedFallbackWithSurvivingTurn() {
-        assertTrue(
-            "exhausted fallback + surviving assistant turn must arm the continue action",
-            FallbackContinueState().offer(exhausted, hasAssistantTurn = true).available,
-        )
-        assertFalse(
-            "no surviving turn means nothing to continue",
-            FallbackContinueState().offer(exhausted, hasAssistantTurn = false).available,
-        )
-        assertFalse(
-            "a plain network error keeps the ordinary Retry action",
-            FallbackContinueState().offer(LLMError.NetworkError(java.io.IOException("closed")), true).available,
-        )
-        assertFalse(
-            "a user stop is resumable through the stop banner, not this action",
-            FallbackContinueState().offer(LLMError.Cancelled(), true).available,
-        )
-        assertFalse(
-            "provider error without group exhaustion does not arm it",
-            FallbackContinueState().offer(LLMError.ProviderError("500"), true).available,
-        )
+        assertTrue(FallbackContinueState().offer(exhausted, failedId).available)
+        assertFalse(FallbackContinueState().offer(exhausted, null).available)
+        assertFalse(FallbackContinueState().offer(LLMError.NetworkError(java.io.IOException("closed")), failedId).available)
+        assertFalse(FallbackContinueState().offer(LLMError.Cancelled(), failedId).available)
+        assertFalse(FallbackContinueState().offer(LLMError.ProviderError("500"), failedId).available)
     }
 
     @Test
     fun secondTapCannotClaim() {
-        val armed = FallbackContinueState().offer(exhausted, hasAssistantTurn = true)
-        val (afterFirst, firstClaimed) = armed.claim()
-        val (afterSecond, secondClaimed) = afterFirst.claim()
+        val armed = FallbackContinueState().offer(exhausted, failedId)
+        val (afterFirst, firstClaimed) = armed.claim(failedId)
+        val (afterSecond, secondClaimed) = afterFirst.claim(failedId)
         assertTrue("first tap must claim the continuation", firstClaimed)
         assertFalse("second tap must not start another run", secondClaimed)
         assertFalse(afterFirst.available)
@@ -57,29 +43,34 @@ class FallbackContinueStateTest {
 
     @Test
     fun claimOnUnarmedStateIsRejected() {
-        val (next, claimed) = FallbackContinueState().claim()
+        val (next, claimed) = FallbackContinueState().claim(failedId)
         assertFalse(claimed)
         assertFalse(next.available)
     }
 
     @Test
     fun terminalTransitionsAllEndCleared() {
-        val armed = FallbackContinueState().offer(exhausted, hasAssistantTurn = true)
-        // success / failure / cancel / new turn / clear are all modelled by the
-        // same teardown: the affordance must not survive any of them.
+        val armed = FallbackContinueState().offer(exhausted, failedId)
         for (label in listOf("success", "failure-again", "cancel", "new-turn", "clear")) {
             assertFalse("$label must clear the continue action", armed.clear().available)
         }
     }
 
     @Test
-    fun labelAndStartGuardsFollowArmedStateAndRunSlot() {
-        val armed = FallbackContinueState().offer(exhausted, hasAssistantTurn = true)
-        val idle = FallbackContinueState()
-        assertTrue(continueLabelVisible(armed))
-        assertFalse(continueLabelVisible(idle))
-        assertTrue(canStartContinue(armed, isStreaming = false))
-        assertFalse("a run in flight blocks a second start", canStartContinue(armed, isStreaming = true))
-        assertFalse(canStartContinue(idle, isStreaming = false))
+    fun historicalBannerCannotDisplayOrConsumeCurrentContinue() {
+        val armed = FallbackContinueState().offer(exhausted, failedId)
+        assertTrue(armed.belongsTo(failedId))
+        assertFalse(armed.belongsTo("historical-assistant"))
+        val (afterOldClick, claimed) = armed.claim("historical-assistant")
+        assertFalse(claimed)
+        assertEquals(armed, afterOldClick)
+        assertTrue(afterOldClick.claim(failedId).second)
+    }
+
+    @Test
+    fun secondFailureCannotBeClaimedByPreviousMessage() {
+        val armed = FallbackContinueState().offer(exhausted, failedId).offer(exhausted, "next-failure")
+        assertFalse(armed.claim(failedId).second)
+        assertTrue(armed.claim("next-failure").second)
     }
 }

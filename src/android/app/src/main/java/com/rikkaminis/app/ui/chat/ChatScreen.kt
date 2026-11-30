@@ -4302,21 +4302,13 @@ fun ChatScreen(
                                     SideEffect {
                                         selectionController.rememberMessageMarkdown(item.messageId, item.messageMarkdown)
                                     }
+                                    val ownsContinue = fallbackContinue.belongsTo(item.message.id)
                                     AssistantMessageView(
                                         message = item.message,
-                                        onRetry = {
-                                            safeMutate {
-                                                if (canStartContinue(fallbackContinue, isStreaming)) {
-                                                    // Explicit continuation of a fallback-exhausted
-                                                    // turn: reuses retryLast (same session/history,
-                                                    // no new user message, no auto-retry).
-                                                    viewModel.continueAfterFallback()
-                                                } else if (!isStreaming) {
-                                                    viewModel.retryLast()
-                                                }
-                                            }
+                                        onRetry = if (fallbackContinue.available && !ownsContinue) null else {
+                                            { safeMutate { viewModel.retryInlineError(item.message.id, ownsContinue) } }
                                         },
-                                        onRetryLabel = if (continueLabelVisible(fallbackContinue)) R.string.resume_action else null,
+                                        onRetryLabel = if (ownsContinue) R.string.resume_action else null,
                                         isRetrying = isStreaming,
                                         // [fix/zero-chunk-cancel] Only the live
                                         // trailing message can be awaiting; a

@@ -1756,8 +1756,9 @@ class ChatViewModel(
         override fun preflightValidateToolCall(
             name: String, args: JSONObject, tools: List<AgentToolDefinition>,
         ): String? = this@ChatViewModel.preflightValidateToolCall(name, args, tools)
-        override fun setInlineError(errorText: String, detail: String?) =
+        override fun setInlineError(errorText: String, detail: String?) {
             this@ChatViewModel.setInlineError(errorText, detail)
+        }
         override fun setTransientInlineError(errorText: String) =
             this@ChatViewModel.setTransientInlineError(errorText)
         override fun clearInlineError() = this@ChatViewModel.clearInlineError()

@@ -64,14 +64,11 @@ internal fun ChatViewModel.unwrapFlowException(e: Throwable): Throwable {
  */
 internal fun ChatViewModel.reportAgentLoopError(e: Exception) {
     if (e is com.rikkaminis.app.data.model.FallbackExhaustedError) {
-        setInlineError(e.summary, e.detail)
-        // [feat/resume-after-fallback-1130] Every member of the group failed.
-        // The failure stays visible (summary + collapsed detail); the inline
-        // error's action becomes an explicit "continue this turn" only when the
-        // failed assistant turn still exists. Nothing retries on its own.
+        val failedAssistantId = setInlineError(e.summary, e.detail)
+        // Only the row that received this failure may offer the continuation.
         _fallbackContinue.value = _fallbackContinue.value.offer(
             e,
-            hasAssistantTurn = agentHistory.isNotEmpty() && _messages.value.any { it.role == "assistant" },
+            failedAssistantId.takeIf { agentHistory.isNotEmpty() },
         )
     } else {
         // A normal provider/network error must not inherit a stale continuation
@@ -102,14 +99,24 @@ internal fun ChatViewModel.reportAgentLoopError(e: Exception) {
  * run. Reuses [retryLast] — same session, same `agentHistory`, completed
  * tool results kept, no new user message, no automatic retry.
  */
-internal fun ChatViewModel.continueAfterFallback() {
-    // Check the run slot BEFORE claiming: a tap that lands while another turn
-    // is in flight must leave the affordance armed, not silently spend it.
+internal fun ChatViewModel.retryInlineError(messageId: String, expectedContinue: Boolean) {
+    // Use live state, not the composition that supplied this click. An old
+    // Retry cannot consume a new Continue; an old Continue cannot turn into Retry.
     if (_isStreaming.value) return
-    val (next, claimed) = _fallbackContinue.value.claim()
-    _fallbackContinue.value = next
-    if (!claimed) return
-    retryLast()
+    val state = _fallbackContinue.value
+    if (!expectedContinue) {
+        if (!state.available) retryLast()
+        return
+    }
+    if (!state.belongsTo(messageId)) return
+    val currentAssistant = _messages.value.lastOrNull { it.role == "assistant" }
+    if (currentAssistant?.id != messageId || currentAssistant.error == null || agentHistory.isEmpty()) {
+        _fallbackContinue.compareAndSet(state, state.clear())
+        return
+    }
+    if (currentProvider == null) return
+    val (next, claimed) = state.claim(messageId)
+    if (claimed && _fallbackContinue.compareAndSet(state, next)) retryLast()
 }
 
 /**

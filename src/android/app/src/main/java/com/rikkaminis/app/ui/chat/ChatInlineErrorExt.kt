@@ -17,8 +17,9 @@ import kotlinx.coroutines.launch
  *  exception thrown after a tool turn (which sets isAwaitingModelResponse=
  *  true at runAgentLoop ~4015) leaves the "Minis is thinking" indicator
  *  on screen even though streaming is over. The flag is per-message and
- *  is not implicitly cleared by isStreaming=false. */
-internal fun ChatViewModel.setInlineError(errorText: String, detail: String? = null) {
+ *  is not implicitly cleared by isStreaming=false. Returns the exact in-memory
+ *  row that received the banner, or null for a top-level error. */
+internal fun ChatViewModel.setInlineError(errorText: String, detail: String? = null): String? {
     // [T-error-persist-android] Never let an empty/blank error string reach
     // the banner. The UI gate is `message.error?.let { … }` — a non-null ""
     // would render an EMPTY error banner, and (now that errors persist) it
@@ -71,10 +72,11 @@ internal fun ChatViewModel.setInlineError(errorText: String, detail: String? = n
                 catch (e: Exception) { Log.w(ChatViewModel.TAG, "persist error_info failed: ${e.message}") }
             }
         }
-    } else {
-        // No assistant message yet — fall back to top-level error
-        _error.value = safeError
+        return msg.id
     }
+    // No assistant message yet — fall back to top-level error.
+    _error.value = safeError
+    return null
 }
 
 internal fun ChatViewModel.clearPersistedLastAssistantError() {
