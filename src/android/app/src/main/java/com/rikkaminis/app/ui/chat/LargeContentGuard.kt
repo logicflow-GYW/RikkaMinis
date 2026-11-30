@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -123,10 +124,20 @@ internal fun LargeContentBadge(
     ) {
         // Preview lines — plain Text, not markdown. Capped at [previewChars]
         // (the assistant default is 8K; USER bubbles pass a much shorter one —
-        // see MessageFoldPolicy.kt).
-        // [incr1116-B F-12] `take(previewChars)` alone can bisect a surrogate
-        // pair; foldPreview keeps the cut on a code-point boundary.
-        val preview = remember(content, previewChars) { foldPreview(content, previewChars) }
+        // see MessageFoldPolicy.kt). [incr1116-B F-12] `take(previewChars)`
+        // alone can bisect a surrogate pair; foldPreview keeps the cut on a
+        // code-point boundary.
+        //
+        // This string is itself display-only derived text, so it is clamped to
+        // the single-layout-unit budget rather than split into chunk Texts: the
+        // chat list's outer SelectionContainer joins selectables with '\n'
+        // (SelectionManager.getSelectedText), which would insert a fake line
+        // break into a copied preview mid-paragraph. One bounded Text keeps the
+        // preview selectable and byte-faithful; the expand path still renders
+        // the full body through the raw-range reader.
+        val preview = remember(content, previewChars) {
+            foldPreview(content, minOf(previewChars, RENDER_UNIT_MAX_CHARS - 1))
+        }
         Text(
             text = preview,
             style = MaterialTheme.typography.bodyMedium,
@@ -228,8 +239,9 @@ internal fun LargeContentBadge(
  *                    button was laid out with zero — present in the tree,
  *                    unreachable on screen, for exactly the long messages the
  *                    button exists to withdraw.
- * @param renderer    The actual body composable; called when content is small
- *                    or after user explicitly expands.
+ * @param renderer    The normal body composable; used for content within budget and while streaming.
+ * @param expandedTextStyle Optional style for the bounded plain-text reader.
+ * @param expandedTextModifier Optional decoration for the bounded plain-text reader.
  */
 @Composable
 internal fun LargeContentGuard(
@@ -239,6 +251,9 @@ internal fun LargeContentGuard(
     collapseThresholdChars: Int = LARGE_MESSAGE_THRESHOLD_CHARS,
     previewChars: Int = LARGE_MESSAGE_PREVIEW_CHARS,
     modifier: Modifier = Modifier,
+    markdownShardId: TextShardId? = null,
+    expandedTextStyle: androidx.compose.ui.text.TextStyle = MaterialTheme.typography.bodyMedium,
+    expandedTextModifier: Modifier = Modifier,
     renderer: @Composable () -> Unit,
 ) {
     // [T-android-streaming-regex-hang] Proactive streaming degrade. While a
@@ -374,7 +389,11 @@ internal fun LargeContentGuard(
         // collapse control lives here rather than on the renderer because only
         // the guard knows the body is foldable at all.
         Column(modifier.fillMaxWidth()) {
-            renderer()
+            if (markdownShardId == null) {
+                BoundedTextReader(content, expandedTextModifier, expandedTextStyle)
+            } else {
+                MarkdownDocument(content, Modifier.heightIn(max = EmbeddedReaderMaxHeight), shardId = markdownShardId)
+            }
             CollapseBackRow(
                 stableKey = stableKey,
                 contentLength = content.length,
@@ -452,9 +471,8 @@ private fun CollapseBackRow(
  * while the render breaker is active. Shows a one-line notice plus the tail of
  * the content (the part the user is watching grow). No markdown parse, no
  * regex, no AnnotatedString construction — a single Text layout of at most
- * [DEGRADED_TAIL_CHARS] characters per publish.
+ * [RENDER_UNIT_MAX_CHARS] characters per publish.
  */
-private const val DEGRADED_TAIL_CHARS = 4_000
 
 @Composable
 private fun DegradedStreamingTail(content: String) {
@@ -465,11 +483,7 @@ private fun DegradedStreamingTail(content: String) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Text(
-            text = if (content.length > DEGRADED_TAIL_CHARS) {
-                "…" + content.takeLast(DEGRADED_TAIL_CHARS)
-            } else {
-                content
-            },
+            text = boundedDisplayTail(content),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.padding(top = 4.dp),

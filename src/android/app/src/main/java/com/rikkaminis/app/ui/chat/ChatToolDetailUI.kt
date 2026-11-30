@@ -319,7 +319,7 @@ internal fun ToolDetailSheetContent(
                                             .padding(bottom = hudReservePadding),
                                     ) {
                                         Text(
-                                            text = "$ $command",
+                                            text = boundedDisplayLabel("$ $command"),
                                             fontSize = 13.sp,
                                             fontWeight = FontWeight.Bold,
                                             fontFamily = FontFamily.Monospace,
@@ -803,19 +803,23 @@ internal fun ToolDetailSheetContent(
                                     // result text through LargeContentGuard: >LARGE_MESSAGE_THRESHOLD_CHARS
                                     // collapses to preview + expand/export instead of laying out
                                     // (and linkifying) hundreds of KB on the main thread, which ANRs.
+                                    val style = androidx.compose.ui.text.TextStyle(
+                                        fontSize = 13.sp, fontFamily = FontFamily.Monospace,
+                                        color = ChatColors.primaryText, lineHeight = 16.sp,
+                                    )
+                                    val bodyModifier = Modifier.padding(14.dp)
                                     LargeContentGuard(
                                         content = block.content,
                                         isStreaming = isLive,
                                         stableKey = "tooldetail:${block.id}",
+                                        expandedTextStyle = style,
+                                        expandedTextModifier = bodyModifier,
                                     ) {
-                                        Text(
-                                            text = block.content,
-                                            fontSize = 13.sp,
-                                            fontFamily = FontFamily.Monospace,
-                                            color = ChatColors.primaryText,
-                                            lineHeight = 16.sp,
-                                            modifier = Modifier.padding(14.dp),
-                                        )
+                                        if (needsBoundedTextReader(block.content)) {
+                                            BoundedTextReader(block.content, bodyModifier, style)
+                                        } else {
+                                            Text(text = block.content, modifier = bodyModifier, style = style)
+                                        }
                                     }
                                 }
                             }
@@ -1015,7 +1019,7 @@ internal fun ToolDetailSheetContent(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = block.toolTitle.ifEmpty { block.toolName },
+                            text = boundedDisplayLabel(block.toolTitle.ifEmpty { block.toolName }),
                             fontSize = 12.sp,
                             lineHeight = 14.sp,
                             color = ChatColors.secondaryText,

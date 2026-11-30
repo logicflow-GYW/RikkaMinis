@@ -83,20 +83,18 @@ class MessageFoldPolicyTest {
         val src = readRepoFile(
             "src/android/app/src/main/java/com/rikkaminis/app/ui/chat/ChatUserMessageUI.kt",
         )
-        // [incr1116-B F-11] Count the call sites: the bubble has TWO guards (no
-        // paste boundary, and the folded paste segment). A single `contains`
-        // passed while either one lost the argument, i.e. while half the long
-        // messages still fell back to the 32K floor.
+        // No boundary, prompt and paste each carry the same short budget.
+        // A single contains assertion would let any one path lose protection.
         assertEquals(
-            "both user-bubble guards must pass the short threshold (found " +
+            "all three user-bubble guards must pass the short threshold (found " +
                 Regex("collapseThresholdChars = USER_MESSAGE_COLLAPSE_THRESHOLD_CHARS").findAll(src).count() +
                 ")",
-            2,
+            3,
             Regex("collapseThresholdChars = USER_MESSAGE_COLLAPSE_THRESHOLD_CHARS").findAll(src).count(),
         )
         assertEquals(
-            "both user-bubble guards must pass the short preview length",
-            2,
+            "all three user-bubble guards must pass the short preview length",
+            3,
             Regex("previewChars = USER_MESSAGE_PREVIEW_CHARS").findAll(src).count(),
         )
         assertTrue(

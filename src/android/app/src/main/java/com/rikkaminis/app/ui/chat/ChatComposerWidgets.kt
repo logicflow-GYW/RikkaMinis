@@ -240,7 +240,7 @@ private fun ToolPreviewThumbnail(
                 val command = extractShellCommand(args, block)
                 Column(modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)) {
                     Text(
-                        text = "$ $command",
+                        text = boundedDisplayLabel("$ $command"),
                         fontSize = 7.sp,
                         lineHeight = 8.sp,
                         fontWeight = FontWeight.Bold,
@@ -251,7 +251,7 @@ private fun ToolPreviewThumbnail(
                     )
                     if (block.content.isNotEmpty()) {
                         Text(
-                            text = block.content.lines().takeLast(12).joinToString("\n"),
+                            text = boundedDisplayTail(block.content, 12),
                             fontSize = 5.5.sp,
                             fontFamily = FontFamily.Monospace,
                             color = toolAccent.copy(alpha = 0.85f),
@@ -270,9 +270,9 @@ private fun ToolPreviewThumbnail(
                     .ifEmpty { extractPartialJsonString("new_string", block.toolArgs) ?: "" }
                 Column(modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp)) {
                     if (oldStr.isNotEmpty()) {
-                        oldStr.lines().takeLast(5).forEach { line ->
+                        boundedDisplayTail(oldStr, 5).lines().forEach { line ->
                             Text(
-                                text = "- $line",
+                                text = boundedDisplayLabel("- $line"),
                                 fontSize = 5.sp,
                                 fontFamily = FontFamily.Monospace,
                                 color = Color(0xFFFF6B6B),
@@ -283,9 +283,9 @@ private fun ToolPreviewThumbnail(
                         }
                     }
                     if (newStr.isNotEmpty()) {
-                        newStr.lines().takeLast(5).forEach { line ->
+                        boundedDisplayTail(newStr, 5).lines().forEach { line ->
                             Text(
-                                text = "+ $line",
+                                text = boundedDisplayLabel("+ $line"),
                                 fontSize = 5.sp,
                                 fontFamily = FontFamily.Monospace,
                                 color = Color(0xFF4ADE80),
@@ -324,7 +324,7 @@ private fun ToolPreviewThumbnail(
                 }
                 Column(modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)) {
                     Text(
-                        text = header,
+                        text = boundedDisplayLabel(header),
                         fontSize = 7.sp,
                         lineHeight = 8.sp,
                         fontWeight = FontWeight.Bold,
@@ -334,9 +334,8 @@ private fun ToolPreviewThumbnail(
                         overflow = TextOverflow.Ellipsis,
                     )
                     if (displayText.isNotEmpty()) {
-                        val lines = displayText.lines()
                         Text(
-                            text = lines.takeLast(12).joinToString("\n"),
+                            text = boundedDisplayTail(displayText, 12),
                             fontSize = 5.5.sp,
                             fontFamily = FontFamily.Monospace,
                             color = toolAccent.copy(alpha = 0.85f),
@@ -369,7 +368,7 @@ private fun ToolPreviewThumbnail(
                 } else memContent
                 Column(modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)) {
                     Text(
-                        text = block.toolName,
+                        text = boundedDisplayLabel(block.toolName),
                         fontSize = 7.sp,
                         lineHeight = 8.sp,
                         fontWeight = FontWeight.Bold,
@@ -380,7 +379,7 @@ private fun ToolPreviewThumbnail(
                     )
                     if (displayText.isNotEmpty()) {
                         Text(
-                            text = displayText.lines().takeLast(12).joinToString("\n"),
+                            text = boundedDisplayTail(displayText, 12),
                             fontSize = 5.5.sp,
                             fontFamily = FontFamily.Monospace,
                             color = toolAccent.copy(alpha = 0.85f),
@@ -477,7 +476,7 @@ private fun ToolPreviewThumbnail(
                 if (block.content.isNotEmpty()) {
                     Column(modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp)) {
                         Text(
-                            text = block.content.lines().takeLast(12).joinToString("\n"),
+                            text = boundedDisplayTail(block.content, 12),
                             fontSize = 5.5.sp,
                             fontFamily = FontFamily.Monospace,
                             color = toolAccent.copy(alpha = 0.85f),
@@ -668,7 +667,7 @@ internal fun FloatingToolStatusBar(
 
             // Tool title
             Text(
-                text = block.toolTitle.ifEmpty { block.toolName },
+                text = boundedDisplayLabel(block.toolTitle.ifEmpty { block.toolName }),
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
                 color = ChatColors.primaryText,

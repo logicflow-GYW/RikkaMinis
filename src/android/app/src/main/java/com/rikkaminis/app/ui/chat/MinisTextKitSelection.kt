@@ -89,6 +89,7 @@ class TextShard(
     val renderedToRawOffset: ((Int) -> Int)? = null,
     /** The raw markdown source for this shard. Used together with [renderedToRawOffset] for "copy markdown" paths. */
     val rawMarkdown: String? = null,
+    val rawReadSlice: RawReadSlice? = null,
 )
 
 /**
@@ -101,6 +102,7 @@ data class TextPosition(
     val shard: TextShardId,
     /** Character offset within the shard's [TextShard.plainText]. */
     val charOffset: Int,
+    val rawReadSlice: RawReadSlice? = null,
 )
 
 /** A live text selection, possibly spanning multiple shards / messages. */
@@ -313,7 +315,7 @@ class SelectionController {
         val (shard, localPoint) = locateShard(windowPoint) ?: return null
         val offset = shard.textLayoutResult.getOffsetForPosition(localPoint)
             .coerceIn(0, shard.plainText.length)
-        return TextPosition(shard.id, offset)
+        return TextPosition(shard.id, offset, shard.rawReadSlice)
     }
 
     /**
@@ -336,7 +338,7 @@ class SelectionController {
                 val local = windowPoint - origin
                 val offset = shard.textLayoutResult.getOffsetForPosition(local)
                     .coerceIn(0, shard.plainText.length)
-                return TextPosition(shard.id, offset)
+                return TextPosition(shard.id, offset, shard.rawReadSlice)
             }
         }
         return null
@@ -407,8 +409,8 @@ class SelectionController {
             return
         }
         selection.value = TextSelection(
-            start = TextPosition(pos.shard, lo),
-            end = TextPosition(pos.shard, hi),
+            start = pos.copy(charOffset = lo),
+            end = pos.copy(charOffset = hi),
         )
     }
 
@@ -851,6 +853,10 @@ class SelectionController {
      */
     fun selectedPlainText(documentRegistry: Map<TextShardId, String> = emptyMap()): String {
         val sel = selection.value ?: return ""
+        // These endpoints came from slices of one unstyled raw block. Use the
+        // original offsets even if a lazy item has scrolled out of composition.
+        copyRawReadSpan(sel.start.rawReadSlice, sel.start.charOffset, sel.end.rawReadSlice, sel.end.charOffset)
+            ?.let { return it }
 
         // [T-android-copy-selection-not-whole-message] orderedEndpoints()
         // returns null only when an endpoint shard recycled off-screen AND has
@@ -1398,6 +1404,7 @@ fun buildTextShard(
     coordinatesProvider: () -> LayoutCoordinates?,
     rawMarkdown: String? = null,
     renderedToRawOffset: ((Int) -> Int)? = null,
+    rawReadSlice: RawReadSlice? = null,
 ): TextShard = TextShard(
     id = id,
     plainText = plainText,
@@ -1416,5 +1423,6 @@ fun buildTextShard(
     },
     renderedToRawOffset = renderedToRawOffset,
     rawMarkdown = rawMarkdown,
+    rawReadSlice = rawReadSlice,
 )
 

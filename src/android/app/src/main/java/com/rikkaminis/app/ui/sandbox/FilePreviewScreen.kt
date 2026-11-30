@@ -115,6 +115,9 @@ import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import com.rikkaminis.app.ui.components.MinisTextButton
+import com.rikkaminis.app.ui.chat.BoundedTextReader
+import com.rikkaminis.app.ui.chat.needsBoundedTextReader
+import com.rikkaminis.app.ui.chat.csvNeedsSourceReader
 
 private const val MAX_TEXT_PREVIEW_BYTES = 512_000 // 500 KB
 
@@ -335,7 +338,7 @@ fun FilePreviewScreen(
                         } else Modifier,
                         topInset = if (backdrop != null) padding.calculateTopPadding() else 0.dp,
                     ),
-                ) { MarkdownPreview(item) }
+                ) { key(item.file) { MarkdownPreview(item) } }
                 item.isHtmlFile -> HtmlPreview(item)
                 item.isAudioFile -> AudioPreview(item)
                 item.isVideoFile -> VideoPreview(item)
@@ -422,7 +425,9 @@ private fun TextPreview(item: FileItem) {
                     HorizontalDivider()
                 }
 
-                Box(
+                if (needsBoundedTextReader(content!!)) {
+                    RawPreviewDocument(content!!, item.file)
+                } else Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .verticalScroll(rememberScrollState()),
@@ -457,6 +462,22 @@ private fun TextPreview(item: FileItem) {
 }
 
 // ==================== Markdown Preview ====================
+
+/** Full-height raw reader. Share and Save As still use the real file. */
+@Composable
+private fun RawPreviewDocument(content: String, file: File) {
+    key(file) {
+        BoundedTextReader(
+            content = content,
+            modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
+            textStyle = MaterialTheme.typography.bodySmall.copy(
+                fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 18.sp,
+            ),
+            maxHeight = null,
+        )
+    }
+}
+
 
 @Composable
 private fun MarkdownPreview(item: FileItem) {
@@ -915,9 +936,7 @@ private fun CsvPreview(item: FileItem) {
     // [fix/render-ui F-276] Error fallbacks below are user-visible; resolve
     // them through resources like the rest of this screen.
     val context = androidx.compose.ui.platform.LocalContext.current
-    var rows by remember(item.file) { mutableStateOf<List<List<String>>?>(null) }
-    var byteTruncated by remember(item.file) { mutableStateOf(false) }
-    var rowTruncated by remember(item.file) { mutableStateOf(false) }
+    var preview by remember(item.file) { mutableStateOf<CsvPreviewSlice?>(null) }
     var error by remember(item.file) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(item.file) {
@@ -933,11 +952,7 @@ private fun CsvPreview(item: FileItem) {
             }
         }
         loaded.fold(
-            onSuccess = { slice ->
-                rows = slice.rows
-                byteTruncated = slice.byteTruncated
-                rowTruncated = slice.rowTruncated
-            },
+            onSuccess = { preview = it },
             onFailure = { e ->
                 error = e.message ?: context.getString(R.string.filepreview_csv_parse_error)
             },
@@ -948,19 +963,20 @@ private fun CsvPreview(item: FileItem) {
         error != null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Text(error!!, color = MaterialTheme.colorScheme.error)
         }
-        rows == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        preview == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Text(stringResource(R.string.filepreview_loading), color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         else -> {
-            val table = rows!!
+            val slice = preview!!
+            val table = slice.rows
             Column(Modifier.fillMaxSize()) {
-                if (byteTruncated || rowTruncated) {
+                if (slice.byteTruncated || slice.rowTruncated) {
                     Text(
                         // Byte cap and row cap are independent: a huge single
                         // line trips the byte cap without ever reaching 200
                         // rows, and a 200-row file trips only the row cap.
                         // Report the one that actually clipped the table.
-                        text = if (byteTruncated) {
+                        text = if (slice.byteTruncated) {
                             stringResource(
                                 R.string.filepreview_truncated_kb,
                                 MAX_TEXT_PREVIEW_BYTES / 1000,
@@ -979,7 +995,9 @@ private fun CsvPreview(item: FileItem) {
                     )
                     HorizontalDivider()
                 }
-                LazyColumn(modifier = Modifier.fillMaxSize().horizontalScroll(rememberScrollState())) {
+                if (slice.source != null) {
+                    RawPreviewDocument(slice.source, item.file)
+                } else LazyColumn(modifier = Modifier.fillMaxSize().horizontalScroll(rememberScrollState())) {
                     items(table.size) { rowIdx ->
                         val cols = table[rowIdx]
                         Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
@@ -1011,6 +1029,8 @@ internal data class CsvPreviewSlice(
     val rows: List<List<String>>,
     val byteTruncated: Boolean,
     val rowTruncated: Boolean,
+    /** Non-null only when the kept rows need raw reading. No file reread. */
+    val source: String? = null,
 )
 
 /**
@@ -1050,15 +1070,33 @@ internal data class CsvPreviewSlice(
 internal fun readCsvPreviewSlice(file: File, sep: Char, maxRows: Int): CsvPreviewSlice {
     val capped = readCapped(file, MAX_TEXT_PREVIEW_BYTES)
     val byteTruncated = capped.size > MAX_TEXT_PREVIEW_BYTES
-    val lines = splitPreviewLines(decodeUtf8Capped(capped))
+    val text = decodeUtf8Capped(capped)
+    val lines = splitPreviewLines(text)
     val completeLines = if (byteTruncated) lines.dropLast(1) else lines
     val rowTruncated = completeLines.size > maxRows
     val kept = if (rowTruncated) completeLines.subList(0, maxRows) else completeLines
+    val parsed = kept.map { parseCsvLine(it, sep) }
     return CsvPreviewSlice(
-        rows = kept.map { parseCsvLine(it, sep) },
+        rows = parsed,
         byteTruncated = byteTruncated,
         rowTruncated = rowTruncated,
+        source = if (csvNeedsSourceReader(parsed)) csvSourcePrefix(text, kept.size) else null,
     )
+}
+
+/** Preserve the original terminators and quoting for the kept physical lines. */
+internal fun csvSourcePrefix(text: String, keptRows: Int): String {
+    if (keptRows <= 0) return ""
+    var rows = 0
+    var i = 0
+    while (i < text.length) {
+        val c = text[i++]
+        if (c == '\r' || c == '\n') {
+            if (c == '\r' && i < text.length && text[i] == '\n') i++
+            if (++rows == keptRows) return text.substring(0, i)
+        }
+    }
+    return text
 }
 
 /** `readLine()`-equivalent line split; see [readCsvPreviewSlice]. */
@@ -1153,7 +1191,9 @@ private fun JsonPreview(item: FileItem) {
                 )
                 HorizontalDivider()
             }
-            Box(
+            if (needsBoundedTextReader(pretty!!)) {
+                RawPreviewDocument(pretty!!, item.file)
+            } else Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .verticalScroll(rememberScrollState()),
