@@ -4465,9 +4465,13 @@ internal class AgentLoopEngine(
                     // fills, so the audited argument is this turn's rows.
                     val resultPartsForPersist = mutableListOf<AgentContentPart>()
                     resultPartsForPersist.addAll(results)
-                    checkNotNull(host.persistToolResultMessage(resultPartsForPersist, transcriptRedactions)) {
-                        "Failed to persist completed tool results"
-                    }
+                    // [fix/tool-result-receipt-1201] Hand the barrier the ROW
+                    // RECEIPT, not a Unit. A null (no row written) must not be
+                    // reported as a durable slice -- the caller would advance
+                    // the unpersisted cursor past blocks whose result row never
+                    // landed. A thrown failure still propagates (the outer
+                    // catch suppresses it into the primary error).
+                    host.persistToolResultMessage(resultPartsForPersist, transcriptRedactions)
                 },
             )
             pendingToolTurn = toolTurnPersistence
@@ -5154,6 +5158,13 @@ internal class AgentLoopEngine(
                 ).also { rowId ->
                     if (rowId != null) loopState.transcriptRowIndex += 1
                     commitTranscriptRow(loopState, rowId)
+                    // [fix/tool-result-receipt-1201] Remember the row THIS turn
+                    // just made durable. The failure barrier's persistAssistant
+                    // reads `earlyAssistantDbId` to decide "refresh vs insert";
+                    // without this receipt a throw from the following
+                    // persistToolResultMessage found it null and inserted a
+                    // SECOND assistant row for the same turn.
+                    if (rowId != null) earlyAssistantDbId = rowId
                 }
             }
             // The slice is durable only as an assistant/result pair. Keep the

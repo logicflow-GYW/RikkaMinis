@@ -34,9 +34,23 @@ internal class CompletedToolTurnPersistence(
     private val completedResults: () -> List<AgentContentPart.ToolResult>,
     private val syncHistory: suspend (List<AgentContentPart>, List<AgentContentPart.ToolResult>) -> Unit,
     private val persistAssistant: suspend (List<AgentContentPart>) -> String?,
-    private val persistResults: suspend (List<AgentContentPart.ToolResult>) -> Unit,
+    // [fix/tool-result-receipt-1201] The RESULT ROW RECEIPT. `Unit` could not
+    // distinguish "the result row is durable" from "the write returned without
+    // one", so the barrier marked the slice persisted and the caller advanced
+    // its cursor over blocks whose result row never landed. Null now means
+    // "no receipt" and the slice stays recoverable.
+    private val persistResults: suspend (List<AgentContentPart.ToolResult>) -> String?,
 ) {
     private var persisted = false
+
+    /**
+     * [fix/tool-result-receipt-1201] The assistant row this barrier already
+     * wrote, if any. A second flush must refresh THAT row instead of inserting
+     * another one: the first flush may have committed the assistant row and
+     * then failed on the result row, and re-running the assistant insert would
+     * duplicate the turn.
+     */
+    private var assistantRowId: String? = null
 
     fun markPersisted() { persisted = true }
 
@@ -57,10 +71,21 @@ internal class CompletedToolTurnPersistence(
         val results = uses.map { byId.getValue(it.id) }
         // Keep in-memory continuation paired even when the disk write fails.
         syncHistory(parts, results)
-        val rowId = persistAssistant(parts)
+        // Reuse the row a previous flush already committed: an insert per flush
+        // would duplicate the turn after a result-row failure.
+        val rowId = assistantRowId ?: persistAssistant(parts).also { if (it != null) assistantRowId = it }
         // A result row without its assistant row would be an orphan pair.
-        if (rowId != null && results.isNotEmpty()) persistResults(results)
-        if (rowId != null) persisted = true
+        if (rowId == null) return null
+        if (results.isNotEmpty()) {
+            // ONLY a real result-row receipt retires the slice. A null here
+            // (insert rejected / no row written) must leave the range
+            // recoverable: reporting success would move the cursor past blocks
+            // whose result row is missing, and the next turn would re-send a
+            // tool_result the transcript never recorded.
+            val resultRowId = persistResults(results)
+            if (resultRowId == null) return null
+        }
+        persisted = true
         return rowId
     }
 }
@@ -183,7 +208,15 @@ internal suspend fun ChatViewModel.persistToolResultMessage(
     }
     val partsJson = buildToolResultPartsJson(persisted)
     val entity = try {
-        chatRepository.appendMessage(realSessionId.ifEmpty { sessionId }, "user", partsJson)
+        // [fix/tool-result-receipt-1201] The ONLY caller that opts into
+        // "committed row wins over a derived-metadata failure". The agent
+        // loop's failure barrier calls this again after an exception, and that
+        // retry has no stableId to find an already-committed row by -- so a
+        // committed row reported as a failure becomes a duplicate tool_result.
+        chatRepository.appendMessage(
+            realSessionId.ifEmpty { sessionId }, "user", partsJson,
+            tolerateDerivedMetadataFailure = true,
+        )
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
