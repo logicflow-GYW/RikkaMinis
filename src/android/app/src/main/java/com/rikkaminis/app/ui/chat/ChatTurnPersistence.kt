@@ -28,7 +28,42 @@ import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.launch
 
+/** Failure-only barrier for the current, not-yet-durable tool turn. */
+internal class CompletedToolTurnPersistence(
+    private val assistantParts: () -> List<AgentContentPart>,
+    private val completedResults: () -> List<AgentContentPart.ToolResult>,
+    private val syncHistory: suspend (List<AgentContentPart>, List<AgentContentPart.ToolResult>) -> Unit,
+    private val persistAssistant: suspend (List<AgentContentPart>) -> String?,
+    private val persistResults: suspend (List<AgentContentPart.ToolResult>) -> Unit,
+) {
+    private var persisted = false
 
+    fun markPersisted() { persisted = true }
+
+    /**
+     * Persist the finished pairs of this turn. Returns the assistant row id
+     * that now covers the slice, or null when nothing was written — the
+     * caller may only advance the unpersisted cursor on a non-null row.
+     */
+    suspend fun flush(): String? {
+        if (persisted) return null
+        // UI statuses alone are not completion evidence. No synthetic results.
+        val byId = completedResults().associateBy { it.id }
+        val snapshotParts = assistantParts()
+        val uses = snapshotParts.filterIsInstance<AgentContentPart.ToolUse>()
+            .filter { it.id in byId }.distinctBy { it.id }
+        val ids = uses.map { it.id }.toSet()
+        val parts = snapshotParts.filter { it !is AgentContentPart.ToolUse || it.id in ids }
+        val results = uses.map { byId.getValue(it.id) }
+        // Keep in-memory continuation paired even when the disk write fails.
+        syncHistory(parts, results)
+        val rowId = persistAssistant(parts)
+        // A result row without its assistant row would be an orphan pair.
+        if (rowId != null && results.isNotEmpty()) persistResults(results)
+        if (rowId != null) persisted = true
+        return rowId
+    }
+}
 
 /**
  * Persist a single agent turn: the ordered list of AgentContentParts produced
