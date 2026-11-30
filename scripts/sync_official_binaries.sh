@@ -13,7 +13,7 @@
 # an upstream release APK.
 #
 # NOTE: proot is NOT handled here any more. The sandbox engine (libproot.so, its
-# loaders and assets/proot-aarch64) is built from source in CI via
+# loaders) is built from source in CI via
 # deps/build_proot.sh (deps/proot submodule + vendored deps/talloc), so it must
 # never be overwritten with an extracted binary — doing so would defeat the
 # reproducible build. Refresh proot by bumping the deps/proot submodule instead.
@@ -41,7 +41,7 @@ JNI_DIR="$MAIN_DIR/jniLibs/arm64-v8a"
 ASSETS_DIR="$MAIN_DIR/assets"
 
 # The exact set this fork vendors. Keep in sync with build.gradle.kts.
-# proot (libproot.so, libproot-loader*.so, assets/proot-aarch64) is NOT here:
+# proot (libproot.so, libproot-loader*.so) is NOT here:
 # it is built from source via deps/build_proot.sh, not extracted.
 #
 # [pkg-rename] libjieba_jni.so and libminis_crash_handler.so are ALSO excluded:

@@ -157,16 +157,22 @@ class ChatProcessSwipeRenderTest {
         }
         compose.runOnIdle { assertEquals(0, opens) }
     }
-    @Test fun blockers_fold_off_and_new_empty_round_do_not_fall_back_to_old() {
+    @Test fun blockers_fold_off_and_new_user_block_but_empty_live_round_opens() {
         show()
         compose.runOnIdle { blocked = true }; left()
         compose.runOnIdle { blocked = false; folded = false }; left()
         compose.runOnIdle {
+            assertEquals(0, opens)
             folded = true
-            messages = messages.map { it.copy(isStreaming = false) } + ChatMessage("new", "assistant", "", isStreaming = true)
+            messages = messages.map { it.copy(isStreaming = false) } + ChatMessage("user", "user", "next")
         }
         left()
-        compose.runOnIdle { assertEquals(0, opens) }
+        compose.runOnIdle {
+            assertEquals(0, opens)
+            messages = messages + ChatMessage("new", "assistant", "", isStreaming = true)
+        }
+        left()
+        compose.runOnIdle { assertEquals("new", opened); assertEquals(1, opens) }
     }
     @Test fun switching_session_round_or_overlay_while_pressed_cancels_the_stroke() {
         show()

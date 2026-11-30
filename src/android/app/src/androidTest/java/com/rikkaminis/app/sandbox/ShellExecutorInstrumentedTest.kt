@@ -290,8 +290,12 @@ class ShellExecutorInstrumentedTest {
     private fun canBoot(): Boolean {
         return try {
             context.assets.open("alpine-minirootfs.tar.gz").use { }
-            context.assets.open("proot-aarch64").use { }
-            true
+            // [apk-size 2026-11-29] Probe the binary the app actually executes
+            // (extracted from jniLibs to nativeLibraryDir at install time).
+            // The former assets/proot-aarch64 duplicate is retired, so probing
+            // it would now silently skip every boot-dependent test.
+            val proot = java.io.File(context.applicationInfo.nativeLibraryDir, "libproot.so")
+            proot.exists() && proot.canExecute()
         } catch (_: Exception) {
             false
         }

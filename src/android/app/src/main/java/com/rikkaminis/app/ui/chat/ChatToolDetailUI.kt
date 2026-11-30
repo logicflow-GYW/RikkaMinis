@@ -1367,14 +1367,9 @@ internal fun buildDiffPreview(
 // register with the same plain-Compose SelectionRegistrar (NOT MinisTextKit,
 // which is the chat-list markdown layer and isn't involved here).
 
-private const val LAZY_TOOL_CHUNK_LINES = 40
-private const val LAZY_TOOL_INITIAL_CHUNKS = 5            // ~200 lines
-private const val LAZY_TOOL_BATCH_CHUNKS = 5              // +200 lines per reveal
-private const val LAZY_TOOL_INITIAL_BYTE_CAP = 10 * 1024 // clamp first window to ~10KB
-
 /** [F-11 meta-audit-1028] Distance from the bottom (in px) that still counts as
- *  "the user reached the end of what is currently revealed". Extracted from the
- *  inline literal so the auto-reveal predicate below is unit-testable. */
+ *  "the user reached the end of what is currently revealed"; the predicate
+ *  below is unit-testable. */
 private const val LAZY_TOOL_NEAR_BOTTOM_PX = 600
 
 /**
@@ -1403,44 +1398,15 @@ internal fun shouldAutoRevealMore(
     return scrollValue >= maxValue - nearBottomPx
 }
 
-/** Split [text] into ordered 40-line chunks. Each chunk keeps its trailing
- *  newline so concatenation round-trips. */
-private fun chunkToolOutput(text: String): List<String> {
-    if (text.isEmpty()) return emptyList()
-    val lines = text.split("\n")
-    val out = ArrayList<String>((lines.size / LAZY_TOOL_CHUNK_LINES) + 1)
-    var i = 0
-    while (i < lines.size) {
-        val end = minOf(i + LAZY_TOOL_CHUNK_LINES, lines.size)
-        // Re-join with "\n"; the final chunk omits the trailing separator that
-        // split() consumed, which is fine — we never re-concatenate for display.
-        out.add(lines.subList(i, end).joinToString("\n"))
-        i = end
-    }
-    return out
-}
-
-/** Initial reveal count: up to [LAZY_TOOL_INITIAL_CHUNKS], further clamped so
- *  the first window stays under [LAZY_TOOL_INITIAL_BYTE_CAP] (covers a few very
- *  long lines that fit in < 5 chunks but exceed 10KB). */
-private fun initialRevealChunks(chunks: List<String>): Int {
-    if (chunks.isEmpty()) return 0
-    var count = 0
-    var bytes = 0
-    for (chunk in chunks.take(LAZY_TOOL_INITIAL_CHUNKS)) {
-        bytes += chunk.toByteArray(Charsets.UTF_8).size
-        count++
-        if (bytes >= LAZY_TOOL_INITIAL_BYTE_CAP) break
-    }
-    return count.coerceAtLeast(1)
-}
-
 /**
- * [T-android-tool-result-lazy-render] Render [bodyText] with incremental reveal.
- * Builds the revealed prefix as ONE AnnotatedString (optionally linkified) so
- * selection/copy spans the whole revealed window as a single contiguous Text,
- * then a "Load more / Load all" footer. Caller supplies the surrounding
- * verticalScroll (passed in as [scrollState]) + SelectionContainer.
+ * [T-android-tool-result-lazy-render] Render [bodyText] with incremental
+ * reveal. **Each revealed chunk is laid out as its own bounded `Text`** (each
+ * ≤ `LAZY_TOOL_CHUNK_BYTE_CAP`); the revealed prefix is never joined into one
+ * long `AnnotatedString` — that join is what handed ~40 KiB to `StaticLayout`
+ * (five 8 KiB chunks) and made "Load all" rebuild the whole block as a single
+ * unbounded string. The initial reveal stays within the historical ~10 KiB
+ * window. Caller supplies the surrounding verticalScroll (passed in as
+ * [scrollState]) + SelectionContainer.
  *
  * Auto-reveal is gated on the scroll position reaching the bottom — NOT on the
  * footer being positioned. The body lives inside a `verticalScroll` Column,
@@ -1485,23 +1451,17 @@ private fun LazyRevealToolText(
     linkColor: Color = Color(0xFF0A84FF),
 ) {
     val chunks = remember(bodyText) { chunkToolOutput(bodyText) }
+    val cumulativeLines = remember(bodyText) { toolOutputLineOffsets(chunks) }
     // Reset the reveal window whenever the underlying text changes (e.g. the
     // user pages to a different tool block, which swaps bodyText).
     var revealed by remember(bodyText) { mutableStateOf(initialRevealChunks(chunks)) }
     val total = chunks.size
-    val shownText = remember(bodyText, revealed) {
-        chunks.take(revealed.coerceIn(1, total.coerceAtLeast(1))).joinToString("\n")
-    }
+    // Bounded per-`Text` paging. The revealed prefix is NOT joined into one
+    // long AnnotatedString: a join of N capped chunks would hand N×cap bytes
+    // to StaticLayout in one call, and "Load all" would rebuild the whole block
+    // as a single string. Each element below is its own bounded Text.
+    val shownChunks = remember(bodyText, revealed) { revealedChunks(chunks, revealed) }
     val urlClick = LocalMarkdownUrlClickHandler.current
-    val displayed = remember(shownText, urlClick, linkify, linkColor) {
-        if (linkify && urlClick != null) {
-            com.rikkaminis.app.ui.util.linkifyUrls(
-                text = shownText,
-                onClick = urlClick,
-                linkColor = linkColor,
-            )
-        } else androidx.compose.ui.text.AnnotatedString(shownText)
-    }
 
     // Auto-grow the window when the user scrolls within ~600px of the bottom of
     // the currently-revealed content. derivedStateOf keeps the predicate from
@@ -1521,18 +1481,29 @@ private fun LazyRevealToolText(
     }
 
     Column(modifier = modifier) {
-        Text(
-            text = displayed,
-            fontSize = 13.sp,
-            fontFamily = FontFamily.Monospace,
-            color = color,
-            lineHeight = 18.sp,
-            modifier = Modifier.fillMaxWidth(),
-        )
+        shownChunks.forEach { chunk ->
+            val displayed = remember(chunk, urlClick, linkify, linkColor) {
+                if (linkify && urlClick != null) {
+                    com.rikkaminis.app.ui.util.linkifyUrls(
+                        text = chunk,
+                        onClick = urlClick,
+                        linkColor = linkColor,
+                    )
+                } else androidx.compose.ui.text.AnnotatedString(chunk)
+            }
+            Text(
+                text = displayed,
+                fontSize = 13.sp,
+                fontFamily = FontFamily.Monospace,
+                color = color,
+                lineHeight = 18.sp,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
         if (revealed < total) {
-            val remainingChunks = total - revealed
-            val nextLines = minOf(LAZY_TOOL_BATCH_CHUNKS, remainingChunks) * LAZY_TOOL_CHUNK_LINES
-            val remainingLines = remainingChunks * LAZY_TOOL_CHUNK_LINES
+            val next = (revealed + LAZY_TOOL_BATCH_CHUNKS).coerceAtMost(total)
+            val nextLines = cumulativeLines[next] - cumulativeLines[revealed]
+            val remainingLines = cumulativeLines[total] - cumulativeLines[revealed]
             Spacer(modifier = Modifier.height(10.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1544,9 +1515,7 @@ private fun LazyRevealToolText(
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
                     color = color.copy(alpha = 0.9f),
-                    modifier = Modifier.clickable {
-                        revealed = (revealed + LAZY_TOOL_BATCH_CHUNKS).coerceAtMost(total)
-                    },
+                    modifier = Modifier.clickable { revealed = next },
                 )
                 Text(
                     text = stringResource(R.string.chat_tool_load_all, remainingLines),

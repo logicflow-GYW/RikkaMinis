@@ -23,6 +23,9 @@ internal data class ChatProcessStatus(
     val allSucceeded: Boolean get() = running == 0 && failed == 0 && cancelled == 0 && skipped == 0
 }
 
+/** Shared by the status-row click and viewport swipe, including an empty live round. */
+internal fun ChatProcessStatus.canOpenChatProcess(isStreaming: Boolean): Boolean = hasDetails || isStreaming
+
 internal fun chatProcessStatus(blocks: List<AssistantBlock>, showThinking: Boolean): ChatProcessStatus {
     var calls = 0
     var running = 0

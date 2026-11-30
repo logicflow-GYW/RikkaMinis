@@ -1385,7 +1385,10 @@ class RootfsManager private constructor(private val context: Context) {
             val needed = compressedAssetBytes * ROOTFS_EXPANSION_FACTOR + ROOTFS_SPACE_MARGIN_MB * 1024L * 1024L
             return usableBytes >= needed
         }
-        private const val PROOT_ASSET = "proot-aarch64"
+        // [apk-size 2026-11-29] PROOT_ASSET was a dead declaration (zero
+        // readers) pointing at assets/proot-aarch64, a byte-identical duplicate
+        // of nativeLibraryDir/libproot.so. Removed with the asset itself so no
+        // future edit resurrects the copy by "reusing" this constant.
         private const val DEFAULT_MOUNT_ASSET = "default_mount"
         private val OFFLINE_PACKAGES = listOf(
             "bash-5.2.37-r0.apk",
