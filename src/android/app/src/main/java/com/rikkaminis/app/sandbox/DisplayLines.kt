@@ -140,6 +140,111 @@ fun toolOutputForStorage(existingContent: String, resultContent: String): String
         .joinToString("\n") { truncateToolOutputLineForDisplay(it) }
 }
 
+/** Start token of the OSC 1337 `MinisOpenURL` marker emitted by the
+ *  `/usr/local/bin/minis-open` shim. */
+internal const val OSC_MINIS_OPEN_URL_START: String = "\u001B]1337;MinisOpenURL="
+
+/**
+ * Upper bound for the protocol carry that bridges read-chunk boundaries while
+ * a marker is still incomplete. A marker whose payload does not terminate
+ * within this budget is dropped rather than growing the carry without a
+ * limit; display state never holds more than
+ * [TOOL_OUTPUT_DISPLAY_LINE_MAX_BYTES] per row regardless.
+ */
+internal const val MAX_OSC_PROTOCOL_CARRY_CHARS: Int = 16 * 1024
+
+/** Text left after [drainOscMarkers]: visible bytes, the incomplete marker
+ *  tail to prepend to the next read chunk, and captured URLs in stream order. */
+internal data class OscDrain(
+    val visible: String,
+    val carry: String,
+    val urls: List<String>,
+)
+
+private fun boundedOscCarry(carry: String): String =
+    if (carry.length > MAX_OSC_PROTOCOL_CARRY_CHARS) "" else carry
+
+/** Length of the longest suffix of [text] that is a proper prefix of the OSC
+ *  marker start token (a read chunk may split the token itself). */
+private fun markerStartPrefixSuffixLength(text: String): Int {
+    val max = minOf(text.length, OSC_MINIS_OPEN_URL_START.length - 1)
+    for (k in max downTo 1) {
+        if (text.endsWith(OSC_MINIS_OPEN_URL_START.substring(0, k))) return k
+    }
+    return 0
+}
+
+/**
+ * Extract OSC `MinisOpenURL` markers from one RAW read chunk **before** any
+ * display truncation, so a URL that sits in the middle of an over-long row
+ * (or straddles a read-chunk boundary) is still delivered to the broker.
+ *
+ * Doing this after [truncateToolOutputLineForDisplay] is wrong: the head/tail
+ * window cuts a marker that is not inside either window, and the completion
+ * path's `TerminalSanitizer` strips the marker before anything can read it —
+ * the URL is then lost for good (2026-11-30 takeover review, +3634).
+ *
+ * State is bounded by [MAX_OSC_PROTOCOL_CARRY_CHARS]. Terminators accepted:
+ * BEL and `ESC \` (same protocol as `MinisUrlMarker`). Text outside markers is
+ * returned byte-for-byte; complete markers are removed from [OscDrain.visible]
+ * and their payloads returned untruncated in [OscDrain.urls].
+ */
+internal fun drainOscMarkers(carry: String, text: String): OscDrain {
+    if (carry.isEmpty() && text.indexOf('\u001B') < 0) return OscDrain(text, "", emptyList())
+    val combined = carry + text
+    val urls = ArrayList<String>(1)
+    val visible = StringBuilder(combined.length)
+    var pos = 0
+    while (true) {
+        val start = combined.indexOf(OSC_MINIS_OPEN_URL_START, pos)
+        if (start < 0) {
+            visible.append(combined, pos, combined.length)
+            break
+        }
+        visible.append(combined, pos, start)
+        var t = start + OSC_MINIS_OPEN_URL_START.length
+        var end = -1
+        var endLen = 0
+        var broken = false
+        while (t < combined.length) {
+            val c = combined[t]
+            if (c == '\u0007') {
+                end = t; endLen = 1
+            } else if (c == '\u001B' && t + 1 < combined.length) {
+                if (combined[t + 1] == '\\') {
+                    end = t; endLen = 2
+                } else {
+                    broken = true
+                }
+            }
+            if (end >= 0 || broken) break
+            t++
+        }
+        if (end < 0 && !broken) {
+            // Unfinished at the chunk boundary: hold it, do not display it.
+            return OscDrain(visible.toString(), boundedOscCarry(combined.substring(start)), urls)
+        }
+        if (broken) {
+            // Not a well-formed marker; keep it visible exactly like the old
+            // parser did when its regex found no match.
+            visible.append(combined, start, t + 1)
+            pos = t + 1
+            continue
+        }
+        val url = combined.substring(start + OSC_MINIS_OPEN_URL_START.length, end)
+        if (url.isNotEmpty()) urls.add(url)
+        pos = end + endLen
+    }
+    val whole = visible.toString()
+    val keep = markerStartPrefixSuffixLength(whole)
+    if (keep == 0) return OscDrain(whole, "", urls)
+    return OscDrain(
+        whole.substring(0, whole.length - keep),
+        boundedOscCarry(whole.substring(whole.length - keep)),
+        urls,
+    )
+}
+
 /**
  * Split [text] into display lines, prepending [previousPartial] (the
  * unterminated tail of the previous chunk) so a line straddling a chunk
@@ -209,7 +314,12 @@ internal class DisplayLineBuffer(private val maxLines: Int = 50) {
         val rows = ArrayList<Row>(committed.size + 1)
         rows.addAll(committed)
         partial?.let(rows::add)
+        // The 50-row window is a silent scrollback ceiling: dropping the oldest
+        // rows to reach it is the terminal's normal behaviour (the baseline
+        // rendered exactly `takeLast(maxLines)`), so it must not add a notice
+        // row of its own — that row would push a full 50-row window to 51.
         var start = (rows.size - maxLines).coerceAtLeast(0)
+        val lineWindowStart = start
         var bytes = 0
         for (i in start until rows.size) bytes += rows[i].bytes + 1
         // Keep at least the newest row; reserve a little room for the notice.
@@ -218,6 +328,9 @@ internal class DisplayLineBuffer(private val maxLines: Int = 50) {
             start++
         }
         val body = rows.subList(start, rows.size).joinToString("\n") { it.text }
-        return if (start > 0) "…[$start earlier display lines omitted]\n$body" else body
+        // Only byte-budget eviction is announced: it drops rows the line window
+        // would have kept.
+        val byteEvicted = start - lineWindowStart
+        return if (byteEvicted > 0) "…[$byteEvicted earlier display lines omitted]\n$body" else body
     }
 }

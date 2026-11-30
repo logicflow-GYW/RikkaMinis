@@ -274,6 +274,13 @@ class PersistentShell(
         var onComplete: ((String, Int, Boolean) -> Unit)? = null,
         /** Unterminated tail carried across read chunks (see [feedLines]). */
         var pendingPartial: String = "",
+        /**
+         * Bounded protocol carry: an OSC `MinisOpenURL` marker split across
+         * read chunks, captured BEFORE display truncation so an over-long row
+         * cannot cut its payload. See [drainOscMarkers]; hard-capped by
+         * [MAX_OSC_PROTOCOL_CARRY_CHARS].
+         */
+        var pendingOscCarry: String = "",
     ) {
         // [fix/crash-storm-double-resume] Completion can be signalled from
         // two threads racing each other: `stop()` (running on the memory-
@@ -644,7 +651,16 @@ class PersistentShell(
     private fun feedLines(text: String, cb: CommandCallback) {
         if (text.isEmpty()) return
         val callback = cb.lineCallback ?: return
-        val chunk = splitDisplayLines(cb.pendingPartial, text)
+        // Protocol first: capture OSC MinisOpenURL payloads from the RAW chunk,
+        // before display truncation can cut a marker that sits in the middle of
+        // an over-long row. Complete markers are replayed as marker-only lines
+        // through the same callback (which offers the URL and drops the line);
+        // the visible text fed to the display path has them removed, so a
+        // marker is never offered twice and no raw escape reaches a Text.
+        val osc = drainOscMarkers(cb.pendingOscCarry, text)
+        cb.pendingOscCarry = osc.carry
+        for (url in osc.urls) callback(OSC_MINIS_OPEN_URL_START + url + "\u0007", false)
+        val chunk = splitDisplayLines(cb.pendingPartial, osc.visible)
         cb.pendingPartial = chunk.pendingPartial
         for (line in chunk.complete) {
             val cleaned = line.replace("\r", "")

@@ -269,7 +269,15 @@ class ShellToolOutputSafetyTest {
         assertTrue(display.contains("truncateToolOutputLineForDisplay(line)"))
         assertTrue(display.contains("TOOL_OUTPUT_DISPLAY_WINDOW_MAX_BYTES"))
         val shell = source("src/android/app/src/main/java/com/rikkaminis/app/sandbox/PersistentShell.kt")
-        assertTrue(shell.contains("val chunk = splitDisplayLines(cb.pendingPartial, text)"))
+        assertTrue(shell.contains("val osc = drainOscMarkers(cb.pendingOscCarry, text)"))
+        assertTrue(shell.contains("val chunk = splitDisplayLines(cb.pendingPartial, osc.visible)"))
+        // Order is the fix: the protocol pass must run BEFORE the display split,
+        // otherwise the row cap cuts a marker out of an over-long row.
+        assertTrue(
+            "OSC extraction must precede the display split",
+            shell.indexOf("drainOscMarkers(cb.pendingOscCarry, text)") <
+                shell.indexOf("splitDisplayLines(cb.pendingPartial, osc.visible)"),
+        )
         assertTrue(shell.contains("if (partial.isNotEmpty()) callback(partial, true)"))
         val stream = source("src/android/app/src/main/java/com/rikkaminis/app/ui/chat/ChatShellExecution.kt")
         assertTrue(stream.contains("if (isPartial) buf.onPartialLine(cleanedLine) else buf.onCompleteLine(cleanedLine)"))
@@ -296,5 +304,92 @@ class ShellToolOutputSafetyTest {
         assertEquals("Wed Sep  9 16:43:51 UTC 2026", streamedLinesForDisplay("Wed Sep  9 16:43:51 UTC 2026", key, isPartial = false))
         resetDisplayBuffer(key)
         resetDisplayBuffer("short-stream")
+    }
+
+    @Test
+    fun `line window alone does not add an omission notice row`() {
+        val buf = DisplayLineBuffer()
+        val done = List(50) { "log ${it + 1}" }
+        for (line in done) buf.onCompleteLine(line)
+        buf.onPartialLine("live partial")
+        val rendered = buf.render()
+        assertEquals(done.drop(1).plus("live partial").joinToString("\n"), rendered)
+        assertFalse(rendered.contains(windowMarker))
+    }
+
+    @Test
+    fun `byte budget eviction still announces the rows it dropped`() {
+        val buf = DisplayLineBuffer()
+        repeat(50) { buf.onCompleteLine("r".repeat(3_500)) }
+        val rendered = buf.render()
+        assertTrue(rendered.contains(windowMarker))
+        assertTrue("preview ${rendered.toByteArray(Charsets.UTF_8).size} UTF8 bytes", rendered.toByteArray(Charsets.UTF_8).size <= 64 * 1024)
+    }
+
+    @Test
+    fun `osc protocol payload survives an over-long row before display truncation`() {
+        // The takeover review regression: the marker sits in the middle of a
+        // row wider than the display cap, so extraction must run first.
+        val url = "https://example.invalid/object?opaque=" + "x".repeat(3_500)
+        val raw = "z".repeat(5_200) + "\u001B]1337;MinisOpenURL=$url\u0007" + "\nafter\n"
+        var carry = ""
+        val urls = mutableListOf<String>()
+        val visible = StringBuilder()
+        for (slab in raw.chunked(4096)) {
+            val d = drainOscMarkers(carry, slab)
+            carry = d.carry
+            urls += d.urls
+            visible.append(d.visible)
+        }
+        assertEquals("URL delivery count=${urls.size}", listOf(url), urls)
+        assertTrue(visible.toString().endsWith("\nafter\n"))
+        assertFalse("raw marker leaked into display text", visible.contains("MinisOpenURL"))
+        val buf = DisplayLineBuffer()
+        for (line in splitDisplayLines("", visible.toString()).complete) buf.onCompleteLine(line)
+        assertBounded(buf.render())
+    }
+
+    @Test
+    fun `osc bel and st terminators are delivered across read boundaries`() {
+        for (terminator in listOf("\u0007", "\u001B\\")) {
+            val url = "https://example.invalid/path?q=ok"
+            val raw = "before\n\u001B]1337;MinisOpenURL=$url$terminator\nafter\n"
+            var carry = ""
+            val urls = mutableListOf<String>()
+            val visible = StringBuilder()
+            for (slab in raw.chunked(17)) {
+                val d = drainOscMarkers(carry, slab)
+                carry = d.carry
+                urls += d.urls
+                visible.append(d.visible)
+            }
+            assertEquals("terminator=$terminator", listOf(url), urls)
+            // The marker sat on its own line, so removal leaves a blank row;
+            // the display caller drops empty rows, the buffer never sees one.
+            assertEquals("before\n\nafter\n", visible.toString())
+            val buf = DisplayLineBuffer()
+            for (line in splitDisplayLines("", visible.toString()).complete) {
+                if (line.isNotEmpty()) buf.onCompleteLine(line)
+            }
+            assertEquals("before\nafter", buf.render())
+        }
+    }
+
+    @Test
+    fun `unterminated osc payload is dropped after the protocol carry cap`() {
+        var carry = ""
+        val visible = StringBuilder()
+        var delivered = 0
+        val payload = "\u001B]1337;MinisOpenURL=https://example.invalid/" + "y".repeat(20_000)
+        for (slab in payload.chunked(4_096)) {
+            val d = drainOscMarkers(carry, slab)
+            assertTrue("carry=${d.carry.length} > cap", d.carry.length <= MAX_OSC_PROTOCOL_CARRY_CHARS)
+            carry = d.carry
+            delivered += d.urls.size
+            visible.append(d.visible)
+        }
+        assertEquals(0, delivered)
+        assertTrue("carry should be released once past the cap", carry.isEmpty())
+        assertFalse(visible.contains("MinisOpenURL"))
     }
 }
