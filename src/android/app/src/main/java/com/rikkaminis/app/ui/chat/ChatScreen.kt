@@ -261,6 +261,7 @@ fun ChatScreen(
     // counter so a stalled link is distinguishable from a long think.
     val awaitingResponseSinceMs by viewModel.awaitingResponseSinceMs.collectAsState()
     val canResume by viewModel.canResume.collectAsState()
+    val fallbackContinue by viewModel.fallbackContinue.collectAsState()
     val error by viewModel.error.collectAsState()
     val modelName by viewModel.modelName.collectAsState()
     val sessionCategory by viewModel.sessionCategory.collectAsState()
@@ -4301,9 +4302,14 @@ fun ChatScreen(
                                     SideEffect {
                                         selectionController.rememberMessageMarkdown(item.messageId, item.messageMarkdown)
                                     }
+                                    val ownsContinue = fallbackContinue.belongsTo(item.message.id)
                                     AssistantMessageView(
                                         message = item.message,
-                                        onRetry = { safeMutate { viewModel.retryLast() } },
+                                        onRetry = if (fallbackContinue.available && !ownsContinue) null else {
+                                            { safeMutate { viewModel.retryInlineError(item.message.id, ownsContinue) } }
+                                        },
+                                        onRetryLabel = if (ownsContinue) R.string.resume_action else null,
+                                        isRetrying = isStreaming,
                                         // [fix/zero-chunk-cancel] Only the live
                                         // trailing message can be awaiting; a
                                         // finished message must never show the

@@ -862,6 +862,15 @@ def run(repo: str) -> int:
 
 # ── self-test: negative controls, one per criterion ──────────────────────────
 
+def _mutate_pass3_success(src: str, replacement: str) -> str:
+    """Target T7's real decision, not an earlier failure-recovery mapping."""
+    before, marker, pass3 = src.partition(PASS3_MARK)
+    if not marker:
+        return src  # selftest reports a stale anchor, never a false witness
+    old = "                        result.success -> ToolBlockStatus.SUCCESS"
+    return before + marker + pass3.replace(old, replacement, 1)
+
+
 FIXTURES = [
     # (name, expected criterion substring, mutation)
     ("drop_critical_push", "CRITICAL loop-detector branch records the refusal",
@@ -1054,14 +1063,12 @@ FIXTURES = [
     # #124 (dual-gate seam): Pass 3 maps a SUCCESSFUL call back to RUNNING.
     # Nothing used to read the flip OUT of RUNNING.
     ("r3_pass3_success_running", "mapped back to ToolBlockStatus.RUNNING",
-     lambda s: s.replace(
-         "                        result.success -> ToolBlockStatus.SUCCESS",
-         "                        result.success -> ToolBlockStatus.RUNNING", 1)),
+     lambda s: _mutate_pass3_success(
+         s, "                        result.success -> ToolBlockStatus.RUNNING")),
     # #124b (family-hole): the success branch keeps its value and can never fire.
     ("r3_pass3_success_dead", "can never be taken",
-     lambda s: s.replace(
-         "                        result.success -> ToolBlockStatus.SUCCESS",
-         "                        !true -> ToolBlockStatus.SUCCESS", 1)),
+     lambda s: _mutate_pass3_success(
+         s, "                        !true -> ToolBlockStatus.SUCCESS")),
     # #125 (dual-gate seam): the sibling preflight refusal stops publishing.
     # T1 only ever pinned the CRITICAL branch.
     ("r3_preflight_push_gone", "never publishes it",

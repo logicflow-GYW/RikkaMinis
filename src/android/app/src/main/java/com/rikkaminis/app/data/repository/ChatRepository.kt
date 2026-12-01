@@ -14,6 +14,7 @@ import com.rikkaminis.app.data.db.MessageEntity
 import com.rikkaminis.app.data.db.UsageRecord
 import com.rikkaminis.app.data.storage.SessionFileStore
 import com.rikkaminis.app.provider.openai.stripOrphanThinkClosers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -738,6 +739,22 @@ class ChatRepository(
         // between this insert and the transcript commit marker is recovered by
         // finding this same id (never by inventing a fresh UUID on retry).
         stableId: String? = null,
+        // [fix/tool-result-receipt-1201] Opt-in to "the row is durable, so a
+        // failure of the DERIVED session metadata (last_message preview /
+        // updated_at) must not turn a committed append into a failed one".
+        //
+        // Defaults to FALSE on purpose: the other nine call sites (user turn,
+        // fork, queue drain, partial-stream recovery, assistant turn) rely on
+        // the historical contract where any failure — including the metadata
+        // refresh — propagates, so their callers' retry/report logic stays
+        // exactly as it was. Only [persistToolResultMessage] opts in, because
+        // its caller is the agent loop's failure barrier: it retries an append
+        // it believes failed, and a retry after a COMMITTED row has no stableId
+        // to find it by, so it lands a duplicate tool_result row.
+        //
+        // CancellationException still propagates in both modes: a cancelled
+        // coroutine must never be reported as a successful append.
+        tolerateDerivedMetadataFailure: Boolean = false,
     ): MessageEntity {
         // [Diag-appendMessage] Step markers so a hang between tool-END and the
         // next LLM round can be pinned to the exact DAO call that never returns
@@ -838,25 +855,66 @@ class ChatRepository(
                 AppLogger.info("ChatRepository", "appendMessage: insertMessage(retry) done (${System.currentTimeMillis() - t0}ms)")
             }
         }
-        val preview = extractTextPreview(capped)
-        AppLogger.info("ChatRepository", "appendMessage: updateLastMessage enter hasPreview=${preview != null}")
-        if (preview != null) {
-            dao.updateLastMessage(sessionId, preview, now)
-        } else {
-            // [fix/preview-null-overwrite] A toolResult-only tail parses to a
-            // null preview: every tool round of a multi-round agent turn lands
-            // a user row whose parts are all tool_result (no text part), and
-            // extractTextPreview only understands text/mediaRef/toolUse.
-            // Overwriting last_message with null left the drawer's second line
-            // blank for the whole next model round — minutes with slow models.
-            // Keep the previous preview instead (mirrors
-            // updateSessionPreview's no-op-on-null guard in this same class)
-            // and only bump updated_at so date grouping / ordering stay live.
-            // No consumer depends on a null preview: the drawer surfaces
-            // sessions by message counts (P0-1-drawer-title-visibility) and
-            // the PAUSED badge derives from role + parts_json
-            // (interruptedSessionIds), never from last_message.
-            dao.touchSession(sessionId, now)
+        // [fix/tool-result-receipt-1201] THE ROW IS ALREADY DURABLE HERE. The
+        // INSERT above committed it; everything below only refreshes DERIVED
+        // session metadata (`last_message` preview / `updated_at`).
+        //
+        // Whether that failure decides this call's outcome is the CALLER's
+        // decision, not a global one. The tool-result path opts in
+        // (`tolerateDerivedMetadataFailure = true`): its retry cannot find a
+        // committed row (no stableId on that path), so a committed row reported
+        // as a failure becomes a DUPLICATE tool_result row. Every other caller
+        // keeps the historical contract — metadata failures still propagate —
+        // so their retry / reporting logic is untouched by this fix.
+        //
+        // Cancellation propagates untouched in both modes: a cancelled
+        // coroutine must not be reported as success.
+        try {
+            val preview = extractTextPreview(capped)
+            AppLogger.info("ChatRepository", "appendMessage: updateLastMessage enter hasPreview=${preview != null}")
+            if (preview != null) {
+                dao.updateLastMessage(sessionId, preview, now)
+            } else {
+                // [fix/preview-null-overwrite] A toolResult-only tail parses to a
+                // null preview: every tool round of a multi-agent turn lands
+                // a user row whose parts are all tool_result (no text part), and
+                // extractTextPreview only understands text/mediaRef/toolUse.
+                // Overwriting last_message with null left the drawer's second line
+                // blank for the whole next model round -- minutes with slow models.
+                // Keep the previous preview instead (mirrors
+                // updateSessionPreview's no-op-on-null guard in this same class)
+                // and only bump updated_at so date grouping / ordering stay live.
+                // No consumer depends on a null preview: the drawer surfaces
+                // sessions by message counts (P0-1-drawer-title-visibility) and
+                // the PAUSED badge derives from role + parts_json
+                // (interruptedSessionIds), never from last_message.
+                dao.touchSession(sessionId, now)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!tolerateDerivedMetadataFailure) {
+                // Historical contract: a failed metadata refresh fails the
+                // append, even though the row is durable. Callers that need
+                // the durable row instead opt in explicitly.
+                AppLogger.warning(
+                    "ChatRepository",
+                    "appendMessage: row committed but session preview refresh failed " +
+                        "(${e.javaClass.simpleName}: ${e.message?.take(80)}) -- propagating " +
+                        "(session=$sessionId id=${persisted.id})",
+                )
+                throw e
+            }
+            // The row is durable; only the derived preview / updated_at refresh
+            // failed. Report it (the list catches up on the next append) and hand
+            // back the committed row -- the alternative is a caller that retries
+            // an append that already succeeded.
+            AppLogger.warning(
+                "ChatRepository",
+                "appendMessage: row committed but session preview refresh failed " +
+                    "(${e.javaClass.simpleName}: ${e.message?.take(80)}) -- returning the durable row " +
+                    "(session=$sessionId id=${persisted.id})",
+            )
         }
         AppLogger.info("ChatRepository", "appendMessage: updateLastMessage done (${System.currentTimeMillis() - t0}ms)")
         return persisted

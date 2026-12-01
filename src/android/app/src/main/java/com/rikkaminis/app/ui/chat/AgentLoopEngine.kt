@@ -1120,6 +1120,7 @@ internal class AgentLoopEngine(
         // recovery orders a row's segments by it. Monotonic here means one
         // order no matter how many turns the bubble spans.
         var attemptIndex = 0
+        var pendingToolTurn: CompletedToolTurnPersistence? = null
 
         try {
         // [feat/runtime-limits-panel] 循环上界从 prefs 读（默认 256）。取一次局部
@@ -4347,6 +4348,133 @@ internal class AgentLoopEngine(
             // command line exists nowhere else), consumed by the
             // persistToolResultMessage call at the end of the turn.
             val transcriptRedactions = mutableMapOf<String, String>()
+            // Capture real returns before Pass 3: a later sibling can throw.
+            val completedToolResults = java.util.concurrent.ConcurrentHashMap<String, ToolExecutionResult>()
+            val failureBlockStart = loopState.unpersistedBlockStart
+            // Computed only when the failure barrier actually runs, so the
+            // normal path keeps its single buildTurnParts call per turn. The
+            // slice starts at the run-scoped cursor (same value captured above).
+            val failureParts = { host.buildTurnParts(loopState.allToolBlocks, loopState.unpersistedBlockStart, toolInputMap) }
+            val failureAssistantHistoryIndex = run {
+                val byIdentity = host.agentHistory.indexOfFirst { it === turnAssistantMessage }
+                // A continuation merged into the previous assistant entry; only
+                // accept an entry that already carries this turn's tool calls,
+                // never an unrelated earlier turn.
+                if (byIdentity >= 0) byIdentity else host.agentHistory.indexOfLast {
+                    it.role == LLMMessage.Role.ASSISTANT &&
+                        it.contentParts.orEmpty().any { part -> part is AgentContentPart.ToolUse }
+                }
+            }
+            var toolResultsAddedToHistory = false
+            val toolTurnPersistence = CompletedToolTurnPersistence(
+                assistantParts = failureParts,
+                completedResults = {
+                    val assembled = resultParts.filterIsInstance<AgentContentPart.ToolResult>().associateBy { it.id }
+                    val snapshot = com.rikkaminis.app.data.EnvVarRedactor.snapshot()
+                    val captured = completedToolResults.toMap()
+                    for ((id, result) in captured) {
+                        val index = loopState.allToolBlocks.indexOfFirst { it.id == id }
+                        if (index >= 0 && loopState.allToolBlocks[index].toolStatus in ChatViewModel.IN_FLIGHT_TOOL_STATUSES) {
+                            val block = loopState.allToolBlocks[index]
+                            val output = if (block.toolName == "shell_execute") {
+                                toolOutputForStorage(block.content, result.output.lines().takeLast(80).joinToString("\n"))
+                            } else result.output
+                            loopState.allToolBlocks[index] = block.copy(
+                                content = output,
+                                toolStatus = when {
+                                    result.success -> ToolBlockStatus.SUCCESS
+                                    result.timedOut -> ToolBlockStatus.TIMEOUT
+                                    else -> ToolBlockStatus.FAILED
+                                },
+                                toolTitle = result.toolTitle.ifEmpty { block.toolTitle },
+                                durationMs = System.currentTimeMillis() - block.startTimeMs,
+                                browserURL = result.pageURL ?: block.browserURL,
+                                imageFilePath = result.imageFilePath ?: block.imageFilePath,
+                            )
+                        }
+                    }
+                    failureParts().filterIsInstance<AgentContentPart.ToolUse>().mapNotNull { use ->
+                        assembled[use.id] ?: captured[use.id]?.let { result ->
+                            if (result.privacyRedacted && com.rikkaminis.app.data.EnvVarPrivacyStore.isEnabled) {
+                                transcriptRedactions[use.id] = com.rikkaminis.app.data.EnvVarRedactor.redactWithSnapshot(result.output, snapshot, null).text
+                            }
+                            AgentContentPart.ToolResult(
+                                id = use.id, name = use.name, content = result.output,
+                                isError = !result.success, imageData = result.imageData,
+                                imageMimeType = result.imageMimeType, imageLinuxPath = result.imageLinuxPath,
+                            )
+                        }
+                    }
+                },
+                syncHistory = { parts, results ->
+                    // Drop only this turn's tool_use blocks that produced no
+                    // result; earlier turns and the completed pairs stay.
+                    val completedIds = results.map { it.id }.toSet()
+                    for (index in loopState.allToolBlocks.lastIndex downTo failureBlockStart) {
+                        val block = loopState.allToolBlocks[index]
+                        if (block.kind == "tool_use" && block.id !in completedIds) loopState.allToolBlocks.removeAt(index)
+                    }
+                    // Refresh the pill statuses (SUCCESS/TIMEOUT/FAILED) that the
+                    // normal path would have published. Not a turn finalize: the
+                    // caller's error reporter still owns the single
+                    // isStreaming=false write. Main-thread like every other
+                    // updateAssistantMessage call in this loop.
+                    withContext(Dispatchers.Main) {
+                        host.updateAssistantMessage(
+                            loopState.assistantId, loopState.accumulatedText, true, loopState.allToolBlocks,
+                            isAwaitingModelResponse = false,
+                        )
+                    }
+                    if (failureAssistantHistoryIndex >= 0) {
+                        host.agentHistory[failureAssistantHistoryIndex] = host.agentHistory[failureAssistantHistoryIndex].copy(contentParts = parts)
+                    }
+                    if (!toolResultsAddedToHistory && results.isNotEmpty()) {
+                        host.agentHistory.add(LLMMessage(LLMMessage.Role.USER, "", contentParts = results))
+                        toolResultsAddedToHistory = true
+                    }
+                },
+                persistAssistant = { parts ->
+                    val meta = loopState.allToolBlocks.filter { it.kind == "tool_use" }.associateBy { it.id }
+                    // An empty slice means every block was an unfinished tool
+                    // use: leave the early row (the app already renders that
+                    // incomplete tail) instead of writing a blank row.
+                    val rowId = if (parts.isNotEmpty()) {
+                        val existingId = earlyAssistantDbId
+                        if (existingId != null) {
+                            host.updatePersistedAssistantTurn(existingId, parts, meta, anthropicReplay = null)
+                            commitTranscriptRow(loopState, existingId)
+                            existingId
+                        } else {
+                            persistTranscriptRow(
+                                loopState, parts, lastUsage, turnReasoningContent, meta,
+                                modelId = loopState.currentProvider.model.id, entryId = host.activeEntryId,
+                            ).also { earlyAssistantDbId = it }
+                        }
+                    } else {
+                        null
+                    }
+                    if (rowId != null) {
+                        if (failureAssistantHistoryIndex >= 0) {
+                            host.agentHistory[failureAssistantHistoryIndex] = host.agentHistory[failureAssistantHistoryIndex].copy(dbMessageId = rowId)
+                        }
+                    }
+                    rowId
+                },
+                persistResults = { results ->
+                    // Built through the same container shape the normal path
+                    // fills, so the audited argument is this turn's rows.
+                    val resultPartsForPersist = mutableListOf<AgentContentPart>()
+                    resultPartsForPersist.addAll(results)
+                    // [fix/tool-result-receipt-1201] Hand the barrier the ROW
+                    // RECEIPT, not a Unit. A null (no row written) must not be
+                    // reported as a durable slice -- the caller would advance
+                    // the unpersisted cursor past blocks whose result row never
+                    // landed. A thrown failure still propagates (the outer
+                    // catch suppresses it into the primary error).
+                    host.persistToolResultMessage(resultPartsForPersist, transcriptRedactions)
+                },
+            )
+            pendingToolTurn = toolTurnPersistence
 
             // ------------------------------------------------------------------
             // Tool dispatch — split into passes so a batch of read-only tools
@@ -4719,6 +4847,7 @@ internal class AgentLoopEngine(
                                 )
                             }
                             execMsById[p.id] = System.currentTimeMillis() - execStart
+                            completedToolResults[p.id] = r
                             r
                         })
                     }
@@ -4805,6 +4934,7 @@ internal class AgentLoopEngine(
                         )
                     }
                     execMsById[p.id] = System.currentTimeMillis() - execStart
+                    completedToolResults[p.id] = resultsById.getValue(p.id)
                 }
             }
 
@@ -5028,22 +5158,37 @@ internal class AgentLoopEngine(
                 ).also { rowId ->
                     if (rowId != null) loopState.transcriptRowIndex += 1
                     commitTranscriptRow(loopState, rowId)
+                    // [fix/tool-result-receipt-1201] Remember the row THIS turn
+                    // just made durable. The failure barrier's persistAssistant
+                    // reads `earlyAssistantDbId` to decide "refresh vs insert";
+                    // without this receipt a throw from the following
+                    // persistToolResultMessage found it null and inserted a
+                    // SECOND assistant row for the same turn.
+                    if (rowId != null) earlyAssistantDbId = rowId
                 }
             }
+            // The slice is durable only as an assistant/result pair. Keep the
+            // cursor behind it until BOTH writes succeed: the failure barrier
+            // must still see completed calls if the result insert throws.
+            if (turnParts.isNotEmpty()) {
+                checkNotNull(assistantDbId) { "Failed to persist tool-turn assistant" }
+            }
+            android.util.Log.i("ChatVMStream", "runAgentLoop turn=$turn persist assistant done (dbId=$assistantDbId), toolResult-begin")
+            val toolResultDbId = host.persistToolResultMessage(resultParts, transcriptRedactions)
+            checkNotNull(toolResultDbId) { "Failed to persist completed tool results" }
             if (assistantDbId != null) {
                 val lastIdx = host.agentHistory.indexOfLast { it.role == LLMMessage.Role.ASSISTANT && it.dbMessageId == null }
                 if (lastIdx >= 0) {
                     host.agentHistory[lastIdx] = host.agentHistory[lastIdx].copy(dbMessageId = assistantDbId)
                 }
-                // [deep-audit-1016c ISSUE-01/A] The row now durably carries every
-                // block in the unpersisted range (its slice starts there) — the
-                // next turn's persistence must not re-send them.
-                loopState.unpersistedBlockStart = loopState.allToolBlocks.size
+                if (toolResultDbId != null) {
+                    // [deep-audit-1016c ISSUE-01/A] Both rows now durably cover
+                    // this range; a later turn must not re-send its blocks.
+                    loopState.unpersistedBlockStart = loopState.allToolBlocks.size
+                    toolTurnPersistence.markPersisted()
+                    pendingToolTurn = null
+                }
             }
-
-            // Persist tool results as user-role message (mirrors iOS)
-            android.util.Log.i("ChatVMStream", "runAgentLoop turn=$turn persist assistant done (dbId=$assistantDbId), toolResult-begin")
-            val toolResultDbId = host.persistToolResultMessage(resultParts, transcriptRedactions)
             android.util.Log.i("ChatVMStream", "runAgentLoop turn=$turn persist-both done (toolDbId=$toolResultDbId)")
 
             // Add tool results to history
@@ -5053,6 +5198,7 @@ internal class AgentLoopEngine(
                 contentParts = resultParts,
                 dbMessageId = toolResultDbId,
             ))
+            toolResultsAddedToHistory = true
 
             // Publish metadata only after the paired results row is durable.
             if (completedReplay != null && assistantDbId != null && toolResultDbId != null) {
@@ -5346,6 +5492,21 @@ internal class AgentLoopEngine(
             // the queue switch handler depends on it).
             throw e
         } catch (e: Exception) {
+            // Preserve completed pairs before the outer error/rollback path.
+            // A secondary write failure must not replace the original failure.
+            try {
+                withContext(kotlinx.coroutines.NonCancellable) {
+                    val flushedRowId = pendingToolTurn?.flush()
+                    // Only a durable row may retire the slice: a null insert
+                    // must leave the range recoverable by a later flush.
+                    if (flushedRowId != null) {
+                        loopState.unpersistedBlockStart = loopState.allToolBlocks.size
+                    }
+                }
+            } catch (persistError: Exception) {
+                e.addSuppressed(persistError)
+                AppLogger.error(TAG_STREAM, "completed tool failure barrier failed: ${persistError.javaClass.simpleName}")
+            }
             // A continuation may fail before producing another usable segment
             // (or exhaust the normal retries). Its earlier kept text still owes
             // the DB a row before the caller attaches the terminal error banner.
