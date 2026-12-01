@@ -686,6 +686,12 @@ class MinisApp : Application(), ImageLoaderFactory {
         // (cloud providers, unmounted SD card) are silently skipped by
         // bindMountSpecs.
         mountedFoldersStore = MountedFoldersStore(this)
+        // [storage-reclaim-observation-1201 B] Let the storage inventory see the
+        // current mounts. A lambda (not a direct reference) keeps the data layer
+        // free of MinisApp, which is what lets it compile in the JVM probe.
+        com.rikkaminis.app.data.storage.storageMountProvider = {
+            mountedFoldersStore.entries.value
+        }
         // T219-5: hand the singleton to PRootKernel so applyMountedFoldersSnapshot
         // can read the live state, and wire an onChange callback so any UI CRUD
         // (add/remove/rename/toggle) re-applies the snapshot.

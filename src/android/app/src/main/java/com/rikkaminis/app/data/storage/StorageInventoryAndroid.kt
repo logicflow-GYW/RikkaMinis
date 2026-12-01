@@ -103,11 +103,17 @@ internal object StorageObservationRuntime {
      */
     suspend fun refresh(
         context: Context,
-        mounts: List<MountedFoldersStore.Entry> = emptyList(),
+        mounts: List<MountedFoldersStore.Entry>? = null,
         force: Boolean = false,
         now: Long = System.currentTimeMillis(),
     ): RefreshResult {
-        val readings = mountReadings(mounts)
+        // [storage-reclaim-observation-1201 B] A null list means "ask the app
+        // for the current mounts". The provider is registered by MinisApp
+        // because this file must also compile in the JVM probe, where MinisApp
+        // does not exist. Without this default the mount row was permanently
+        // empty: every caller omitted the argument and nothing complained.
+        val entries = mounts ?: storageMountProvider?.invoke().orEmpty()
+        val readings = mountReadings(entries)
         val result = coordinator.refresh(FRESH_MS, force, now) {
             StorageInventorySampler.sample(context, readings)
         }
@@ -145,6 +151,12 @@ internal fun mountReadings(entries: List<MountedFoldersStore.Entry>): List<Stora
         )
     }
 
-/** Convenience for callers that only have directories (tests, probes). */
-internal fun inventoryRootsFor(filesDir: File, cacheDir: File, databaseDir: File?): StorageRoots =
-    StorageRoots.of(filesDir, cacheDir, databaseDir)
+/**
+ * How the runtime finds the current SAF mounts.
+ *
+ * Set once by `MinisApp.onCreate` (it owns the store) rather than referenced
+ * here: this file must compile in the JVM probe, where `MinisApp` does not
+ * exist. Until it is set the mount row is simply empty — a display-only row
+ * losing a line is far better than a startup dependency loop.
+ */
+internal var storageMountProvider: (() -> List<MountedFoldersStore.Entry>)? = null
