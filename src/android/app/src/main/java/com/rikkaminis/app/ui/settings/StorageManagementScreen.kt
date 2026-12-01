@@ -49,10 +49,14 @@ import com.rikkaminis.app.data.db.ChatDao
 import com.rikkaminis.app.data.db.ChatSessionEntity
 import com.rikkaminis.app.data.storage.StorageDomain
 import com.rikkaminis.app.data.storage.StorageDomainStatus
+import com.rikkaminis.app.data.storage.RefreshOutcome
+import com.rikkaminis.app.data.storage.RefreshResult
 import com.rikkaminis.app.data.storage.StorageInventory
 import com.rikkaminis.app.data.storage.StorageObservationRuntime
 import com.rikkaminis.app.data.storage.StorageRefreshGeneration
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -166,6 +170,21 @@ internal fun invalidateStorageSnapshot() {
     StorageRefreshGeneration.bump()
 }
 
+/** The coordinator owns freshness; the page only accepts a still-current result. */
+internal suspend fun refreshStoragePageInventory(
+    refresh: suspend () -> RefreshResult,
+    publish: (StorageInventory) -> Unit,
+) {
+    val shared = refresh()
+    currentCoroutineContext().ensureActive()
+    // SUPERSEDED may carry an OLD payload labelled with the CURRENT generation.
+    if (shared.outcome != RefreshOutcome.SUPERSEDED &&
+        shared.generation == StorageRefreshGeneration.current()
+    ) {
+        shared.inventory?.let(publish)
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun StorageManagementScreen(
@@ -198,6 +217,13 @@ fun StorageManagementScreen(
     var isScanningOrphans by remember { mutableStateOf(false) }
     var isReclaiming by remember { mutableStateOf(false) }
     var showReclaimDialog by remember { mutableStateOf(false) }
+
+    suspend fun refreshInventory() {
+        refreshStoragePageInventory(
+            refresh = { StorageObservationRuntime.refresh(context = context, force = false) },
+            publish = { inventory = it },
+        )
+    }
 
     fun reload(force: Boolean = false) {
         scope.launch {
@@ -242,7 +268,11 @@ fun StorageManagementScreen(
                 now = System.currentTimeMillis(),
                 staleMs = SNAPSHOT_STALE_MS,
             )) {
-                StorageScanDecision.Reuse -> return@launch // fresh enough — not worth the rescan storm
+                StorageScanDecision.Reuse -> {
+                    // Skip only the legacy walk, not the new instance's inventory.
+                    refreshInventory()
+                    return@launch
+                }
                 // Stale: wait out the nav transition before the background
                 // rescan so it never overlaps the animation frames.
                 StorageScanDecision.RescanDeferred -> delay(RESCAN_DELAY_MS)
@@ -401,11 +431,7 @@ fun StorageManagementScreen(
             // one. NOT forced — the coordinator already rescans when a cleanup
             // bumped the generation, so an ordinary re-entry reuses the sample
             // instead of walking filesDir a second time.
-            val shared = StorageObservationRuntime.refresh(
-                context = context,
-                force = false,
-            )
-            shared.inventory?.let { inventory = it }
+            refreshInventory()
         }
     }
 
