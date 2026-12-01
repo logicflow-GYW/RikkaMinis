@@ -1,11 +1,11 @@
-# RikkaMinis 开发日志合并导出（2026-08-03 ～ 2026-11-30）
+# RikkaMinis 开发日志合并导出（2026-08-03 ～ 2026-12-01）
 
 > 📌 **注意**：本文件是 raw dump（归档快照，按时间正序排列）。
 > 按天索引见 **rikkaminis-dev-history-INDEX.md**，精炼时间线见 **RikkaMinis-开发时间线全记录.md**。
 
-- 合并范围：2026-08-03 ～ 2026-11-30，共 118 天
-- 条目总数：3081（按时间戳正序排序，已剔除与 RikkaMinis 应用开发无关的条目）
-- 总字符数：4839689 / 总行数：56623
+- 合并范围：2026-08-03 ～ 2026-12-01，共 119 天
+- 条目总数：3095（按时间戳正序排序，已剔除与 RikkaMinis 应用开发无关的条目）
+- 总字符数：4854591 / 总行数：56767
 
 ---
 
@@ -56616,6 +56616,150 @@ APK artifact ***PHONE***：14,562,820 B，sha256 bce60056…1b8f，versionCode 2
 ## 11-30 合并前复核、窄修并正式发布 +3637
 
 用户明确授权「有问题处理、没有问题合并」。独立 clone `shared/work/premerge-stdout-1130/repo` 审查 25 路径/40 符号，已验 +3635 `4e490130` 在同一真实 Kotlin 夹具原 11 绿、三新增精确红：21×3KiB 输出分页实际 10/19 却报 200/400；未结束 OSC 吞后续普通行、相邻合法跨读块 OSC。正式路径无关的手工准备脚本仍可误报缺 loader 的 native 包就绪。独立分支 `fix/premerge-stdout-1130@07da13524b4d4f01e152f2542683f2ce047faf26` 仅碰候选内5路径：真实行数索引、OSC 在 LF/ESC 处恢复、准备脚本委托同一 source builder+缺件失败。补丁 14/14 真实源码对照、脚本7/7夹具、定向16门绿；分支 #3636/46343069963 五 job 绿、11045/0/1、23条安全测试与122门真跑。+3636与真机+3635相比，ZIP内只有AXML版本/DEX/派生profile字节变化，native/rootfs/resources全同。PR #23 同树扫描 #26/46343366976 122门/415夹具真绿，双亲合 main `c8cf3fbcc70cd4b9c66d72051219123dd7a10a02`（父 d6ff025d、07da1352，tree91ea2a1f、diff空）。main #3637/46344552276五 job绿，11045/0/1、122门，两正式发布动作成功，滚动标签同 main。正式 asset810907735 / 220003637 / 14,563,656B / SHA256 f0643aad1f806566e44d396471efc5faf9673e9942b7afbc650e9421df363aab 与 GitHub digest 同，v2 正式证书、arm64；较 +3628 −551906B/3.65%。报告 `shared/work/premerge-stdout-1130/REPORT.md`。保留原分支，未装新包/改设备。回读到用户 01:09 确认另一机 +3633 删除重装通过，本机 +3635 覆盖升级已验；旧完全离线 Bash 依赖、旧仪器探针、显式 reset 待办未动，backlog 已续记。可复用：改变分块预算须按真实块更新分页计数；验包要区分 DEX 派生 profile 与固定运行载荷（LRN-VPPP3/RTJ0A）。
+
+<!-- 2026-11-30 11:35:34 -->
+## 11-30 开发档案本地+云端同步（3033 → 3081 条，新增 4 个 saga 轴）
+
+
+本地三件套重建 → 脱敏 → SAGAS → 独立探针三步全 NONE：
+`rikkaminis-dev-history.md` 3081 条 / 56,622 行（anchors=header=3081、outOrder=0、fences=112 偶），
+INDEX 719,565 B，SAGAS 1,660,881 B（31 轴）。
+
+**新增 4 个主题轴**（原 27 → 31，孤儿 245 → 247 / 8.0%，multi4 281 → 286）：
+① `APK 体积 / 减包` 4 条（11-29 十份真实 APK 对账 → 资源收缩 −232,480 B → PRoot 重复资产退役 −322,312 B → +3637，累计 −554,910 B/−3.67%）
+② `接单空等 / 模型服务受理期限` 9 条（11-29 startService 丢受理 → 缺口追溯 08/22 自回收 + 08/23 心跳换 /proc → 默认 30 s）
+③ `超长行 / 大输出有界化` 6 条（09-15 fuzz 提到 300KB/超长行 → 11-30 外部报告机理被证伪 → +3634 三层上限 → +3635 两回归 → +3637 发布）
+④ `冗余 / 复用 / 退役` 22 条（09-24 冗余扫描 → 10-10 MCP 退役 → 11-28 四批 +3609 → 11-29 最便宜优先整套退役）
+`test_sagas.py` ALL PASSED；关键词先试算再落地（`瘦身`/`体积`/`单行`/`分页`/`有界化`/`依赖` 都因跨域误配被剔除）。
+
+`SKILL.md` Current state 段更新到 3081 条 / 31 轴 / 120 天（08-03..11-30）。
+
+**云端**：rk-main fetch origin main = `c8cf3fbcc`（+3637），worktree `docs/dev-history-1130`，
+提交 `c6ad501226fe61f9d1631fe5750b8262421ac843`（4 files +697/−52），
+`gh_sync.sh push` → API merges → main `e34cee24cba62149195d299da41265295da8ae3b`，
+parents=[c8cf3fbcc, c6ad50122] 恰 2，`git diff HEAD origin/main` 空，三方 sha256 三件全 MATCH，
+README 更新（120 天 / 3,081 条 / 11-28～30 摘要）。分支 ahead=0 后删（204），worktree 移除。
+docs-only 提交不触发 CI，验证靠哈希不靠 run。
+
+**可复用**：加 saga 前先用 `/tmp` 试算脚本按候选词跑命中分布（月分布 + 前后样本），
+泛词（体积/单行/分页/依赖/有界化）会把别的域拖进来；`过程折叠` 计数 33→32 是
+「原本靠继承进来的条目现在直接命中新轴」，不是回归。
+
+<!-- 2026-11-30 12:39:45 -->
+## 11-30 文本排版内存放大同族只读调查完成
+
+固定 main e34cee24（相对正式 +3637 仅 docs）。原事故非命令内存或泄漏：命令 153ms 收尾 RSS315MB，结果确裁 256000；展示原块只限50行→保300021→终态择长→落库/排版；native 峰2479MB/RSS2728MB，StaticLayout/LineBreaker，drop_caches 已触发仍涨。同形接线与 DisplayLines blob 至少 10-18 `011812a` 已有，不断言首次引入。08-23 浏览器 get_text 921600 字符单 Text 已造成两次 ANR（无 OOM 证据，64Ki字符+32K折叠窄修）；09-21 记忆编辑整文件 BasicTextField 约110KB p50 200ms。09-15 721轮含超长行/300KB前缀仅测 parser，10-18 CSV 10MiB 整行被读帽丢弃，旧 display/CI 不验预算内长单段进入真布局。真实隔离 Kotlin：旧300k展示→新4096；当前 Markdown 预览/记忆读写仍可各有一个300k排版单元，提示词12000+paste6000 时只保护 paste，手动展开与命令标题仍有旁路；宽CSV 1000B→1001格与单Text放大分开。思考300k→75个≤4000块、通用工具详情/日志已有逐单元边界。未运行剩余路径的 Android 排版，不能称复现同样峰值。原则：输入总量、排版单元和一次可见工作量三种预算分开；同总量长段/多段、跨块/展示终态/历史/手动展开实际接线与去界/重拼负控，最后在隔离 Android 量 native/frame，不再调全局门替代。总报告和可复跑探针 `shared/research/render-memory-family-1130/`，两域报告 DONE、backlog §1130-RENDER-UNIT-BOUNDS。未改产品/设备/CI。
+
+<!-- 2026-11-30 12:47:29 -->
+## 11-30 排版单元上限修复已派给独立施工会话
+
+用户明确要求子代理接手、对查实缺口继续处理。已用 `minis-sessions-cli send --async` 派 1 个真实会话 `***UUID***`（Running），回读已确认完整读取任务书。`shared/work/render-unit-bounds-1130/{TASK.md,TASK-BODY.md,dispatch.json,delivery.json}`，独立 clone/分支 `fix/render-unit-bounds-1130`；派发时远端 main `e34cee24cba62149195d299da41265295da8ae3b`，正式标签 `c8cf3fbcc` +3637。先修 Markdown 文件预览和混合粘贴 prompt 旁路，再逐条核实际可达的手动展开、TXT/JSON/CSV、记忆读编、命令标题等；确认能窄修则修，低频或需改变编辑契约的证据化登记。分隔读入总量、单排版单元、首屏总量/宽表列数；保原数据与已修 stdout/思考链。交真实源码先红后绿/精确负控 + 同 SHA 分支 CI + 签名试用 APK/REPORT 后停，不合 main、不发布/安装、不在用户设备灌大文本。派发时只有送达证明，尚无施工/CI 成果。
+
+<!-- 2026-11-30 15:17:47 -->
+## 11-30 渲染预算改由唯一新会话接替
+
+用户因原会话太长要求更换施工会话。已通过 `minis-sessions-cli send --async` 建独立接替会话 `***UUID***`，回读确认完整任务书已送达且被读取；原会话停写。任务书 `shared/work/render-unit-bounds-1130/takeover/TASK.md`，dispatch/delivery 同目录。交手时独占 repo 干净、同分支本地/远端 `992a62e6`，旧候选 #3638/46364693559 同 SHA CI 全绿、签名 APK 已验；独立只读报告随后确认/提示了模型工具标题三处 Text 旁路及跨片复制保真风险，接替要回源窄修与重新验证，旧候选绿不代表其后修改。E 保真暂留条件不变。只交同 SHA 分支 CI/签名 APK/REPORT，不合、不发、不装、不给真实 App 灌长文本。
+
+<!-- 2026-11-30 16:26:32 -->
+## 11-30 渲染预算接替第二棒已移交新会话
+
+
+用户要求停手、改由新会话继续。已派真实异步会话 `***UUID***`（Running），任务书 `/var/minis/shared/work/render-unit-bounds-1130/takeover/TASK2.md`，回读确认已送达并被读取；用户随后在该会话追加「你做总控、派子代理干活」，已补发说明（send 报 send_dropped_before_stream 但回读入史）：总控指令优先，但执行会话仍守 TASK2 全部边界。
+
+本会话已完成的代码（分支 `fix/render-unit-bounds-1130`）：`ac4d29dd86874671d02ed34b613a3409bd9c7b16`（父 992a62e6），8 文件 +92/−32。三处工具标题接 `boundedDisplayLabel`；大内容预览改单条有界 Text（4099）避免 SelectionContainer 加假换行；`readerDisplayChunk` 对以真实换行结尾的非末块去尾换行，使跨块复制逐字节还原。
+
+本地：真实源码 JVM 72/72（Probe 16、Wiring 9），14 变异臂各精确 1 红并哈希还原，L3 9/9，定向门 16/16。CI #3639 / run 46379925930 同 head `ac4d29dd` 五 job success，publish 步骤 skipped（已亲眼核实，待接替会话用 verify_ci.py 复验并验签 APK）。报告尚未由新会话落盘。未合 main、未发布、未安装、未改设置。
+
+<!-- 2026-11-30 16:48:15 -->
+## 11-30 渲染预算第二棒 CI 验收（执行会话完成，未合 main）
+
+
+`fix/render-unit-bounds-1130@ac4d29dd`（父 992a62e6）CI **#3639 / run 46379925930** attempt1 五 job success：11,070 PASSED / 0 FAILED / 1 SKIPPED，`Summary: 122 passed, 0 failed`，349 夹具因 scripts/scan 未动**机制内跳过**，publish 的 tag move 与 Publish 两步 skipped。APK 14,568,312 B / versionCode 220003639 / arm64 / v2 / 证书 addfd7c6…8514，sha256 `5dbe49fa…effbcfe`，artifact ***PHONE***，ZIP sha256 `7dfbc304…f1f5d`。远端 main 仍 e34cee24、android-latest 仍 c8cf3fbcc。
+
+本会话做的四件事：① `verify_ci.py 46379925930` 全断言通过（存 `evidence/ci-3639-attempt1/`）；② 定向门只有前会话转述，串行补跑 `gate_run --run` 落盘 **16 道 / 0 失败 / 95.2s**（`takeover/evidence/gates-v3.log`）；③ 新增只读核对 `takeover/control/check_arms.py` → 14 条变异臂的 `old` 串在 ac4d29dd 树中各出现恰 1 次（证明前会话 L2 日志确实对应本棒树，因为其中三条标题臂只在 ac4d29dd 后存在；`arms-vs-head.log` exit=0）；④ 根 REPORT.md 只读快照为 `takeover/evidence/ROOT-REPORT-992a62e6-snapshot.md`（sha256 与根文件逐字节同，未覆盖），草稿写 `takeover/EXECUTOR-REPORT.md`，索引写 `takeover/evidence/INDEX.md`。
+
+报告口径要点（供总控落盘）：F 三处标题（过程胶囊 ChatAssistantMessageUI:716、悬浮状态栏 ChatComposerWidgets:670、详情底栏 ChatToolDetailUI:1020）接 `boundedDisplayLabel`；大预览改单条有界 Text（避免 SelectionContainer 加假换行）；`readerDisplayChunk` 去掉非末块尾部真实换行，使跨块复制逐字节还原（依据官方 SelectionManager.kt:1009-1018 append('\n')）。**残余未解决**：普通文本宿主（工具详情 :817、LargeContentGuard :390、压缩摘要 :199-210、文件预览 :470）跨「行中切块」拖选仍多一个换行，整份复制取原串；E 记忆视图仍是 BLOCKED（需 RawReadSlice 选择层或接受仅整份复制），复活信号 = 真实记忆文件单行 >4096 且用户拖选。
+
+可复用：核「前会话本地日志是否属于本棒树」时，不重跑耗时装置，改核**变异臂锚点字符串在当前树中的出现次数**（`old` 必须恰 1），并能解释臂集包含只存在于新提交的断言 ⇒ 日志必然来自新树。
+
+<!-- 2026-11-30 17:27:24 -->
+## 渲染预算第二棒总控收口
+
+用户明确要求本任务由主会话做总控，实际验收派给唯一执行会话；任务书冲突由用户授权总控派发，但执行会话不得再派下级。会话 `***UUID***` 在既有 `fix/render-unit-bounds-1130@ac4d29dd` 上只读核 CI/APK，补跑 16 道定向门并交草稿；主会话独立复跑 `verify_ci.py 46379925930`，逐字节归档五份 CI job 日志、核同 SHA refs、JUnit/122 门与夹具跳过、APK 摘要/v2/正式证书，并回源修正草稿里记忆软帽、排版单位与原生选择范围后落盘 `shared/work/render-unit-bounds-1130/REPORT.md`。候选门/JVM/CI全绿，但未真机验收、未合并发布安装；跨无换行切点原生部分选区仍有假换行风险，E 记忆视图暂留。未动产品代码；远端 refs 未推进。
+
+<!-- 2026-11-30 20:06:50 -->
+## 11-30 渲染预算分支独立核查、窄修并正式发布 +3641
+
+用户授权有问题处理，无问题合并。`ac4d29dd` 纯文本手动展开丢普通宿主样式：3 个用户气泡形状/字号/色/虚边/边距及浏览器正文等宽/行高/边距。只加共用 `BoundedTextReader` 样式/Modifier 透传，不开放能绕过预算的自定义 renderer；长短共用同值。补丁 `85197b13d89414c54b458589986dc5624bd80eb8`。最终走查 16 路径/1454 diff 行，JVM 74、同装置旧版精确 3 红→11 绿、16 精确负控、16 定向门。机械全量保护 exit3 未绕，以同 SHA 云端补；分支 #3640/46409482279 五 job 绿，PR 扫描 #27/46409619129 同树 122 门/415 夹具真跑。PR #24 双亲合 main `e5e41695e8c6e2891467bd06125300354b634249`，父 e34cee24、85197b13，树 `7ef370d64266c95feb3bba2923cb696ead77a3a7` 与候选一致/diff 空。main #3641/46411811601 首轮既有依赖 reorderable-android POM HTTP429，已确认失败原因，原提交 rerun-failed-jobs 后五 job 成功；11,072/0/1、122 门、正式发布两步真执行。tag 同 main。正式 asset 812515289，+3641/220003641 arm64 14,568,976B、v2 同正式证书，SHA256 `44af600843165052e0dd0fcf8b295e382bfc717ebc67ed415a32c271f7478789` 与 GitHub digest 相同。报告 `shared/work/render-unit-bounds-1130/premerge/REPORT.md`。跨无真实换行的原生部分选区、记忆软帽读编两项已在 backlog §1130 留触发/方案；未删分支、安装/改设置或真机测帧与 native。可复用：有界替代宿主 renderer 时，样式传值而非放开 payload 退出预算；失败作业重跑的成功单测/扫描按同 SHA 和原执行时刻认定，不称它们重新执行。
+
+<!-- 2026-11-30 20:25:52 -->
+## 11-30 用户数据清理：应用内 4.4GB → 0.9GB（释放约 3.5GB）
+
+
+`du` 口径：`/var/minis` 5.1GB 中 mounts 是用户外部挂载（716MB，不动），应用内实占 4.4GB。
+**判据（11-28 同款）**：21 个施工克隆 `status --porcelain` 全 0 行 + 25 个唯一本地分支 sha 全部 GitHub API 200（远端存在）后才删。
+**删除**：21 个 repo/tree/clean/snapshot 克隆 2.3GB；work/research 下 APK/ZIP 副本 ~600MB（正式包在 Release，留 +3641 一份）；retire-cheapest-first mutations{,-v2} 324MB；takeover-review/{tree,git}+watch-check 98MB；apk-size-1129/samples/*.apk 84MB；source.tar+r8-mirror 49MB；logs 删 11-28 及更早 78MB。
+**保留**：rk-main（唯一 main 克隆 152MB）、ux-archive-1127/branches-1127.bundle（4 个已删远端分支唯一副本）、jvm-libs（kotlinc 工具链 70MB）、_archive-reports-1117.tar.gz、全部 REPORT/evidence 小文件、mounts。
+台账与脚本：`shared/work/cleanup-1130/{README.md,step1_clones.sh,step2_artifacts.sh,deleted-files.txt,sha-check.txt}`。
+**未处理**：50 条历史会话数据不在沙箱可见路径（`/data` 不可访问），需用户在 Settings→Storage 或会话列表里清；/root/.cache ~30MB 未动；/usr 1.0GB 是 rootfs 系统包。
+可复用：`du -sh /var/minis` 会把 mounts（bind 外部存储）算进来，判断应用内数据要 `du -shx` 或扣除 mounts；批量删克隆前用 for-each-ref 收集所有本地分支 sha（不只 HEAD）逐个 API 核验。
+
+<!-- 2026-11-30 20:38:07 -->
+## 11-30 模型组失败问题已分两支派发
+
+用户授权按建议并行施工：会话 `***UUID***` 负责失败边界已完成工具结果持久化屏障，分支 `fix/persist-failed-tools-1130`；会话 `***UUID***` 负责模型组全灭后的明确继续入口，分支 `feat/resume-after-fallback-1130`。两份任务书位于 `shared/work/model-group-recovery-1130/{persist-tools,resume}/TASK.md`，均禁止合 main/正式发布/安装/改设备，要求定向测试、同 SHA CI 与报告后停。第一个会话已读取任务书并开始，第二个已送达待开始。
+
+<!-- 2026-11-30 22:02:29 -->
+## 11-30 模型组失败时已完成工具对持久化（分支交付，未合 main）
+
+
+任务书 `shared/work/model-group-recovery-1130/persist-tools/TASK.md`，独立 clone（共享 rk-main 有无关 dirty 删除，不用）。
+分支 `fix/persist-failed-tools-1130@2650757769cc47bb0d0892c82d2ec1ba34bdfca1`，base 远端 main `e5e41695`，2 提交，5 文件 +509/−1。
+
+**回源纠正任务书假设**：工具回合在 Pass 3 后、下一次模型请求**之前**就落库，所以「工具跑完→下一次请求 FallbackExhausted」**不丢**工具对。真实缺口是**同一批内**：Pass 2 把真实返回放进 `resultsById`，Pass 3 才写库；后续兄弟调用抛错就直接跳到外层 catch，已完成结果只活在局部变量 → DB 与 agentHistory 都没有，UI 胶囊随回滚消失。
+
+**修法**：`ChatTurnPersistence.kt` 新增 `CompletedToolTurnPersistence`（仅失败路径 flush）：完成判据=拿到真实结果对象（不看 UI 状态）、保留原顺序/ID/原始输出/isError/imageData/imageMimeType/imageLinuxPath、`markPersisted()` 供正常路径确认、`flush()` 返回行 id 且**只有拿到行号才推进 `unpersistedBlockStart`**、结果行只在助手行成功后写（无孤儿）。`AgentLoopEngine.kt` 在 Pass 2 两个分支各加一行真实返回登记（并行 await 处 / 串行 execute 后），外层 catch 在原有回滚前 `NonCancellable` flush，次级写错 `addSuppressed` 保留主异常；失败时只移除本轮无结果的 tool_use 胶囊并给已完成者补真实终态，agentHistory 换成成对内容。
+
+**验证**：L1 隔离 JVM 13/13（基线同装置 2 红：expected 2 was 0）；L2 四臂变异 10/6/2/2 红；L3 接线探针 19 checks exit=0；定向门 7/7 绿（首轮 3 红，按门判据修正：切片用 run 级游标、游标推进需成功守卫、更新行必须 `commitTranscriptRow`、尾部终态只能一处 isStreaming=false）。CI #3643/46431954091 同 SHA success：11,083 pass/0 fail/1 既有 skip，122 门，夹具因 scripts/scan untouched 机制内跳过，publish 两步 skipped，APK 14,574,768B/220003643/正式证书。
+
+**可复用教训**：① 既有测试会把「切片恰好 N 处」钉成字面量，新增合法调用点必然打红它——只改计数、保留逐行断言，别把计数放宽成 `>=`（放宽=未来第 N+1 处静默通过）。② 失败屏障必须由**真实返回对象**驱动，不能由 UI 状态或「看起来失败」推断，否则会伪造结果。③ 落库游标只能在拿到持久化行号后推进，否则 insert 返回 null 时区间被误标已持久化、重试永远覆盖不到。④ 并行/串行两条工具路径都要各自登记返回，只在 Pass 3 统一处理会漏掉兄弟抛错的窗口。报告 `shared/work/model-group-recovery-1130/persist-tools/REPORT.md`。
+
+<!-- 2026-11-30 22:53:39 -->
+## 11-30 模型组回退耗尽显式继续入口交付（分支绿，未合 main）
+
+
+任务书 `/var/minis/shared/work/model-group-recovery-1130/resume/TASK.md`（并行支，与 `fix/persist-failed-tools-1130` 互斥）。分支 `feat/resume-after-fallback-1130`，基线远端 main `e5e41695`，最终 `9a51d0186a1861d245634d5e795c3b4f7988f31f`，3 提交，10 文件 +233/−13。
+
+**回源结论（决定方案的关键）**：① `reportAgentLoopError` 对 `FallbackExhaustedError` 只 `setInlineError`，无继续语义；② 内联错误按钮固定 `retryLast`；③ **`resume()` 不可复用**——尾部是 ASSISTANT 时会写 `CONTINUATION_REMINDER_TEXT`（"the user stopped…"），把组故障伪装成用户停止并新增 user 行；④ `retryLast()` 才是对的管道（保留已完成 tool_use/tool_result、不新增消息、不自动重试）。故不造第二个按钮，只把既有错误动作在"回退耗尽+回合仍在"时明确化为"继续"。
+
+**实现**：新 `FallbackContinue.kt`（`offer(error, hasAssistantTurn)` 只认 FallbackExhaustedError；`claim()` 单次领取；`clear()`）；`continueAfterFallback()` **先查 `_isStreaming` 再 claim**（否则流式中误点会白耗入口）→ `retryLast()`；9 处回合边界 clear（ChatViewModel×5 / RetryOps / QueueInterruption / ModelRouting）；`InlineErrorBanner` 增 `retryLabel`/`isRetrying`，忙碌用共享 `DecorativeSpinner`。
+
+**证据**：L1 真实源码 JVM 5/5；L2 三变异各精确 1~2 红并字节还原（sha256 9e754e2c…）；L3 修前树 0/15 exit=1、修后 18/18 exit=0（cleared-sites=9），另有 brace_balance 8/8、order_check 7/7 等价覆盖无法在沙箱编译的 `QueuedSendClaimRaceTest`/`TurnEntryClaimShellTest` 断言；定向门 20 道 0 失败（128.5s）。CI **#3646/46440253728** head 同 SHA，五 job success，11,077 pass/0 fail/1 既有 skip，122 门 0 失败、夹具按机制跳过（未动 scripts/scan），publish 内 tag move + Publish 两步 skipped。APK 14,569,752B sha256 `3c816e68…3cd6f`，220003646/+3646，arm64，证书 addfd7c6…8514 同正式，只验证未安装。
+
+**被证伪并修正**：首轮 CI #3645 unit 红在 `UxIntegrationWiringTest`「ChatAssistantMessageUI 恰好 3 处 DecorativeSpinner 且无 CircularProgressIndicator」——我用 Material spinner 破了门也重复了动画源，改共享 `DecorativeSpinner` 并把计数改 4（注释写明判据是"一个共享实现"非字面 3）。
+
+**可复用**：① `gate_run.sh` 是 Python 脚本，必须 `python3` 调，`sh` 调会整份当 shell 解释报 "import: not found"；② CI job 日志 302 到 blob store 时，第一跳必须用**禁跟随重定向**的 opener 取 `Location`，第二跳裸取带 UA，否则 401（`www-authenticate` 是 Azure 的）；③ 复用「停止后继续」管道前先读它的提醒文案——语义错位的复用比新写一条更贵；④ 钉死"恰好 N 处"的 UI 门在新增同类元素时会红，先想清楚门要守的是"数量"还是"唯一实现"。
+
+## 2026-12-01
+
+<!-- 2026-12-01 09:04:39 -->
+## 12-01 跨层结果回执窄修交付（分支绿，未合 main）
+
+
+任务书 `shared/work/model-group-recovery-1130/control/durable-receipt/TASK.md`。独立 clone（origin 是本地参考克隆），分支 `fix/tool-result-receipt-1201`，base `d4d2bfd2`，提交 `f8311c71ce50f1e2df8c71028d832c94f765ed1c`，4 文件 +171/−28。
+
+**问题两条**：① 屏障 `persistResults` 契约是 Unit，结果行 insert 返回 null 也标 `persisted=true` 并让外层游标前移 → 该批工具结果永久丢失且重试覆盖不到；② `appendMessage` 把「行已落库」与「派生元数据（last_message/updated_at）写成功」绑成同一成败，元数据失败 → 屏障认为没写进去 → 重试无 stableId → **重复 tool_result 行**。
+
+**总控复核否决了首版（重要）**：首版无条件吞派生元数据异常，会改 9 处既有调用方（ChatViewModel×2 / ChatQueueInterruption×3 / SessionForkManager / PartialStreamRecovery×2 / ChatSessionEntryExt）契约，越过「不改变其它 appendMessage」。改为 `tolerateDerivedMetadataFailure: Boolean = false` 命名参数，只 `persistToolResultMessage` 显式 true，默认仍抛、CancellationException 两模式都透传。
+
+**证据**：L1 真实源码切片 22/22 绿；基线 16 例 4 红（恰四条 opt-in 用例，两条「默认仍抛」对照在基线为绿）；五臂变异各精确红（always-propagate 3 / swallow-cancel 1 / global-tolerance 2 / ignore-receipt 2 / always-insert-assistant 3），always-propagate 与 global-tolerance 对称夹住「仅一处 opt-in」；L3 接线探针 18/18（从树枚举 opt-in 调用点，掩注释）；定向门 13/13。CI #3651/46469477508 同 SHA 五 job 绿：11,093 PASSED/0 FAILED/1 既有 skip、122 门 + 415 夹具真跑、publish 两步 skipped。APK 14,576,212B / 220003651 / arm64-v8a / v2 有效 / 证书 addfd7c6…8514（正式同证书）。
+
+**可复用**：① 「已提交」与「调用成功」是两个事实，容错必须是**调用方 opt-in**，修复边界 = 谁会因这个失败重试且重试不幂等，不是「谁调用了这个函数」。② 变异臂要**对称夹逼**：既测「缺修复会红」，也测「扩大修复范围会红」，且红的是不同用例集。③ 探针坑两处：`index('persisted = true')` 会命中更早的 `markPersisted()`，要在 `flush()` 成员体内定位；扫调用点前必须 `mask_code`，否则文档注释自己就满足判据。④ 逐字回退某成员的变异臂在签名变更后会**无法编译**，要换成语义等价臂并写明原因。⑤ `gh_sync.sh` 按 `origin` 解析，clone 自本地参考克隆时须先 `add-remote github` 并全程 `--remote github`，否则 push「成功」但 dispatch 422。
+
+<!-- 2026-12-01 09:33:57 -->
+## 模型组失败恢复两支总控：合 main，正式 +3653 验签
+
+用户授权「先查，有问题修，小改主控、大改派会话，检查过再合」。原持久化/继续两支入独立并集；总控补两行齐回执才前移游标、继续资格绑定确切助手消息 ID，并修 Pass 3 负控定位。结果行已插入但会话预览/时间戳更新失败会重复补写，派会话 `***UUID***` 完成交付 `fix/tool-result-receipt-1201@f8311c71`：真实结果行 ID 驱动屏障、复用已写助手行，只有工具结果入口 opt-in 容忍派生写错；默认调用仍抛，取消始终透传。并集 `d48d2613` / tree `d8ae5703`，18 路径 +976/−55，无 schema/配置/发布条件修改。最终真源码切片 20/20（提前游标精确 2 红）、回执 22/22（有重叠不累加）；#3652 同 SHA 五 job 成功，11,094/0/1、122 门/415 夹具；PR #25 扫描 #32 同树真绿。双亲合 `main@7b40cad8b2fe1444bd538e6dc13392b86ca0a59d`，树等价 `diff` 空。主干 #3653/run46551066928 首次既有 reorderable POM JitPack HTTP401（未跑到单测），只重跑失败作业，同 SHA attempt2 五 job 成功，11,094/0/1，122/415；附加 #37 同 SHA 122/415。正式两发布步骤均成功，tag 同 main；asset 815256851 / 220003653 / arm64 / 14,576,508 B / SHA256 `708a8039e74443ebccff5117bb9be49b4fc322c4638f56be0c8bd785d91f5d6a` 与 Release digest 一致，v2 同正式证书。未删分支、装机或改设备；仪器只编译。「行已提交」与「后续派生更新成功」分开，容错限会因假失败产生非幂等重试的调用者；验收用无容错、全局容错对称负控。原件及 `REPORT.md`/`FINAL.md` 在 `shared/work/model-group-recovery-1130/control/`。
 
 ---
 
