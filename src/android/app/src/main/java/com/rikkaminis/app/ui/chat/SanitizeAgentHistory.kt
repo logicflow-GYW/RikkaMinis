@@ -41,9 +41,12 @@ internal fun sanitizeAgentHistoryMessagesImpl(
 
         // Check next message for matching tool_results
         val next = messages.getOrNull(i + 1)
-        val nextResultIds = next?.contentParts
-            ?.filterIsInstance<AgentContentPart.ToolResult>()
-            ?.map { it.id }?.toSet() ?: emptySet()
+        // Check the next USER message (not an arbitrary next row) for matching results.
+        val nextResultIds = if (next?.role == LLMMessage.Role.USER) {
+            next.contentParts.filterIsInstance<AgentContentPart.ToolResult>().map { it.id }.toSet()
+        } else {
+            emptySet()
+        }
 
         val missingIds = toolUseIds - nextResultIds
         if (missingIds.isEmpty()) { i++; continue }
@@ -98,20 +101,40 @@ internal fun sanitizeAgentHistoryMessagesImpl(
         i++
     }
 
-    // Remove orphaned tool_results (result IDs not found in any tool_use)
-    val allToolUseIds = messages.flatMap { it.contentParts }
-        .filterIsInstance<AgentContentPart.ToolUse>().map { it.id }.toSet()
+    // Remove orphaned tool_results. A globally matching id is not enough:
+    // results belong only to the immediately preceding assistant tool_use.
+    // At most one result-cleanup visit occurs per existing USER row here;
+    // normalize/placeholder changes are handled by the bounded caller loop.
     val iter = messages.listIterator()
     while (iter.hasNext()) {
         val msg = iter.next()
         if (msg.role != LLMMessage.Role.USER) continue
-        val cleaned = msg.contentParts.filter { part ->
-            part !is AgentContentPart.ToolResult || part.id in allToolUseIds
+        val previous = messages.getOrNull(iter.previousIndex() - 1)
+        val precedingToolIds = if (previous?.role == LLMMessage.Role.ASSISTANT) {
+            previous.contentParts.filterIsInstance<AgentContentPart.ToolUse>().mapTo(mutableSetOf()) { it.id }
+        } else {
+            emptySet()
         }
-        if (cleaned.isEmpty() && msg.content.isBlank()) {
-            iter.remove()
-        } else if (cleaned.size < msg.contentParts.size) {
-            iter.set(msg.copy(contentParts = cleaned))
+        val validResults = msg.contentParts.filterIsInstance<AgentContentPart.ToolResult>()
+            .filter { it.id in precedingToolIds }
+        val nonResults = msg.contentParts.filter { it !is AgentContentPart.ToolResult }
+        // Canonical wire order: tool_result blocks precede text/media parts.
+        val cleaned = validResults + nonResults
+        val hadToolResults = msg.contentParts.any { it is AgentContentPart.ToolResult }
+        if (cleaned != msg.contentParts) {
+            if (hadToolResults && cleaned.isEmpty() && msg.content.isBlank() &&
+                msg.imageParts.isEmpty() && msg.audioParts.isEmpty()) {
+                // Keep legacy removal of an orphan-result-only shell, but do
+                // not confuse an attachment-only USER turn with an empty row.
+                iter.remove()
+            } else {
+                // A nonempty contentParts list is the serialized source of
+                // truth. If it had no text carrier, lift otherwise-hidden
+                // top-level content before replacing that list.
+                val lifted = msg.content.isNotEmpty() && nonResults.none { it is AgentContentPart.Text }
+                val parts = if (lifted) nonResults + AgentContentPart.Text(msg.content) else nonResults
+                iter.set(msg.copy(content = if (lifted) "" else msg.content, contentParts = validResults + parts))
+            }
         }
     }
 }
