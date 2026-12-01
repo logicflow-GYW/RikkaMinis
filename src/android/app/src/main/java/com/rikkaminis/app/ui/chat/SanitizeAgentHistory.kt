@@ -49,12 +49,21 @@ internal fun sanitizeAgentHistoryMessagesImpl(
         }
 
         val missingIds = toolUseIds - nextResultIds
-        if (missingIds.isEmpty()) { i++; continue }
+
+        // A real result for the same id may already sit a little further down
+        // THIS round (e.g. [A(use=a), U(text), U(real a)] after an interrupted
+        // turn split the pair). Injecting a placeholder there leaves TWO
+        // results for one tool_use once normalize merges the rows; the real
+        // result is the truth, so do not invent a second one.
+        val unresolvedIds = missingIds.filterNot { id ->
+            hasRealResultLaterInRound(messages, i + 1, id)
+        }
+        if (unresolvedIds.isEmpty()) { i++; continue }
 
         // Some tool_uses have no matching tool_result in the next message.
         // If next message is a user message, add the missing results to it.
         // Otherwise, inject a new user message with placeholder results.
-        val placeholders = toolUses.filter { it.id in missingIds }.map { use ->
+        val placeholders = toolUses.filter { it.id in unresolvedIds }.map { use ->
             AgentContentPart.ToolResult(
                 id = use.id, name = use.name,
                 content = SANITIZE_PLACEHOLDER_RESULT_CONTENT,
@@ -101,22 +110,29 @@ internal fun sanitizeAgentHistoryMessagesImpl(
         i++
     }
 
-    // Remove orphaned tool_results. A globally matching id is not enough:
-    // results belong only to the immediately preceding assistant tool_use.
-    // At most one result-cleanup visit occurs per existing USER row here;
-    // normalize/placeholder changes are handled by the bounded caller loop.
+    // Remove orphaned tool_results. A globally matching id is not enough: the
+    // result must be owned by the assistant turn that most recently precedes
+    // it (an unrelated later round carrying the same id must not validate it).
+    // Only USER rows are skipped while looking back — a real result separated
+    // from its owner by another user row is kept (and re-ordered below) rather
+    // than deleted.
     val iter = messages.listIterator()
     while (iter.hasNext()) {
         val msg = iter.next()
         if (msg.role != LLMMessage.Role.USER) continue
-        val previous = messages.getOrNull(iter.previousIndex() - 1)
-        val precedingToolIds = if (previous?.role == LLMMessage.Role.ASSISTANT) {
-            previous.contentParts.filterIsInstance<AgentContentPart.ToolUse>().mapTo(mutableSetOf()) { it.id }
-        } else {
-            emptySet()
+        var ownerIds: Set<String> = emptySet()
+        var k = iter.previousIndex() - 1
+        while (k >= 0) {
+            val candidate = messages[k]
+            if (candidate.role == LLMMessage.Role.ASSISTANT) {
+                ownerIds = candidate.contentParts.filterIsInstance<AgentContentPart.ToolUse>()
+                    .mapTo(mutableSetOf()) { it.id }
+                break
+            }
+            k--
         }
         val validResults = msg.contentParts.filterIsInstance<AgentContentPart.ToolResult>()
-            .filter { it.id in precedingToolIds }
+            .filter { it.id in ownerIds }
         val nonResults = msg.contentParts.filter { it !is AgentContentPart.ToolResult }
         // Canonical wire order: tool_result blocks precede text/media parts.
         val cleaned = validResults + nonResults
@@ -137,6 +153,32 @@ internal fun sanitizeAgentHistoryMessagesImpl(
             }
         }
     }
+}
+
+/**
+ * [B-slice-real-result-ownership] Does a REAL (non-placeholder) tool_result for
+ * [id] already exist in the same tool round, at or after [startIdx]?
+ *
+ * The lookahead stops at the next ASSISTANT message: beyond that point the id
+ * belongs to a different round and cannot satisfy this tool_use. Pure + JVM
+ * testable, like its caller.
+ */
+internal fun hasRealResultLaterInRound(
+    messages: List<LLMMessage>,
+    startIdx: Int,
+    id: String,
+): Boolean {
+    var k = startIdx
+    while (k < messages.size) {
+        val row = messages[k]
+        if (row.role != LLMMessage.Role.USER) return false
+        if (row.contentParts.any {
+                it is AgentContentPart.ToolResult && it.id == id &&
+                    it.content != SANITIZE_PLACEHOLDER_RESULT_CONTENT
+            }) return true
+        k++
+    }
+    return false
 }
 
 /**

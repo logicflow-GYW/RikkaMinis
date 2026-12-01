@@ -163,6 +163,61 @@ class CompactSliceRepairDeepChainTest {
         assertSame(text, slice[2].contentParts[1])
     }
 
+    @Test fun aResultSeparatedByAUserRowFromItsOwnerIsKept() {
+        // Real shape: assistant(tool_use) then a user instruction, then the
+        // result lands. The result is owned by that assistant, so it must be
+        // re-ordered to the head of its row, not deleted.
+        val reply = result("a")
+        val slice = mutableListOf(user("q"), uses("a"), user("keep this instruction"),
+            user("").copy(contentParts = listOf(AgentContentPart.Text("late"), reply)))
+        sanitizeAgentHistoryMessages(slice)
+        assertTrue("a real result must not be deleted", slice.flatMap { it.contentParts }
+            .filterIsInstance<AgentContentPart.ToolResult>().any { it.id == "a" })
+    }
+
+    @Test fun anUnrelatedEarlierAssistantDoesNotOwnTheResult() {
+        val slice = mutableListOf(user("q"), uses("a"), results("a"), assistant("next"),
+            user("").copy(contentParts = listOf(result("a"))))
+        sanitizeAgentHistoryMessages(slice)
+        val results = slice.flatMap { it.contentParts }.filterIsInstance<AgentContentPart.ToolResult>()
+        assertEquals("only the owner's own round may keep the id", 1, results.size)
+        assertEquals("output-a", results.single().content)
+    }
+
+    @Test fun aRealResultSeparatedByAUserRowNeverCoexistsWithAPlaceholder() {
+        // [U question, A(use=a), U plain text, U(real a)]: injection puts a
+        // placeholder into the plain-text row, the real result sits in the next
+        // row, and normalize then merges both rows. The end state must carry
+        // exactly ONE result for id a - the REAL one - with the user text kept.
+        val real = result("a")
+        val slice = mutableListOf(
+            user("question"),
+            uses("a"),
+            user("plain text"),
+            user("").copy(contentParts = listOf(real)),
+        )
+        repairSliceShape(slice)
+        assertLegal(slice)
+        val all = slice.flatMap { it.contentParts }
+        val results = all.filterIsInstance<AgentContentPart.ToolResult>()
+        assertEquals("exactly one tool_result may survive", 1, results.size)
+        assertSame("the surviving result must be the original real object", real, results.single())
+        assertEquals("output-a", results.single().content)
+        assertFalse("no placeholder may ride along",
+            all.any { it is AgentContentPart.ToolResult && it.content == SANITIZE_PLACEHOLDER_RESULT_CONTENT })
+        // Text may live in top-level `content` (parts empty) or in a Text part;
+        // both are serialized, so check the union rather than parts alone.
+        val text = slice.joinToString("|") { m ->
+            m.content + "|" + m.contentParts.filterIsInstance<AgentContentPart.Text>().joinToString("|") { it.text }
+        }
+        assertTrue("the user text must survive: " + text, text.contains("plain text"))
+        assertTrue("the question must survive: " + text, text.contains("question"))
+        assertEquals(LLMMessage.Role.USER, slice.last().role)
+        val once = slice.toList()
+        repairSliceShape(slice)
+        assertEquals("a second call must change nothing", once, slice)
+    }
+
     @Test fun attachmentOnlyUserIsNotAnEmptyOrphan() {
         val img = LLMMessage.ImagePart(byteArrayOf(4), "image/jpeg", "/photo.jpg")
         val aud = LLMMessage.AudioPart("wav", "CCC")

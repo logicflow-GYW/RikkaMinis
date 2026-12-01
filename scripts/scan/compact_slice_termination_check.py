@@ -45,8 +45,9 @@ def check(root):
     san_body = body(san, 'internal fun sanitizeAgentHistoryMessagesImpl(', '/**\n * [T-consecutive-user-bridge]')
     if 'allToolUseIds' in san_body:
         problems.append('global tool-use membership is still used')
-    for token in ['iter.previousIndex() - 1', 'precedingToolIds', 'validResults + parts',
-                  'ToolResult', 'imageParts.isEmpty()', 'audioParts.isEmpty()']:
+    for token in ['iter.previousIndex() - 1', 'ownerIds', 'validResults + parts',
+                  'ToolResult', 'imageParts.isEmpty()', 'audioParts.isEmpty()',
+                  'hasRealResultLaterInRound(messages, i + 1, id)', 'unresolvedIds']:
         if token not in san_body:
             problems.append('sanitizer missing adjacency/order/payload guard: ' + token)
     if 'while (pass < maxPasses)' not in repair_code:
@@ -54,7 +55,10 @@ def check(root):
     for token in ['fiveLevelChain()', 'tenLevelChain()', 'hundredLevelChain()',
                   'everyDepthThroughOneHundred()', 'legalTextAndToolHistoryIsObjectIdentical',
                   'globallyMatchingButNonAdjacentResultIsRemoved',
-                  'attachmentOnlyUserIsNotAnEmptyOrphan', 'placeholderPreservesUserTextAndIsIdempotent']:
+                  'attachmentOnlyUserIsNotAnEmptyOrphan', 'placeholderPreservesUserTextAndIsIdempotent',
+                  'aRealResultSeparatedByAUserRowNeverCoexistsWithAPlaceholder',
+                  'anUnrelatedEarlierAssistantDoesNotOwnTheResult',
+                  'aResultSeparatedByAUserRowFromItsOwnerIsKept']:
         if token not in test:
             problems.append('missing behavioural test ' + token)
     return problems
