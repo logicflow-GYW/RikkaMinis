@@ -193,7 +193,12 @@ object RootfsUsageScanner {
                 entries = entries,
                 statFailures = (statFailures - failuresBefore).toInt(),
                 unreadableDirs = (unreadableDirs - unreadableBefore).toInt(),
-                truncated = truncated && !truncatedBefore,
+                // Once the SESSION's budget is exhausted it stays exhausted: a
+                // later root is cut short too. Reporting "not truncated" here
+                // (the previous `truncated && !truncatedBefore`) made the next
+                // domain read as a complete 0 B — the exact fake zero this
+                // report exists to prevent.
+                truncated = truncated,
                 visitedEntries = visitedEntries - visitedBefore,
                 missingRoot = false,
             )
