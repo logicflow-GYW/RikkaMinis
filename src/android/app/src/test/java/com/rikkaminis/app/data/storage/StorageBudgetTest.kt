@@ -127,7 +127,23 @@ class StorageBudgetTest {
         val line = StorageBudget.promptLine()
         assertNotNull(line)
         assertTrue(line!!.contains("OVER the"))
-        assertTrue("must point at the cheap cleanup tool", line.contains("minis-fastio rm -r"))
+        // [storage-reclaim-observation-1201 B] The advice this test used to pin
+        // ("point at the cheap cleanup tool", i.e. host-side `minis-fastio rm -r`)
+        // is exactly what this branch removes: fastio deletes on the HOST side,
+        // outside PRoot's link2symlink bookkeeping, so removing a faked hard link
+        // can leave its carrier behind — and "delete trees you don't recognise"
+        // invites deleting the user's data. The line must name the SAFE action
+        // (delete inside the sandbox with the guest's own tools) and must not
+        // name the host-side one. Kept as a two-sided assertion so a silent
+        // revert to either wording still fails.
+        assertTrue(
+            "must point at deleting inside the sandbox",
+            line.contains("INSIDE the sandbox"),
+        )
+        assertFalse(
+            "must not recommend the host-side fastio delete",
+            line.contains("minis-fastio rm"),
+        )
         StorageBudget.setCachedForTest(null)
     }
 
