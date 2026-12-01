@@ -811,6 +811,16 @@ private fun clearOccupiedTarget(
         reader.skipData()
         return false
     }
+    // [L2S] The authorised delete above is a host unlink. When the name being
+    // replaced is a PRoot faked hard link, that unlink skips the decrement the
+    // extension performs after a guest unlink, so the backing file is orphaned
+    // (measured 2026-12-01). Same hazard as `cp --force` onto such a name, and
+    // refused the same way — before the delete, not after it.
+    l2sTargetRefusal(member.name, target)?.let { detail ->
+        out.errors.add("${member.name}: $detail")
+        reader.skipData()
+        return false
+    }
     Files.delete(target)
     return true
 }

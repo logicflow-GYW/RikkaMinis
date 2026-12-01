@@ -324,6 +324,38 @@ class FastioL2sTest {
     }
 
     @Test
+    fun `tar extraction refuses to replace an existing L2S link`() {
+        val (guest, links, _) = fixture()
+        // An archive holding a plain regular file whose member name is `a.bin`
+        // — packing the file itself, so the member is exactly that name.
+        val src = Files.createDirectory(guest.parent.resolve("src"))
+        Files.write(src.resolve("a.bin"), "new".toByteArray())
+        val archive = java.io.ByteArrayOutputStream()
+        tarCreate(archive, listOf(src.resolve("a.bin") to "a.bin"), 100L, TarCreateOutcome())
+
+        // Extracting it with --force onto the existing L2S link would unlink
+        // that name host-side, i.e. orphan its backing file.
+        val dest = Files.createDirectory(guest.parent.resolve("dest"))
+        Files.createSymbolicLink(dest.resolve("a.bin"), Files.readSymbolicLink(links[0]))
+        val out = TarExtractOutcome()
+        tarExtract(java.io.ByteArrayInputStream(archive.toByteArray()), dest, true, 100L, out)
+
+        assertTrue(
+            "the overwrite must be refused with a reason: ${out.errors}",
+            out.errors.any { it.contains("faked hard link") },
+        )
+        assertEquals("nothing may be written over the link", 0L, out.files)
+        assertTrue("the link is still there", Files.isSymbolicLink(dest.resolve("a.bin")))
+        // And an ordinary existing file is still replaced, as before.
+        val dest2 = Files.createDirectory(guest.parent.resolve("dest2"))
+        Files.write(dest2.resolve("a.bin"), "old".toByteArray())
+        val out2 = TarExtractOutcome()
+        tarExtract(java.io.ByteArrayInputStream(archive.toByteArray()), dest2, true, 100L, out2)
+        assertTrue(out2.errors.toString(), out2.errors.isEmpty())
+        assertEquals("new", String(Files.readAllBytes(dest2.resolve("a.bin"))))
+    }
+
+    @Test
     fun `a tree of ordinary symlinks is still deleted and copied as before`() {
         val base = Files.createTempDirectory("fastio-plain-case")
         val root = Files.createDirectory(base.resolve("tree"))
