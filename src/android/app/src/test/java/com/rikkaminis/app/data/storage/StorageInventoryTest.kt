@@ -1,6 +1,7 @@
 package com.rikkaminis.app.data.storage
 
 import com.rikkaminis.app.sandbox.RootfsUsageScanner
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -34,6 +35,8 @@ class StorageInventoryTest {
 
     @get:Rule
     val tmp = TemporaryFolder()
+
+    private val gib = 1024L * 1024 * 1024
 
     /** NIO stat: NOFOLLOW_LINKS + logical size; dedupe key = (fileKey hash). */
     private fun nioStat(): RootfsUsageScanner.Stat = RootfsUsageScanner.Stat { path ->
@@ -313,6 +316,85 @@ class StorageInventoryTest {
             StorageDomainStatus.ABSENT,
             StorageInventoryCollector.foldInto(allAbsent, listOf(absent)).status,
         )
+    }
+
+    @Test
+    fun theLowSpaceSignalDoesNotDependOnTheAppBudget() {
+        // The acceptance case from the task book: app 8 GiB, partition 462.5 GiB,
+        // 64 MiB free. The app is far UNDER its own budget
+        // (max(6 GiB, 462.5/20 = 23.1 GiB) = 23.1 GiB) yet the DEVICE is nearly
+        // full — so the low-space reminder must fire without any budget verdict.
+        val partitionTotal = (462.5 * 1024 * 1024 * 1024).toLong()
+        val usage = StorageBudget.Usage(
+            appBytes = 8L * gib,
+            shellBytes = 6L * gib,
+            freeBytes = 64L * 1024 * 1024,
+            totalBytes = partitionTotal,
+            sampledAt = 1L,
+        )
+        assertFalse("the app is well under its own soft budget", usage.overBudget)
+        assertEquals(
+            "the soft budget must scale with the partition, not the 6 GiB floor",
+            partitionTotal / 20,
+            usage.thresholdBytes,
+        )
+
+        val latch = LowSpaceLatch()
+        val beat = latch.observe(usage.freeBytes, now = 1_000L)
+        assertEquals("the device signal fires on its own", LowSpaceState.LOW, beat.state)
+        assertTrue(beat.notifyNow)
+    }
+
+    @Test
+    fun aHistoricalLargeCarrierIsVisibleAndANormalPostCleanSampleIsNot() = runBlocking {
+        // "历史占用回放使容器大载体可见、清后正常样本不提示历史容量": a sample
+        // taken while the container was large must still show the carrier, and a
+        // post-clean sample must not inherit that capacity.
+        StorageRefreshGeneration.resetForTest(0L)
+        val coordinator = StorageSnapshotCoordinator()
+        val big = StorageInventory(
+            domains = listOf(
+                StorageDomainReading(StorageDomain.CONTAINER, 6L * gib, StorageDomainStatus.MEASURED),
+            ),
+            mounts = emptyList(),
+            sampledAt = 100L,
+            freeBytes = 20L * gib,
+            totalBytes = 64L * gib,
+            l2sBacking = StorageDomainReading(
+                domain = StorageDomain.CONTAINER,
+                bytes = 4L * gib,
+                status = StorageDomainStatus.MEASURED,
+                countedInsideParent = true,
+                subItemKey = ".l2s-backing",
+            ),
+        )
+        coordinator.refresh(maxAgeMs = 0L, force = true, now = 100L) { big }
+        assertTrue("the historical carrier is visible and flagged", coordinator.published()!!.l2sNeedsReview())
+        assertEquals(6L * gib, coordinator.published()!!.measuredBytes)
+
+        // Cleanup → generation bump → fresh sample.
+        StorageRefreshGeneration.bump()
+        val after = StorageInventory(
+            domains = listOf(
+                StorageDomainReading(StorageDomain.CONTAINER, 2L * gib, StorageDomainStatus.MEASURED),
+            ),
+            mounts = emptyList(),
+            sampledAt = 200L,
+            freeBytes = 24L * gib,
+            totalBytes = 64L * gib,
+            l2sBacking = StorageDomainReading(
+                domain = StorageDomain.CONTAINER,
+                bytes = 200L * 1024 * 1024,
+                status = StorageDomainStatus.MEASURED,
+                countedInsideParent = true,
+                subItemKey = ".l2s-backing",
+            ),
+        )
+        val res = coordinator.refresh(maxAgeMs = 0L, force = false, now = 200L) { after }
+        assertEquals(RefreshOutcome.PUBLISHED, res.outcome)
+        val published = coordinator.published()!!
+        assertEquals("the post-clean number is the new one", 2L * gib, published.measuredBytes)
+        assertFalse("a normal post-clean sample must not keep flagging the old carrier", published.l2sNeedsReview())
     }
 
     @Test
