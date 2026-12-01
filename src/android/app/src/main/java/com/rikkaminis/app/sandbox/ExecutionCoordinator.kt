@@ -279,6 +279,18 @@ object ExecutionCoordinator {
     @Volatile
     private var maxConcurrentShells: Int = MAX_CONCURRENT_SHELLS
 
+    /**
+     * [guest-tmp-unknown-retention] The "kept N (reason=…)" summary printed by
+     * the previous guest-tmp sweep, `null` before the first one.
+     *
+     * Only used to suppress repeats: a deep tree stays deep, so the same line
+     * would otherwise be logged every 60 s forever. `@Volatile` and deliberately
+     * lock-free — the worst a concurrent sweep can do is print the same line
+     * twice, which is cheaper than holding a lock across a directory walk.
+     */
+    @Volatile
+    private var lastGuestTmpKeptSummary: String? = null
+
     // [memory-dynamic-budget] Heavy 命令全局串行闸（Semaphore(1)）：任何
     // 时刻最多 1 个 heavy 命令在跑。锁序：先 heavyGate 后 globalConcurrency
     // —— 持 heavyGate 者必在 globalConcurrency 队列等待，不会反向等
@@ -1391,12 +1403,18 @@ object ExecutionCoordinator {
             if (guestRemoved > 0) {
                 Log.i(TAG, "cleanupProotTmp: cleared $guestRemoved aged entries from guest tmp")
             }
-            if (tally.keptUnknown > 0) {
+            // [guest-tmp-unknown-retention] "Could not prove it idle" is a
+            // PERSISTENT condition (a deep tree stays deep), so log it when it
+            // appears or changes — not 1440 times a day. A recovery to zero is
+            // also state worth keeping: the next occurrence logs again.
+            val keptSummary = tally.summary()
+            if (internalGuestTmpShouldLogKept(lastGuestTmpKeptSummary, keptSummary)) {
                 Log.i(
                     TAG,
-                    "cleanupProotTmp: kept ${tally.keptUnknown} aged guest tmp entries — activity not proven idle (${tally.unknownBreakdown()})",
+                    "cleanupProotTmp: kept aged guest tmp entries — activity not proven idle: $keptSummary",
                 )
             }
+            lastGuestTmpKeptSummary = keptSummary.ifEmpty { null }
         } catch (t: Throwable) {
             Log.w(TAG, "cleanupProotTmp (guest tmp) failed: ${t.message}")
         }

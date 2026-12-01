@@ -294,6 +294,7 @@ class GuestTmpSweepUnknownTest {
         val tally = GuestTmpSweepTally()
         assertEquals(0, tally.keptUnknown)
         assertEquals("", tally.unknownBreakdown())
+        assertEquals("nothing kept means nothing to log", "", tally.summary())
 
         tally.recordKeptUnknown(setOf(GuestTmpActivityUnknown.DEPTH_BOUND))
         tally.recordKeptUnknown(setOf(GuestTmpActivityUnknown.DEPTH_BOUND, GuestTmpActivityUnknown.READ_FAILURE))
@@ -301,6 +302,30 @@ class GuestTmpSweepUnknownTest {
 
         assertEquals(3, tally.keptUnknown)
         assertEquals("DEPTH_BOUND=2, READ_FAILURE=2", tally.unknownBreakdown())
+        assertEquals("3 (DEPTH_BOUND=2, READ_FAILURE=2)", tally.summary())
+    }
+
+    @Test
+    fun `a persistent keep is announced once, not every tick`() {
+        // The condition producing this line does not go away on its own, and the
+        // sweep runs every 60 s: repeating it would bury the removal lines.
+        assertTrue("first occurrence logs", internalGuestTmpShouldLogKept(null, "3 (DEPTH_BOUND=3)"))
+        assertFalse(
+            "same numbers on the next tick stay quiet",
+            internalGuestTmpShouldLogKept("3 (DEPTH_BOUND=3)", "3 (DEPTH_BOUND=3)"),
+        )
+        assertTrue(
+            "a change is news again",
+            internalGuestTmpShouldLogKept("3 (DEPTH_BOUND=3)", "5 (DEPTH_BOUND=4, READ_FAILURE=1)"),
+        )
+        assertFalse(
+            "nothing kept is not a line",
+            internalGuestTmpShouldLogKept(null, ""),
+        )
+        assertTrue(
+            "after a clean sweep the next occurrence is announced again",
+            internalGuestTmpShouldLogKept(null, "1 (READ_FAILURE=1)"),
+        )
     }
 
     // ── 4. the two states that must not move ────────────────────────────

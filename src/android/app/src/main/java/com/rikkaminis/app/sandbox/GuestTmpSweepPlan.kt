@@ -343,7 +343,28 @@ internal class GuestTmpSweepTally {
 
     /** `"DEPTH_BOUND=35, READ_FAILURE=2"`; empty breakdown when nothing was kept. */
     fun unknownBreakdown(): String = unknownByReason.entries.joinToString(", ") { "${it.key}=${it.value}" }
+
+    /**
+     * The one-line summary this sweep would log, or `""` when nothing was kept.
+     * Same text every tick for a stable `/tmp`, which is exactly what
+     * [internalGuestTmpShouldLogKept] de-duplicates.
+     */
+    fun summary(): String = if (keptUnknown > 0) "$keptUnknown (${unknownBreakdown()})" else ""
 }
+
+/**
+ * [guest-tmp-unknown-retention] True when this sweep's "kept unproven" summary
+ * deserves an INFO line: the first time it appears, and whenever the numbers
+ * change.
+ *
+ * WHY: the condition that produces it is PERSISTENT (a deep tree stays deep), so
+ * a 60 s cadence would print the same line 1440 times a day and drown the
+ * removals it sits next to. The information that matters is "this started" and
+ * "this changed"; the steady state is implied by the last line. Recovering from
+ * `""` (nothing kept) resets the memory, so a recurrence is announced again.
+ */
+internal fun internalGuestTmpShouldLogKept(previousSummary: String?, currentSummary: String): Boolean =
+    currentSummary.isNotEmpty() && currentSummary != previousSummary
 
 /**
  * [guest-tmp-activity-probe] True when [newestActivityMs] is recent enough that
