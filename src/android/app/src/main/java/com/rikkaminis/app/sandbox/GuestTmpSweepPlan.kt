@@ -58,28 +58,86 @@ internal fun internalGuestTmpIsPinned(entry: File): Boolean =
     File(entry, GUEST_TMP_KEEP_MARKER).exists()
 
 /**
- * [guest-tmp-activity-probe] Depth budget for [internalGuestTmpNewestActivityMs].
+ * [guest-tmp-activity-probe] Depth budget for [internalGuestTmpProbeActivity].
  *
  * The probe reads the children of every directory it dequeues, so this reaches
  * paths up to `GUEST_TMP_ACTIVITY_MAX_DEPTH + 1` components below the entry:
  * 3 covers a checkout's `.git/index` (two down) and a build's object dirs
- * (three down). Lowering it starts reaping live work again.
+ * (three down).
+ *
+ * [guest-tmp-unknown-retention] A directory sitting AT the budget that still
+ * holds subdirectories is reported as UNKNOWN, not as "nothing recent", so the
+ * bound no longer doubles as a licence to delete. Raising it is not the fix for
+ * that (a deeper tree just moves the frontier); keeping the entry is.
  */
 internal const val GUEST_TMP_ACTIVITY_MAX_DEPTH = 3
 
 /**
  * [guest-tmp-activity-probe] Cap on how many directories one probe may open,
- * which keeps a sweep over a huge tree flat on its 60 s cadence. Best effort by
- * construction: a tree whose only recent write sits beyond the cap is still
- * reaped, and that direction is deliberate — the sweeper exists to bound `/tmp`.
+ * which keeps a sweep over a huge tree flat on its 60 s cadence.
+ *
+ * [guest-tmp-unknown-retention] Running out of budget with directories still
+ * queued is reported as UNKNOWN (kept); running out exactly as the queue
+ * empties is complete. The cap therefore bounds the probe, not the verdict.
  */
 internal const val GUEST_TMP_ACTIVITY_MAX_ENTRIES = 1024
 
 /**
+ * [guest-tmp-unknown-retention] Why a probe could NOT prove that nothing inside
+ * an entry was written after the age gate.
+ *
+ * The probe is bounded on purpose (depth + directory budget), so its answer is
+ * sometimes a guess. Until this type existed the guess had the same shape as a
+ * real answer: `0` meant both "walked everything, it is all old" and "stopped
+ * early, did not look". The sweeper deleted on both, so a live tree whose only
+ * recent write sat past the bound was reaped mid-use — the same defect class as
+ * the one [internalGuestTmpNewestActivityMs] was written for, one level down.
+ *
+ * Enumerated (not a boolean) because "why did this survive a sweep?" has to be
+ * answerable from one log line, and because the three cases have different
+ * fixes: depth and budget are policy, a read failure is the filesystem.
+ */
+internal enum class GuestTmpActivityUnknown {
+    /** A directory at the depth budget still held subdirectories — their contents were never looked at. */
+    DEPTH_BOUND,
+
+    /** The directory budget ran out while directories were still queued. */
+    ENTRY_BUDGET,
+
+    /** `listFiles` / `lstat` / type could not be read, so the subtree is unproven. */
+    READ_FAILURE,
+}
+
+/**
+ * [guest-tmp-unknown-retention] Result of one activity probe: the newest mtime
+ * it observed PLUS whether it finished looking.
+ *
+ * [unknownReasons] empty == every descendant inside [root] was observed, which
+ * is what makes [GuestTmpActivityVerdict.EXPIRED] mean "provably idle" instead
+ * of "I stopped looking".
+ */
+internal data class GuestTmpActivityProbe(
+    val newestActivityMs: Long,
+    val unknownReasons: Set<GuestTmpActivityUnknown> = emptySet(),
+) {
+    val complete: Boolean get() = unknownReasons.isEmpty()
+}
+
+/**
+ * [guest-tmp-unknown-retention] Three-state answer for one aged candidate.
+ *
+ * [ACTIVE] is decided first and wins over an incomplete walk: a recent write is
+ * proof of life no matter how much of the tree went unread. [EXPIRED] is only
+ * reachable when the walk was complete, so "delete" now means "provably idle".
+ */
+internal enum class GuestTmpActivityVerdict { ACTIVE, EXPIRED, UNKNOWN }
+
+/**
  * [guest-tmp-activity-probe] Newest mtime (epoch millis) inside [root],
- * breadth-first, stopping after [maxDepth] levels or [maxEntries] directories.
- * `0` means "nothing observed", which the caller reads as "nothing recent" —
- * the same conservative direction as [internalGuestTmpIsAged].
+ * breadth-first, stopping after [maxDepth] levels or [maxEntries] directories,
+ * together with the reasons (if any) the walk could not finish.
+ * `0` means "nothing observed" and by itself no longer implies "nothing recent":
+ * read [complete] / [internalGuestTmpActivityVerdict] with it.
  *
  * WHY this exists: the age gate reads the entry's OWN mtime, and a directory's
  * mtime only changes when an entry is added or removed *directly inside it*.
@@ -93,22 +151,44 @@ internal const val GUEST_TMP_ACTIVITY_MAX_ENTRIES = 1024
  * WHY bounded: the caller runs this for every candidate on a 60 s cadence, and
  * an unbounded walk of a large tree is the scan-storm shape this codebase
  * avoids elsewhere (cf. the storage screen's cached-rootfs-scan note). Depth 3
- * covers the shapes that matter — a checkout's `.git/index` is two levels
- * down, a build's object dirs three — and the entry cap keeps the worst case
- * flat. A tree whose only recent write is deeper than both bounds is still
- * reaped: best effort in the direction that keeps `/tmp` bounded, which is
- * what the sweeper is for.
+ * covers the shapes that matter — a checkout's `.git/index` is two levels down,
+ * a build's object dirs three — and the entry cap keeps the worst case flat.
+ *
+ * [guest-tmp-unknown-retention] Being bounded USED to be paid for by guessing
+ * ("best effort"), which deleted trees whose live write sat past the bound. The
+ * guess is now reported instead: hitting either bound, or failing to read a
+ * directory / entry type, adds to [GuestTmpActivityProbe.unknownReasons] and
+ * the caller keeps the entry. Deliberately not "widen the walk until sure" —
+ * that trades an on-cadence scan storm for the safety of a directory nobody is
+ * waiting on.
  */
-internal fun internalGuestTmpNewestActivityMs(root: File, maxDepth: Int, maxEntries: Int): Long {
-    if (maxEntries <= 0) return 0L
+internal fun internalGuestTmpProbeActivity(root: File, maxDepth: Int, maxEntries: Int): GuestTmpActivityProbe {
+    if (maxEntries <= 0) {
+        return GuestTmpActivityProbe(0L, setOf(GuestTmpActivityUnknown.ENTRY_BUDGET))
+    }
     var newest = 0L
     var visited = 0
+    val unknown = mutableSetOf<GuestTmpActivityUnknown>()
     val queue = ArrayDeque<Pair<File, Int>>()
     queue.add(root to 0)
-    while (queue.isNotEmpty() && visited < maxEntries) {
+    var budgetExhausted = false
+    while (queue.isNotEmpty()) {
+        // Checked BEFORE dequeuing the next directory, so a walk that lands
+        // exactly on [maxEntries] with an empty queue counts as complete. Only a
+        // directory we had to leave unopened is a reason to keep the entry.
+        if (visited >= maxEntries) {
+            budgetExhausted = true
+            break
+        }
         val (dir, depth) = queue.removeFirst()
         visited++
-        val children = runCatching { dir.listFiles() }.getOrNull() ?: continue
+        val children = runCatching { dir.listFiles() }.getOrNull()
+        if (children == null) {
+            // Children of [dir] are unproven; its own mtime was recorded when it
+            // was enqueued, so `newest` is still the best lower bound.
+            unknown.add(GuestTmpActivityUnknown.READ_FAILURE)
+            continue
+        }
         for (child in children) {
             // [meta1028 D3-F05] MAX of the entry's own (lstat) mtime and the
             // followed (stat) mtime. lstat alone would under-report a live
@@ -119,14 +199,150 @@ internal fun internalGuestTmpNewestActivityMs(root: File, maxDepth: Int, maxEntr
             // least as conservative as before, which is the only safe
             // direction for a probe whose answer means "leave it alone".
             val statMtime = runCatching { child.lastModified() }.getOrDefault(0L)
-            val mtime = maxOf(internalGuestTmpEntryMtimeMs(child.toPath()), statMtime)
+            val attrs = runCatching {
+                Files.readAttributes(
+                    child.toPath(),
+                    java.nio.file.attribute.BasicFileAttributes::class.java,
+                    java.nio.file.LinkOption.NOFOLLOW_LINKS,
+                )
+            }.getOrNull()
+            val mtime = maxOf(attrs?.lastModifiedTime()?.toMillis() ?: 0L, statMtime)
             if (mtime > newest) newest = mtime
-            if (depth >= maxDepth) continue
-            val symlink = runCatching { Files.isSymbolicLink(child.toPath()) }.getOrDefault(false)
-            if (!symlink && child.isDirectory) queue.add(child to (depth + 1))
+            if (attrs == null) {
+                // Same number as the old `internalGuestTmpEntryMtimeMs` fallback
+                // (0 on lstat failure), but the type is now unproven: this could
+                // be a directory full of live files, so say so instead of
+                // pretending the child was a plain file.
+                unknown.add(GuestTmpActivityUnknown.READ_FAILURE)
+                continue
+            }
+            // Never follow a link: it is unlinked as a link, and walking it would
+            // put files outside the entry under the age gate.
+            if (attrs.isSymbolicLink || !attrs.isDirectory) continue
+            if (depth >= maxDepth) {
+                // We looked at this directory's children (their own mtimes are
+                // above) but not at what is INSIDE them.
+                unknown.add(GuestTmpActivityUnknown.DEPTH_BOUND)
+                continue
+            }
+            queue.add(child to (depth + 1))
         }
     }
-    return newest
+    if (budgetExhausted) unknown.add(GuestTmpActivityUnknown.ENTRY_BUDGET)
+    return GuestTmpActivityProbe(newest, unknown.toSet())
+}
+
+/**
+ * [guest-tmp-activity-probe] Two-state view of [internalGuestTmpProbeActivity].
+ *
+ * Kept because the HOST half of the sweep (`PROOT_TMP_DIR`) still decides on
+ * "aged and nothing recent", and its 5-minute window is two orders of magnitude
+ * longer than a proot launch. Callers deciding about guest `/tmp` must use
+ * [internalGuestTmpDecideCandidate] instead: this function silently drops
+ * [GuestTmpActivityProbe.complete] and is exactly the shape of the bug.
+ */
+internal fun internalGuestTmpNewestActivityMs(root: File, maxDepth: Int, maxEntries: Int): Long =
+    internalGuestTmpProbeActivity(root, maxDepth, maxEntries).newestActivityMs
+
+/**
+ * [guest-tmp-unknown-retention] Verdict for one probe. Read the order: ACTIVE
+ * wins over UNKNOWN (a recent write is proof regardless of coverage), and
+ * EXPIRED requires a complete walk.
+ */
+internal fun internalGuestTmpActivityVerdict(
+    probe: GuestTmpActivityProbe,
+    now: Long,
+    maxAgeMs: Long,
+): GuestTmpActivityVerdict {
+    if (internalGuestTmpLooksLive(probe.newestActivityMs, now, maxAgeMs)) return GuestTmpActivityVerdict.ACTIVE
+    if (!probe.complete) return GuestTmpActivityVerdict.UNKNOWN
+    return GuestTmpActivityVerdict.EXPIRED
+}
+
+/** [guest-tmp-unknown-retention] What the guest sweep does with one AGED candidate. */
+internal enum class GuestTmpReclaim { DELETE, KEEP }
+
+/**
+ * [guest-tmp-unknown-retention] Decision for one aged guest-tmp candidate, plus
+ * the reasons it was kept unproven so the caller can count them.
+ */
+internal data class GuestTmpCandidateDecision(
+    val reclaim: GuestTmpReclaim,
+    val unknownReasons: Set<GuestTmpActivityUnknown> = emptySet(),
+)
+
+/**
+ * [guest-tmp-unknown-retention] The guest `/tmp` reap decision for one entry
+ * that already passed the age gate.
+ *
+ * Only [GuestTmpReclaim.DELETE] may reach the deleter, and it is returned only
+ * when the entry is either not a directory (nothing inside to be live) or a
+ * directory whose whole tree was observed and is older than [maxAgeMs]. A pin
+ * marker keeps it; a link is deleted as a link without judging its target; an
+ * unreadable type or an incomplete walk keeps it and reports why.
+ *
+ * Not a concurrency guarantee: a writer can still start between this decision
+ * and the delete. That race predates this function and is why the sweep only
+ * runs when no shell is mid-command; the three-state answer shrinks the window,
+ * it does not close it.
+ */
+internal fun internalGuestTmpDecideCandidate(
+    child: File,
+    isSymbolicLink: Boolean,
+    now: Long,
+    maxAgeMs: Long,
+    maxDepth: Int = GUEST_TMP_ACTIVITY_MAX_DEPTH,
+    maxEntries: Int = GUEST_TMP_ACTIVITY_MAX_ENTRIES,
+): GuestTmpCandidateDecision {
+    if (isSymbolicLink) return GuestTmpCandidateDecision(GuestTmpReclaim.DELETE)
+    if (internalGuestTmpIsPinned(child)) return GuestTmpCandidateDecision(GuestTmpReclaim.KEEP)
+    val isDirectory = runCatching {
+        Files.readAttributes(
+            child.toPath(),
+            java.nio.file.attribute.BasicFileAttributes::class.java,
+            java.nio.file.LinkOption.NOFOLLOW_LINKS,
+        ).isDirectory
+    }.getOrNull() ?: return GuestTmpCandidateDecision(
+        GuestTmpReclaim.KEEP,
+        setOf(GuestTmpActivityUnknown.READ_FAILURE),
+    )
+    if (!isDirectory) return GuestTmpCandidateDecision(GuestTmpReclaim.DELETE)
+    val probe = internalGuestTmpProbeActivity(child, maxDepth, maxEntries)
+    return when (internalGuestTmpActivityVerdict(probe, now, maxAgeMs)) {
+        GuestTmpActivityVerdict.ACTIVE -> GuestTmpCandidateDecision(GuestTmpReclaim.KEEP)
+        GuestTmpActivityVerdict.UNKNOWN -> GuestTmpCandidateDecision(GuestTmpReclaim.KEEP, probe.unknownReasons)
+        GuestTmpActivityVerdict.EXPIRED -> GuestTmpCandidateDecision(GuestTmpReclaim.DELETE)
+    }
+}
+
+/**
+ * [guest-tmp-unknown-retention] One sweep's count of entries kept because their
+ * activity could not be proven, bucketed by reason.
+ *
+ * Exists so the sweeper can say "kept 37: DEPTH_BOUND=35, READ_FAILURE=2" in ONE
+ * line per tick instead of one line per entry — the sweep runs every 60 s over
+ * up to hundreds of candidates, and a per-entry log would be the scan-storm of
+ * logging. Also the reason the breakdown is a count and not a name list: at that
+ * cadence nobody reads names, but a rising total is a signal.
+ */
+internal class GuestTmpSweepTally {
+    private val unknownByReason = LinkedHashMap<GuestTmpActivityUnknown, Int>()
+
+    /**
+     * Entries kept, not reasons: one entry that hit both the depth and a read
+     * failure is still one entry, or the log line would overstate the leak.
+     */
+    var keptUnknown: Int = 0
+        private set
+
+    fun recordKeptUnknown(reasons: Set<GuestTmpActivityUnknown>) {
+        if (reasons.isEmpty()) return
+        keptUnknown++
+        for (reason in reasons) unknownByReason[reason] = (unknownByReason[reason] ?: 0) + 1
+    }
+
+    /** `"DEPTH_BOUND=35, READ_FAILURE=2"`; empty breakdown when nothing was kept. */
+    fun unknownBreakdown(): String = unknownByReason.entries.joinToString(", ") { "${it.key}=${it.value}" }
 }
 
 /**
