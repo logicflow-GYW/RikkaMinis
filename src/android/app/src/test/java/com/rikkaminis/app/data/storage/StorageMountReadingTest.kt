@@ -9,13 +9,19 @@ import org.junit.Test
 
 /**
  * [storage-reclaim-observation-1201 B] The mount row: it must appear, and it must
- * never contribute bytes.
+ * never contribute bytes to the app's own total.
  *
  * The first version of this branch wrote the mapping but required every caller
  * to pass the list in — none did, so the row was permanently empty while the
- * unit tests stayed green (they called the pure mapping directly). These cases
- * pin the mapping's shape, which is the part a caller cannot get wrong silently
- * any more because `refresh()` reads the mounts itself when not given them.
+ * unit tests stayed green (they call the pure mapping directly). The fix makes
+ * `refresh()` read the mounts itself and adds wiring arm W6d, which fails if
+ * that default lookup disappears.
+ *
+ * Note on the constructor: [MountedFoldersStore.Entry] requires `name`,
+ * `sourceDisplayName` and `treeUri`. The JVM stub used to declare defaults for
+ * all three, so a test that omitted them compiled locally and broke CI's
+ * `compileReleaseUnitTestKotlin` (run #3661). The stub now mirrors the real
+ * signature exactly.
  */
 class StorageMountReadingTest {
 
@@ -28,9 +34,11 @@ class StorageMountReadingTest {
     ) = MountedFoldersStore.Entry(
         id = id,
         name = name,
-        resolvedHostPath = hostPath,
+        sourceDisplayName = "Tree: $name",
+        treeUri = "content://com.android.externalstorage.documents/tree/$id",
         isWritable = writable,
         userAllowWrite = allowWrite,
+        resolvedHostPath = hostPath,
     )
 
     @Test
@@ -58,12 +66,15 @@ class StorageMountReadingTest {
         assertFalse(platformReadOnly[0].writable)
         val userDenied = mountReadings(listOf(entry("m4", "B", "/b", allowWrite = false)))
         assertFalse(userDenied[0].writable)
+        val bothAllowed = mountReadings(listOf(entry("m5", "C", "/c")))
+        assertTrue(bothAllowed[0].writable)
     }
 
     @Test
     fun aMountNeverAddsBytesToTheAppTotal() {
-        // The inventory takes readings, not files — this asserts the shape that
-        // makes "sum the app's own bytes" impossible to get wrong.
+        // A mount carries no reading at all — `StorageMountReading` has no byte
+        // field by design, so "forgot to exclude it from the sum" is not a
+        // mistake the model allows.
         val inv = StorageInventory(
             domains = listOf(
                 StorageDomainReading(StorageDomain.CONTAINER, 1_000L, StorageDomainStatus.MEASURED),
@@ -74,5 +85,6 @@ class StorageMountReadingTest {
             totalBytes = 2L,
         )
         assertEquals(1_000L, inv.measuredBytes)
+        assertEquals(1, inv.mounts.size)
     }
 }
