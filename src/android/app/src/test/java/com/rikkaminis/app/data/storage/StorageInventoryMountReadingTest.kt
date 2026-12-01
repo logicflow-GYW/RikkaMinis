@@ -23,7 +23,7 @@ import org.junit.Test
  * `compileReleaseUnitTestKotlin` (run #3661). The stub now mirrors the real
  * signature exactly.
  */
-class StorageMountReadingTest {
+class StorageInventoryMountReadingTest {
 
     private fun entry(
         id: String,
