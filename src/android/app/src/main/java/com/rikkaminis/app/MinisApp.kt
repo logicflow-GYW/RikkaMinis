@@ -793,6 +793,20 @@ class MinisApp : Application(), ImageLoaderFactory {
         // publisher no-ops while the rootfs is still being extracted and picks
         // it up on the next heartbeat — no extra readiness hook needed.
         runCatching {
+            // [storage-reclaim-observation-1201 B] Restore the low-space latch
+            // BEFORE the heartbeat starts: the first beat can arrive within
+            // milliseconds, and an unrestored latch would re-notify a device
+            // that was already told (the flag lives in StorageBudget's prefs).
+            val prefs = getSharedPreferences(
+                com.rikkaminis.app.data.storage.StorageBudget.PREFS,
+                MODE_PRIVATE,
+            )
+            com.rikkaminis.app.data.storage.StorageObservationRuntime.restoreLowSpace(
+                prefs.getBoolean(
+                    com.rikkaminis.app.data.storage.StorageBudget.KEY_LOW_SPACE_LATCHED,
+                    false,
+                ),
+            )
             HostStatusSnapshot.start(this, RootfsManager.getInstance(this).rootfsDir)
         }.onFailure {
             AppLogger.warning("HostStatusSnapshot", "start failed: ${it.javaClass.simpleName}: ${it.message}")

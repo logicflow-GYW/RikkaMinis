@@ -1,18 +1,16 @@
 package com.rikkaminis.app.data.storage
 
 import android.content.Context
-import android.os.StatFs
 import com.rikkaminis.app.logging.AppLogger
-import com.rikkaminis.app.sandbox.RootfsUsageScanner
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * [feat/storage-budget-loop] The missing DECIDE edge of the storage loop.
+ * [feat/storage-budget-loop] The DECIDE edge of the storage loop.
  *
  * Why this exists (2026-10-27): the app could ALREADY measure itself — the
- * Storage Management screen runs [RootfsUsageScanner] over the whole rootfs and
+ * Storage Management screen runs the rootfs scanner over the whole tree and
  * every session dir — but that scan only happened when the user opened that
  * screen. `WorkManager`/periodic work: zero hits in the tree. So the loop was
  * SENSE-on-demand → (no DECIDE) → ACT-on-click, and the practical result was a
@@ -24,6 +22,14 @@ import kotlinx.coroutines.withContext
  *    so a process restart doesn't rescan), and
  *  - a budget verdict ([Usage.overBudget]) that a notification and the agent
  *    system prompt can both read.
+ *
+ * [storage-reclaim-observation-1201 B] The sample no longer walks the tree on
+ * its own: it reads the SHARED inventory
+ * ([StorageInventorySampler] via [StorageObservationRuntime]), so the agent
+ * prompt, the budget notification and the Storage page report one number taken
+ * at one time. The old private walk was a second opinion that could disagree
+ * with the page, and a failed/truncated walk was indistinguishable from 0 B —
+ * [Usage.partial] now carries that fact.
  *
  * Deliberately NOT done here: hard quotas (they would break `apk add` — the
  * core "the agent can install what it needs" experience, and packages have no
@@ -40,16 +46,25 @@ object StorageBudget {
     internal const val KEY_USAGE_SHELL = "usageShellBytes"
     internal const val KEY_USAGE_FREE = "usageFreeBytes"
     internal const val KEY_USAGE_TOTAL = "usageTotalBytes"
+    /** 1 when the last sample could not read every domain (a floor, not a total). */
+    internal const val KEY_USAGE_PARTIAL = "usagePartial"
+    /** The low-space latch: 1 while the user has been told the device is nearly full. */
+    internal const val KEY_LOW_SPACE_LATCHED = "lowSpaceLatched"
 
     /**
      * Warning floor: 6 GiB. A freshly installed app with a bare rootfs sits
      * well under 1 GiB, so 6 GiB means "something accumulated", not "the app
      * is big". Phones with a huge /data get a larger threshold via the 5% arm
      * below, so the warning never fires purely because the partition is large.
+     *
+     * [storage-reclaim-observation-1201 B] This stays a SOFT, whole-app hint. It
+     * is not a failure threshold and must not be conflated with the device
+     * low-space signal ([LowSpaceLatch]) — the device can be nearly full while
+     * the app sits far under this number.
      */
     internal const val MIN_THRESHOLD_BYTES = 6L * 1024 * 1024 * 1024
 
-    /** Sample at most once per day; the rootfs walk is seconds of IO. */
+    /** Sample at most once per day; the walk is seconds of IO. */
     internal const val SAMPLE_INTERVAL_MS = 24L * 60 * 60 * 1000
 
     /** Re-notify at most weekly unless the footprint grew by [RENOTIFY_GROWTH_RATIO]. */
@@ -66,6 +81,11 @@ object StorageBudget {
         val freeBytes: Long,
         val totalBytes: Long,
         val sampledAt: Long,
+        /**
+         * True when at least one domain could not be fully read: [appBytes] is a
+         * FLOOR. Consumers must say so instead of presenting it as the total.
+         */
+        val partial: Boolean = false,
     ) {
         val thresholdBytes: Long get() = thresholdFor(totalBytes)
         val overBudget: Boolean get() = appBytes >= thresholdBytes
@@ -117,49 +137,74 @@ object StorageBudget {
      * trees), yet it currently has no idea it is eating the user's disk. No IO
      * here: reads the cached sample only, so prompt assembly stays allocation-
      * cheap and byte-stable between the daily samples (prompt caching cares).
+     *
+     * [storage-reclaim-observation-1201 B] The old over-budget advice told the
+     * agent to clean up unknown clone/build trees with `minis-fastio rm -r`.
+     * That advice is now wrong on two counts and was replaced:
+     *  - `minis-fastio` deletes paths on the HOST side, outside PRoot's
+     *    link2symlink bookkeeping, so a faked hard link it removes can leave the
+     *    carrier file behind (the reference count lives in the carrier name and
+     *    only the guest's own `unlink` updates it);
+     *  - "clean up trees you don't recognise" invites deleting the user's data.
+     * The line now names the safe action (delete inside the sandbox, with the
+     * guest's own tools) and asks the agent to say what is large instead of
+     * guessing what is disposable.
      */
     fun promptLine(): String? {
         val u = cachedUsage ?: return null
-        val base = "- App storage: ${fmt(u.appBytes)} used by this app " +
+        return promptLineFor(u)
+    }
+
+    /** Pure half of [promptLine] — lets a test feed a sample without the cache. */
+    internal fun promptLineForTest(u: Usage): String = promptLineFor(u)
+
+    private fun promptLineFor(u: Usage): String {
+        val base = "- App storage: ${fmt(u.appBytes)}${if (u.partial) "+" else ""} used by this app " +
             "(sandbox shell ${fmt(u.shellBytes)}), device free ${fmt(u.freeBytes)}"
         return if (u.overBudget) {
-            base + " — OVER the ${fmt(u.thresholdBytes)} budget. Before leaving large " +
-                "trees behind (clone/build/fixture dirs, apk caches), clean them up " +
-                "with `minis-fastio rm -r` and tell the user what is taking the space."
+            base + " — OVER the ${fmt(u.thresholdBytes)} budget. If you created large trees " +
+                "(clones, builds, fixture dirs, apk caches), remove the ones you created " +
+                "INSIDE the sandbox with the guest's own `rm -r`, and tell the user which " +
+                "directory is large and what it is. Do not delete directories you did not " +
+                "create and cannot identify."
         } else {
             base
         }
     }
 
     /**
-     * Measure once. Walks `filesDir` (which includes the rootfs and every
-     * session dir) plus the databases dir, and reads partition free/total.
+     * Measure once, from the SHARED inventory.
+     *
+     * [storage-reclaim-observation-1201 B] This used to run its own
+     * `RootfsUsageScanner.scan(filesDir)` + a separate database walk, i.e. a
+     * second, differently-shaped opinion that could disagree with the Storage
+     * page and could not report a partial read. It now reads
+     * [StorageObservationRuntime]'s published inventory (refreshing it if it is
+     * older than the coordinator's window), so every consumer quotes the same
+     * measurement and the same `sampledAt`.
      */
-    suspend fun sample(
-        context: Context,
-        sizeStat: RootfsUsageScanner.Stat = RootfsUsageScanner.androidStat(),
-    ): Usage = withContext(Dispatchers.IO) {
-        val files = context.filesDir
-        val report = RootfsUsageScanner.scan(files, sizeStat)
-        val shellBytes = report.entries.firstOrNull { it.name == "alpine-rootfs" }?.bytes ?: 0L
-        val dbBytes = databaseDirBytes(context, sizeStat)
-        val stat = StatFs(files.path)
-        Usage(
-            appBytes = report.totalBytes + dbBytes,
-            shellBytes = shellBytes,
-            freeBytes = stat.availableBytes,
-            totalBytes = stat.totalBytes,
-            sampledAt = System.currentTimeMillis(),
-        )
+    suspend fun sample(context: Context): Usage = withContext(Dispatchers.IO) {
+        val result = StorageObservationRuntime.refresh(context = context, force = true)
+        val inventory = result.inventory
+        if (inventory != null) {
+            usageOf(inventory)
+        } else {
+            // The coordinator only returns null before the first successful
+            // scan; fall back to a direct inventory read so a first-run failure
+            // still produces an honest (partial) number rather than nothing.
+            usageOf(StorageInventorySampler.sample(context))
+        }
     }
 
-    private fun databaseDirBytes(context: Context, sizeStat: RootfsUsageScanner.Stat): Long = try {
-        val dir = context.getDatabasePath("minis-storage-probe.db")?.parentFile
-        if (dir != null && dir.exists()) RootfsUsageScanner.scan(dir, sizeStat).totalBytes else 0L
-    } catch (t: Throwable) {
-        AppLogger.warning(TAG, "databaseDirBytes failed: ${t.message}")
-        0L
-    }
+    /** Inventory → the prompt/notification shape. Pure; no IO. */
+    internal fun usageOf(inventory: StorageInventory): Usage = Usage(
+        appBytes = inventory.measuredBytes,
+        shellBytes = inventory.domain(StorageDomain.CONTAINER)?.bytes ?: 0L,
+        freeBytes = inventory.freeBytes ?: 0L,
+        totalBytes = inventory.totalBytes ?: 0L,
+        sampledAt = inventory.sampledAt,
+        partial = !inventory.complete,
+    )
 
     /**
      * Daily entry point, called from `MinisApp.onCreate` on `applicationScope`.
@@ -177,6 +222,10 @@ object StorageBudget {
         // every later process read cachedUsage == null and the agent — and the
         // notifier — lost its own bill for the rest of the day.
         if (cachedUsage == null) cachedUsage = restoreUsage(prefs, last)
+        // [storage-reclaim-observation-1201 B] The low-space latch also has to
+        // survive process death, or a device that stays full re-notifies on
+        // every cold start.
+        StorageObservationRuntime.restoreLowSpace(prefs.getBoolean(KEY_LOW_SPACE_LATCHED, false))
         if (last > 0L && now - last < SAMPLE_INTERVAL_MS) return
         try {
             val usage = sample(context)
@@ -187,10 +236,12 @@ object StorageBudget {
                 .putLong(KEY_USAGE_SHELL, usage.shellBytes)
                 .putLong(KEY_USAGE_FREE, usage.freeBytes)
                 .putLong(KEY_USAGE_TOTAL, usage.totalBytes)
+                .putBoolean(KEY_USAGE_PARTIAL, usage.partial)
                 .apply()
             AppLogger.info(
                 TAG,
-                "sample app=${fmt(usage.appBytes)} shell=${fmt(usage.shellBytes)} " +
+                "sample app=${fmt(usage.appBytes)}${if (usage.partial) "+" else ""} " +
+                    "shell=${fmt(usage.shellBytes)} " +
                     "free=${fmt(usage.freeBytes)}/${fmt(usage.totalBytes)} " +
                     "threshold=${fmt(usage.thresholdBytes)} over=${usage.overBudget}",
             )
@@ -208,6 +259,14 @@ object StorageBudget {
             prefs.edit().putLong(KEY_LAST_SAMPLE_AT, now).apply()
             AppLogger.warning(TAG, "sample failed: ${t.message}")
         }
+    }
+
+    /** Persist the low-space latch after a delivered / refused reminder. */
+    internal fun persistLowSpaceLatch(context: Context, latched: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_LOW_SPACE_LATCHED, latched)
+            .apply()
     }
 
     /**
@@ -228,6 +287,7 @@ object StorageBudget {
             freeBytes = prefs.getLong(KEY_USAGE_FREE, 0L),
             totalBytes = prefs.getLong(KEY_USAGE_TOTAL, 0L),
             sampledAt = sampledAt,
+            partial = prefs.getBoolean(KEY_USAGE_PARTIAL, false),
         )
 
     /**
@@ -247,6 +307,7 @@ object StorageBudget {
         freeBytes: Long,
         totalBytes: Long,
         sampledAt: Long,
+        partial: Boolean = false,
     ): Usage? {
         if (sampledAt <= 0L) return null
         if (totalBytes <= 0L) return null
@@ -256,6 +317,7 @@ object StorageBudget {
             freeBytes = freeBytes,
             totalBytes = totalBytes,
             sampledAt = sampledAt,
+            partial = partial,
         )
     }
 
