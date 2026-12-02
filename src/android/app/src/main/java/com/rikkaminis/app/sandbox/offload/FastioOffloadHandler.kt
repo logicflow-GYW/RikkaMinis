@@ -239,7 +239,15 @@ class FastioOffloadHandler(private val context: Context) : NativeOffloadHandler 
                         deleteTree(path, totals)
                         entry.put("deleted_files", totals.files)
                             .put("deleted_dirs", totals.dirs)
+                            // Compatible field, NOT a claim about the device:
+                            // it is the apparent size of the file entries whose
+                            // directory entries were removed. A file still
+                            // referenced by another name (a hard link, a PRoot
+                            // backing file) frees nothing on disk. See `notes`.
                             .put("freed_bytes", totals.bytes)
+                        if (totals.refusedLinks > 0) {
+                            entry.put("refused_l2s_links", totals.refusedLinks)
+                        }
                         if (totals.errors.isNotEmpty()) {
                             entry.put("errors", JSONArray(totals.errors))
                             failures++
@@ -307,6 +315,19 @@ class FastioOffloadHandler(private val context: Context) : NativeOffloadHandler 
         }
         if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
             return "not_found" to "'${resolution.guestPath}' does not exist"
+        }
+        // [L2S] PRoot's faked hard links: their backing file is referenced by
+        // a COUNT IN A FILE NAME that only the link2symlink extension rewrites,
+        // after the guest's own unlink/rename succeeded. A host-side unlink
+        // skips that, leaving the data behind with nothing pointing at it
+        // (measured 2026-12-01: `minis-fastio rm -r` returned 0, both backing
+        // files still allocated). Decided HERE — after translation, before
+        // deleteTree touches anything — so the refusal is total instead of a
+        // half-deleted tree. A tree that cannot be fully checked (budget,
+        // unreadable entry) is refused the same way: "not proven clean" is not
+        // "clean".
+        firstL2sTree(listOf(resolution.guestPath to path))?.let { detail ->
+            return "l2s_hard_link" to detail
         }
         if (Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS) && !recursive) {
             return "is_directory" to
@@ -783,6 +804,7 @@ class FastioOffloadHandler(private val context: Context) : NativeOffloadHandler 
         }
         val members = ArrayList<Pair<Path, String>>()
         val guestNames = JSONArray()
+        val guestLabels = ArrayList<String>()
         val denied = JSONArray()
         for (raw in memberRaws) {
             when (val resolution = GuestPathMapper.resolve(raw, request.cwd, bindings)) {
@@ -794,6 +816,7 @@ class FastioOffloadHandler(private val context: Context) : NativeOffloadHandler 
                     // `dest/var/minis/workspace/src` (see [tarMemberPrefix]).
                     members.add(Paths.get(resolution.hostPath) to tarMemberPrefix(raw))
                     guestNames.put(resolution.guestPath)
+                    guestLabels.add(resolution.guestPath)
                 }
             }
         }
@@ -801,6 +824,20 @@ class FastioOffloadHandler(private val context: Context) : NativeOffloadHandler 
         if (denied.length() > 0) entry.put("denied", denied)
         if (members.isEmpty()) {
             return finishTar(entry.put("error", "no_members"), true, startedNs, args)
+        }
+        // [L2S] Packing a tree that carries PRoot faked hard links stores the
+        // SYMLINK, not the data: the archive is not a backup, it is a set of
+        // pointers that die with the originals (measured 2026-12-01). Refused
+        // before the archive file is created, so a refusal never leaves a
+        // half-written archive behind.
+        firstL2sTree(guestLabels.zip(members.map { it.first }))?.let { detail ->
+            return finishTar(
+                entry.put("error", "l2s_hard_link")
+                    .put("detail", "$detail (archive members that contain them cannot be packed)"),
+                true,
+                startedNs,
+                args,
+            )
         }
         if (Files.exists(archivePath, LinkOption.NOFOLLOW_LINKS) && !force) {
             return finishTar(
@@ -1059,6 +1096,31 @@ class FastioOffloadHandler(private val context: Context) : NativeOffloadHandler 
         }
         if (copy && !recursive && Files.isDirectory(srcPath, LinkOption.NOFOLLOW_LINKS)) {
             return "is_directory" to "'${src.guestPath}' is a directory; pass -r to copy it recursively"
+        }
+        // [L2S] Two hazards, both decided before the first side effect:
+        //
+        //   - `cp` of a tree carrying PRoot faked hard links reproduces the
+        //     SYMLINK, so the copy dies the moment the guest removes the
+        //     originals (measured 2026-12-01). Refused for `cp` only: a
+        //     same-device `mv` is a plain rename, which moves the link and
+        //     leaves PRoot's count untouched — and its cross-device fallback
+        //     is covered per entry by `copyTree` (the copy errors, so the
+        //     source is never deleted).
+        //   - an existing TARGET that is such a link would be unlinked by
+        //     `--force` without a decrement, orphaning its backing file. This
+        //     applies to `cp` and `mv` alike, and only when something is
+        //     actually there — a fresh destination pays nothing extra.
+        if (copy) {
+            firstL2sTree(listOf(src.guestPath to srcPath))?.let { detail ->
+                return "l2s_hard_link" to detail
+            }
+        }
+        val resolvedTarget = if (intoDirectory) Paths.get(dst.hostPath).resolve(srcPath.fileName) else Paths.get(dst.hostPath)
+        if (Files.exists(resolvedTarget, LinkOption.NOFOLLOW_LINKS)) {
+            val targetGuest = if (intoDirectory) "${dst.guestPath.trimEnd('/')}/${srcPath.fileName}" else dst.guestPath
+            l2sTargetRefusal(targetGuest, resolvedTarget)?.let { detail ->
+                return "l2s_hard_link" to detail
+            }
         }
         return null
     }
@@ -1436,6 +1498,18 @@ Notes:
     being replaced, a recursive delete of a protected zone or of one of its top-level folders
     (`/var/minis/{shared,memory,skills,mcp-servers,mounts}` — `mv` counts, since it destroys the
     source), and `cp` without -r on a directory. Nothing outside the app sandbox is reachable.
+  - PRoot faked hard links (`ln` inside the shell — PRoot's link2symlink extension) are refused
+    by `rm`, `cp`, `mv --force` onto one, `tar -c`, and `tar -x` of an archive that links into the
+    backing store. Reason: the reference count lives in the BACKING FILE'S NAME and only PRoot
+    rewrites it after the guest's own unlink/rename, so a host-side unlink leaves the data behind
+    with nothing pointing at it (space never reclaimed) and a host-side copy reproduces the link,
+    i.e. a copy that dies with the original. Run those operations in the shell instead
+    (`rm -rf`, `cp`, `mv`, `tar`) — the check is a pre-scan plus a per-entry race guard, and a
+    tree that cannot be fully checked is refused rather than guessed. Ordinary symlinks are
+    unaffected: they are still copied, archived and deleted as links.
+  - `rm`'s `freed_bytes` is the apparent size of the removed file entries, NOT the space the
+    device got back: a file another name still references (a hard link, a PRoot backing file)
+    frees nothing. Read it as "how much this tree weighed", never as a disk-release figure.
   - All subcommands report JSON on stdout; exit code 1 when any path failed, 2 for a usage error.
 """
     }
@@ -1471,6 +1545,14 @@ internal class WalkTotals : EntryBudget {
     override var visited = 0L
     override var truncated = false
     val errors = ArrayList<String>()
+
+    /**
+     * PRoot faked hard links left in place by [deleteTree] on purpose: their
+     * backing file is owned by PRoot's reference count, so only the guest can
+     * remove them. Counted apart from [errors] (which is capped for display)
+     * so the receipt can say "refused" without inventing a failure count.
+     */
+    var refusedLinks = 0L
 }
 
 /**
@@ -1521,6 +1603,25 @@ internal fun deleteTree(root: Path, totals: WalkTotals) {
     try {
         Files.walkFileTree(root, object : SimpleFileVisitor<Path>() {
             override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                // [L2S] A PRoot faked hard link must not be unlinked from the
+                // host: the reference count lives in the backing file's name
+                // and only PRoot decrements it (link2symlink.c
+                // decrement_intermediate_count), so this unlink would leave
+                // the backing file as an orphan that no later guest operation
+                // can reclaim (measured 2026-12-01: rc=0, both backing files
+                // still there). The tree-level pre-scan refuses such a tree
+                // before anything is touched; this per-entry check is the
+                // race guard for a name that became a link in between.
+                if (attrs.isSymbolicLink && readL2sLink(file) != null) {
+                    totals.refusedLinks++
+                    if (totals.errors.size < L2S_REPORT_LIMIT) {
+                        totals.errors.add(
+                            "$file: is a PRoot faked hard link (L2S); deleting it here would orphan " +
+                                "its backing file — remove it inside the shell so PRoot decrements",
+                        )
+                    }
+                    return FileVisitResult.CONTINUE
+                }
                 try {
                     Files.delete(file)
                     totals.files++

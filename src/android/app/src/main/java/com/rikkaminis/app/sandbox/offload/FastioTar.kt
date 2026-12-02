@@ -366,6 +366,17 @@ private fun writeLink(sink: OutputStream, name: String, file: Path, out: TarCrea
         out.errors.add("$name: ${e.message}")
         return
     }
+    // [L2S] The tree-level pre-scan refuses a tree with PRoot faked hard links;
+    // this is the per-entry race guard for a name that became one afterwards.
+    // Archiving it would store a pointer into the backing store, i.e. an
+    // archive that silently stops being a copy of the data.
+    if (readL2sLink(file) != null) {
+        out.errors.add(
+            "$name: is a PRoot faked hard link (L2S); archiving it would store a pointer that " +
+                "dies with the original — pack it inside the shell",
+        )
+        return
+    }
     writeHeader(sink, header(name, '2', 0L, modeOf(file), mtimeOf(file), target))
     out.visited++
     out.symlinks++
@@ -518,6 +529,15 @@ internal class TarExtractOutcome : EntryBudget {
 internal sealed class TarRefusal {
     data class Slip(val name: String, val detail: String) : TarRefusal()
     data class BadHeader(val detail: String) : TarRefusal()
+
+    /**
+     * [L2S] A member whose symlink TARGET points into PRoot's backing store.
+     * Not a slip (it stays inside the destination), but extracting it would
+     * create a guest name whose backing file PRoot never counts — a dangling
+     * link at best, an untracked reference to live data at worst. Refused by
+     * the validate pass, so nothing is written.
+     */
+    data class BackingStore(val name: String, val detail: String) : TarRefusal()
 }
 
 /** Member types whose payload tarExtract copies to disk. */
@@ -791,6 +811,16 @@ private fun clearOccupiedTarget(
         reader.skipData()
         return false
     }
+    // [L2S] The authorised delete above is a host unlink. When the name being
+    // replaced is a PRoot faked hard link, that unlink skips the decrement the
+    // extension performs after a guest unlink, so the backing file is orphaned
+    // (measured 2026-12-01). Same hazard as `cp --force` onto such a name, and
+    // refused the same way — before the delete, not after it.
+    l2sTargetRefusal(member.name, target)?.let { detail ->
+        out.errors.add("${member.name}: $detail")
+        reader.skipData()
+        return false
+    }
     Files.delete(target)
     return true
 }
@@ -798,6 +828,7 @@ private fun clearOccupiedTarget(
 private fun describe(refusal: TarRefusal): String = when (refusal) {
     is TarRefusal.Slip -> "tar_slip: ${refusal.detail}"
     is TarRefusal.BadHeader -> "bad_header: ${refusal.detail}"
+    is TarRefusal.BackingStore -> "l2s_backing_link: ${refusal.detail}"
 }
 
 /**
@@ -908,6 +939,17 @@ internal fun tarEntryTarget(
                 member.name,
                 "entry '${member.name}' names the extraction root itself with type '${member.type}'; only a directory entry ('5') may — refusing (tar slip)",
             )
+        }
+    }
+
+    // [L2S] A symlink member whose TARGET points into PRoot's backing store:
+    // the archive is either a raw snapshot of host-side links (never a usable
+    // backup — those links die with their originals) or an attempt to plant a
+    // name that PRoot's reference count does not know about. Checked here, in
+    // the validate pass, so the whole archive is refused before any write.
+    if (member.type == '2') {
+        l2sLinkNameRefusal(member.linkName)?.let { detail ->
+            return TarRefusal.BackingStore(member.name, detail)
         }
     }
 

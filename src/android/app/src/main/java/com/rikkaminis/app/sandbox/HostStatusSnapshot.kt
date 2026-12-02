@@ -10,7 +10,11 @@ import android.os.Environment
 import android.os.PowerManager
 import android.os.StatFs
 import android.os.SystemClock
+import com.rikkaminis.app.data.storage.LowSpaceState
+import com.rikkaminis.app.data.storage.StorageBudget
+import com.rikkaminis.app.data.storage.StorageObservationRuntime
 import com.rikkaminis.app.logging.AppLogger
+import com.rikkaminis.app.notification.StorageBudgetNotifier
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -189,8 +193,15 @@ object HostStatusSnapshot {
      */
     fun writeOnce(context: Context, rootfsDir: File) {
         try {
+            val inputs = collectInputs(context, rootfsDir)
+            // [storage-reclaim-observation-1201 B] The low-space reminder rides
+            // on the reading this heartbeat ALREADY takes — no second poller,
+            // no reading back of the published file. It runs BEFORE the rootfs
+            // guard: a missing/broken rootfs is exactly when a user needs to
+            // hear the device is nearly full.
+            observeFreeSpace(context.applicationContext, inputs.storageFreeBytes)
             if (!rootfsDir.isDirectory) return
-            val json = buildStatusJson(collectInputs(context, rootfsDir), System.currentTimeMillis())
+            val json = buildStatusJson(inputs, System.currentTimeMillis())
             val runDir = File(rootfsDir, "run")
             if (!runDir.isDirectory && !runDir.mkdirs() && !runDir.isDirectory) {
                 logFailure("cannot create ${runDir.absolutePath}")
@@ -212,6 +223,44 @@ object HostStatusSnapshot {
             lastLoggedFailure = null
         } catch (t: Throwable) {
             logFailure("write failed: ${t.javaClass.simpleName}: ${t.message}")
+        }
+    }
+
+    /**
+     * [storage-reclaim-observation-1201 B] Called once per heartbeat with the
+     * partition's free bytes — the ONE device reading the app already takes
+     * every 30 s. This is where the low-space reminder is decided, so no second
+     * poller is created and nothing is read back from the published JSON.
+     *
+     * `freeBytes == null` means the reading itself failed; [LowSpaceLatch] then
+     * reports UNKNOWN and leaves its latch untouched (an unreadable number is
+     * not evidence of recovery).
+     */
+    private fun observeFreeSpace(app: Context, freeBytes: Long?) {
+        try {
+            val observation = StorageObservationRuntime.onHeartbeatFreeBytes(freeBytes)
+            if (observation.state == LowSpaceState.LOW && observation.notifyNow) {
+                val delivered = StorageBudgetNotifier.postLowSpace(app, freeBytes ?: 0L)
+                if (delivered) {
+                    StorageBudget.persistLowSpaceLatch(app, latched = true)
+                } else {
+                    // Not delivered: keep the reminder owed. The latch's own
+                    // "already told" bit is cleared so the next heartbeat inside
+                    // the caller's retry window can try again — a refused post
+                    // must not read as a delivered reminder.
+                    StorageObservationRuntime.lowSpace.markNotDelivered()
+                }
+                AppLogger.info(
+                    TAG,
+                    "low space: free=${StorageBudget.fmt(freeBytes ?: 0L)} delivered=$delivered",
+                )
+            } else if (observation.recoveredNow) {
+                StorageBudgetNotifier.cancelLowSpace(app)
+                StorageBudget.persistLowSpaceLatch(app, latched = false)
+                AppLogger.info(TAG, "low space: recovered (free=${StorageBudget.fmt(freeBytes ?: 0L)})")
+            }
+        } catch (t: Throwable) {
+            logFailure("low-space check failed: ${t.javaClass.simpleName}: ${t.message}")
         }
     }
 

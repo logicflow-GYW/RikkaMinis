@@ -47,7 +47,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import com.rikkaminis.app.data.db.ChatDao
 import com.rikkaminis.app.data.db.ChatSessionEntity
+import com.rikkaminis.app.data.storage.StorageDomain
+import com.rikkaminis.app.data.storage.StorageDomainStatus
+import com.rikkaminis.app.data.storage.RefreshOutcome
+import com.rikkaminis.app.data.storage.RefreshResult
+import com.rikkaminis.app.data.storage.StorageInventory
+import com.rikkaminis.app.data.storage.StorageObservationRuntime
+import com.rikkaminis.app.data.storage.StorageRefreshGeneration
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -152,6 +161,28 @@ private object StorageSnapshotCache {
  */
 internal fun invalidateStorageSnapshot() {
     StorageSnapshotCache.snapshot = null
+    // [storage-reclaim-observation-1201 B] The same invalidation has to reach
+    // the SHARED inventory (the number the agent prompt and the budget
+    // notification quote) and any scan already in flight: bumping the
+    // generation makes a walk that started before this cleanup unable to
+    // publish over the sample taken after it. Kept in this one function so a
+    // future mutation path cannot invalidate half the picture.
+    StorageRefreshGeneration.bump()
+}
+
+/** The coordinator owns freshness; the page only accepts a still-current result. */
+internal suspend fun refreshStoragePageInventory(
+    refresh: suspend () -> RefreshResult,
+    publish: (StorageInventory) -> Unit,
+) {
+    val shared = refresh()
+    currentCoroutineContext().ensureActive()
+    // SUPERSEDED may carry an OLD payload labelled with the CURRENT generation.
+    if (shared.outcome != RefreshOutcome.SUPERSEDED &&
+        shared.generation == StorageRefreshGeneration.current()
+    ) {
+        shared.inventory?.let(publish)
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -172,6 +203,11 @@ fun StorageManagementScreen(
     var dbSize by remember { mutableLongStateOf(0L) }
     var sessionCount by remember { mutableStateOf(0) }
     var sessions by remember { mutableStateOf<List<SessionStorageInfo>>(emptyList()) }
+    // [storage-reclaim-observation-1201 B] The SHARED inventory — the same
+    // measurement the agent prompt and the budget notification quote — plus the
+    // device reading it carried. Shown as a breakdown with its sample time so
+    // "partial" and "unknown" are visible instead of being read as 0 B.
+    var inventory by remember { mutableStateOf<StorageInventory?>(null) }
 
     // [B: orphan reclamation] Auto-scanned on entry; surfaced as a banner that
     // the user explicitly confirms before anything is deleted. Never silent.
@@ -181,6 +217,13 @@ fun StorageManagementScreen(
     var isScanningOrphans by remember { mutableStateOf(false) }
     var isReclaiming by remember { mutableStateOf(false) }
     var showReclaimDialog by remember { mutableStateOf(false) }
+
+    suspend fun refreshInventory() {
+        refreshStoragePageInventory(
+            refresh = { StorageObservationRuntime.refresh(context = context, force = false) },
+            publish = { inventory = it },
+        )
+    }
 
     fun reload(force: Boolean = false) {
         scope.launch {
@@ -225,7 +268,11 @@ fun StorageManagementScreen(
                 now = System.currentTimeMillis(),
                 staleMs = SNAPSHOT_STALE_MS,
             )) {
-                StorageScanDecision.Reuse -> return@launch // fresh enough — not worth the rescan storm
+                StorageScanDecision.Reuse -> {
+                    // Skip only the legacy walk, not the new instance's inventory.
+                    refreshInventory()
+                    return@launch
+                }
                 // Stale: wait out the nav transition before the background
                 // rescan so it never overlaps the animation frames.
                 StorageScanDecision.RescanDeferred -> delay(RESCAN_DELAY_MS)
@@ -242,6 +289,13 @@ fun StorageManagementScreen(
             // the rows, the totals and the cached snapshot could each belong to
             // a different scan. House shape: LogManagementScreen /
             // UsageStatsScreen ("IO computes, Main publishes").
+            // [storage-reclaim-observation-1201 B] The generation this scan
+            // started from. `invalidateStorageSnapshot()` bumps it before every
+            // known cleanup, so a walk that began before the cleanup must NOT
+            // publish its pre-clean totals afterwards (user clears a session,
+            // goes back, and the list still shows the old size — the exact
+            // "晚到扫描覆盖清后样本" case). Captured on Main, compared below.
+            val scanGeneration = StorageRefreshGeneration.current()
             val scanned = withContext(Dispatchers.IO) {
                 // [rootfs-usage-v1] Real on-disk footprint (lstat + st_blocks,
                 // no symlink following, hardlink dedupe). The old recursive
@@ -351,6 +405,15 @@ fun StorageManagementScreen(
                     scannedAt = System.currentTimeMillis(),
                 )
             }
+            // [storage-reclaim-observation-1201 B] Drop a walk that a cleanup
+            // invalidated while it ran. The screen keeps the older snapshot
+            // (still labelled with its own time) rather than publishing
+            // pre-clean numbers as if they were fresh.
+            if (scanGeneration != StorageRefreshGeneration.current()) {
+                isSizingSessions = false
+                isScanningOrphans = false
+                return@launch
+            }
             // Cache the fresh scan so the next re-entry renders instantly, then
             // publish it. Both on Main, in one place, from ONE scan.
             StorageSnapshotCache.snapshot = scanned
@@ -362,6 +425,13 @@ fun StorageManagementScreen(
             orphanInfo = scanned.orphanInfo
             isScanningOrphans = false
             isSizingSessions = false
+            // [storage-reclaim-observation-1201 B] Refresh the SHARED inventory
+            // in the same pass: this is the number the agent prompt and the
+            // budget notification quote, so the page must not show a different
+            // one. NOT forced — the coordinator already rescans when a cleanup
+            // bumped the generation, so an ordinary re-entry reuses the sample
+            // instead of walking filesDir a second time.
+            refreshInventory()
         }
     }
 
@@ -405,6 +475,12 @@ fun StorageManagementScreen(
                 }
             }
         }
+
+        // [storage-reclaim-observation-1201 B] The shared inventory: the same
+        // numbers the agent prompt and the budget notification quote, with the
+        // sample time and the "this is a floor" marker attached. A domain that
+        // could not be read shows "—", never "0 B".
+        inventory?.let { inv -> StorageInventorySection(context = context, inventory = inv) }
 
         // [B: orphan reclamation] Auto-scanned banner. Discovery is automatic,
         // deletion is always an explicit user confirmation — never silent.
@@ -868,6 +944,99 @@ private fun StorageOverviewRow(
         }
     }
 }
+
+@Composable
+private fun StorageInventorySection(context: Context, inventory: StorageInventory) {
+    val time = remember(inventory.sampledAt) {
+        java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
+            .format(java.util.Date(inventory.sampledAt))
+    }
+    SettingsSection(
+        header = stringResource(R.string.storage_section_inventory),
+        footer = buildString {
+            append(context.getString(R.string.storage_inventory_sampled_at, time))
+            if (!inventory.complete) {
+                append("\n")
+                append(context.getString(R.string.storage_inventory_partial_footer))
+            }
+            if (inventory.mounts.isNotEmpty()) {
+                append("\n")
+                append(context.getString(R.string.storage_inventory_mounts_footer))
+            }
+        },
+    ) {
+        val rows = inventory.domains
+        rows.forEachIndexed { index, reading ->
+            StorageOverviewRow(
+                color = domainColor(reading.domain),
+                label = stringResource(domainLabel(reading.domain)),
+                value = domainValueLabel(context, reading.status, reading.bytes),
+                showDivider = index != rows.lastIndex || inventory.l2sBacking != null,
+            )
+            if (reading.domain == StorageDomain.CONTAINER) {
+                inventory.l2sBacking?.let { l2s ->
+                    StorageOverviewRow(
+                        // Child row: the bytes are already inside the container
+                        // row above, so it is indented and never added again.
+                        color = MaterialTheme.colorScheme.outline,
+                        label = "  " + stringResource(
+                            R.string.storage_inventory_l2s,
+                            if (inventory.l2sNeedsReview()) {
+                                stringResource(R.string.storage_inventory_l2s_review)
+                            } else {
+                                ""
+                            },
+                        ),
+                        value = domainValueLabel(context, l2s.status, l2s.bytes),
+                        showDivider = index != rows.lastIndex,
+                    )
+                }
+            }
+        }
+        inventory.mounts.forEach { mount ->
+            StorageOverviewRow(
+                color = MaterialTheme.colorScheme.outlineVariant,
+                label = stringResource(R.string.storage_inventory_mount, mount.name),
+                value = stringResource(R.string.storage_inventory_not_measured),
+                showDivider = mount != inventory.mounts.last(),
+            )
+        }
+    }
+}
+
+@Composable
+private fun domainColor(domain: StorageDomain): Color = when (domain) {
+    StorageDomain.CONTAINER -> Color(0xFF8E8E93)
+    StorageDomain.SESSIONS -> Color(0xFF5856D6)
+    StorageDomain.SHARED -> ChatColors.link
+    StorageDomain.LOGS -> Color(0xFFC98A00)
+    StorageDomain.CACHE -> Color(0xFF8E8E93)
+    StorageDomain.OTHER -> MaterialTheme.colorScheme.outline
+}
+
+private fun domainLabel(domain: StorageDomain): Int = when (domain) {
+    StorageDomain.CONTAINER -> R.string.storage_domain_container
+    StorageDomain.SESSIONS -> R.string.storage_domain_sessions
+    StorageDomain.SHARED -> R.string.storage_domain_shared
+    StorageDomain.LOGS -> R.string.storage_domain_logs
+    StorageDomain.CACHE -> R.string.storage_domain_cache
+    StorageDomain.OTHER -> R.string.storage_domain_other
+}
+
+/**
+ * A domain's size, or a marker that says why there is none. UNKNOWN (exists,
+ * nothing readable) must never render as "0 B" — that is the confusion this
+ * whole model exists to remove.
+ */
+@Composable
+private fun domainValueLabel(context: Context, status: StorageDomainStatus, bytes: Long): String =
+    when (status) {
+        StorageDomainStatus.UNKNOWN -> stringResource(R.string.storage_inventory_unknown)
+        StorageDomainStatus.PARTIAL ->
+            Formatter.formatFileSize(context, bytes) + " +"
+        StorageDomainStatus.ABSENT -> Formatter.formatFileSize(context, 0L)
+        StorageDomainStatus.MEASURED -> Formatter.formatFileSize(context, bytes)
+    }
 
 private fun databaseSize(context: Context): Long {
     val dbFile = context.getDatabasePath("minis.db")
