@@ -350,44 +350,35 @@ internal fun normalizeSliceRoleAlternation(messages: MutableList<LLMMessage>) {
  * than silently accepted.
  */
 internal fun repairSliceShape(messages: MutableList<LLMMessage>) {
-    var pass = 0
-    while (pass < MAX_SLICE_REPAIR_PASSES) {
-        val before = sliceShapeSignature(messages)
+    // Every changing pass consumes finite repair work: normalize can remove or
+    // merge only existing messages; sanitizer can inject at most one placeholder
+    // per ToolUse block before its assistant is either stably paired or removed.
+    // Bound the work from the actual input, not a magic depth cap.
+    val originalMessages = messages.size.toLong()
+    val originalParts = messages.sumOf { it.contentParts.size.toLong() }
+    val originalToolUses = messages.sumOf {
+        it.contentParts.count { part -> part is AgentContentPart.ToolUse }.toLong()
+    }
+    val maxPasses = 2L * (originalMessages + originalParts + originalToolUses) + 1L
+    var pass = 0L
+    while (pass < maxPasses) {
+        val before = messages.toList()
         sanitizeAgentHistoryMessages(messages)
         normalizeSliceRoleAlternation(messages)
         pass++
-        if (sliceShapeSignature(messages) == before) return
+        if (messages == before) return
     }
+
+    // Never allow a bounded-guard failure to leak a malformed request. This
+    // list is a derived slice; the persisted/canonical transcript is untouched.
+    // Fail loudly so the caller can retry/recover rather than silently dropping
+    // context or sending a known-invalid tool sequence.
     Log.w(
         ChatViewModel.TAG,
-        "[Compact] slice repair did not stabilise after $MAX_SLICE_REPAIR_PASSES passes " +
-            "(size=${messages.size})",
+        "[Compact] slice repair exceeded input-derived bound " +
+            "(passes=$maxPasses, originalMessages=$originalMessages, originalParts=$originalParts)",
     )
-}
-
-private const val MAX_SLICE_REPAIR_PASSES = 4
-
-/**
- * Shape fingerprint for [repairSliceShape]: exactly what the two repairs can
- * change (roles, tool block ids, message count). Content text is deliberately
- * out — a merge concatenates text, which shows up as a part/message count
- * change anyway, and hashing megabytes of transcript every pass is wasteful.
- */
-private fun sliceShapeSignature(messages: List<LLMMessage>): String {
-    val sb = StringBuilder(messages.size * 8)
-    for (m in messages) {
-        sb.append(if (m.role == LLMMessage.Role.USER) 'u' else 'a')
-        for (p in m.contentParts) {
-            when (p) {
-                is AgentContentPart.ToolUse -> sb.append("<u:").append(p.id).append('>')
-                is AgentContentPart.ToolResult -> sb.append("<r:").append(p.id).append('>')
-                else -> sb.append('.')
-            }
-        }
-        if (m.content.isEmpty()) sb.append('_')
-        sb.append('|')
-    }
-    return sb.toString()
+    throw IllegalStateException("Compacted conversation slice could not be repaired safely")
 }
 
 /**
