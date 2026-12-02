@@ -434,12 +434,15 @@ class FastioOffloadHandler(private val context: Context) : NativeOffloadHandler 
                         entryBudget = (entryBudget - outcome.visited).coerceAtLeast(0)
                         val matches = JSONArray()
                         for (match in outcome.matches) {
-                            matches.put(
-                                JSONObject()
-                                    .put("path", match.guestPath)
-                                    .put("type", match.type.toString())
-                                    .put("size", match.size),
-                            )
+                            val m = JSONObject()
+                                .put("path", match.guestPath)
+                                .put("type", match.type.toString())
+                                .put("size", match.size)
+                            // Only symlinks carry a target; omit the key entirely for
+                            // every other type so existing consumers see the same
+                            // shape they always did.
+                            match.linkTarget?.let { m.put("link", it) }
+                            matches.put(m)
                         }
                         entry.put("matches", matches)
                             .put("files", outcome.files)

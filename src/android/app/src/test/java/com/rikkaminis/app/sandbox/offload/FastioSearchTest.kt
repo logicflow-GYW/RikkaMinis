@@ -2,6 +2,7 @@ package com.rikkaminis.app.sandbox.offload
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume
 import org.junit.Test
@@ -113,6 +114,63 @@ class FastioSearchTest {
 
         assertEquals(listOf("/ws/link"), out.matches.map { it.guestPath }.sorted())
         assertEquals(1L, out.files)   // counters are filter-independent: the link is a file entry
+    }
+
+    /**
+     * The link target must come back verbatim, because on a bind mount the
+     * guest's own `readlink(2)` returns EINVAL and `tar` refuses to pack a tree
+     * carrying PRoot faked hard links — so this field is the only way to see a
+     * target there. Asserted against the string that was written, not against
+     * anything derived from the implementation.
+     */
+    @Test
+    fun `find returns the raw link target for a symlink`() {
+        val root = Files.createTempDirectory("fastio-find-target")
+        Files.write(root.resolve("data.bin"), "x".toByteArray())
+        Files.createSymbolicLink(root.resolve("alias"), root.resolve("data.bin"))
+        val out = FindOutcome()
+
+        findTree(root, "/ws", null, typeFilter = 'l', limit = 100, maxEntries = 1_000, out = out)
+
+        val link = out.matches.single()
+        assertEquals("l", link.type.toString())
+        assertEquals(root.resolve("data.bin").toString(), link.linkTarget)
+    }
+
+    /** A non-link entry must not carry a target: the key is absent, not empty. */
+    @Test
+    fun `find leaves the link target null for a regular file`() {
+        val root = Files.createTempDirectory("fastio-find-nolink")
+        Files.write(root.resolve("plain.txt"), "x".toByteArray())
+        val out = FindOutcome()
+
+        findTree(root, "/ws", null, typeFilter = 'f', limit = 100, maxEntries = 1_000, out = out)
+
+        assertEquals(1, out.matches.size)
+        assertNull(out.matches.single().linkTarget)
+    }
+
+    /**
+     * A dangling link's stored target is still readable — `readSymbolicLink`
+     * returns the string in the link, not the file it names. That distinction
+     * matters: if this path were treated as "unreadable" the caller would lose
+     * the target of every link whose destination was already deleted, which is
+     * exactly the state a reclaim inventory is looking for.
+     */
+    @Test
+    fun `find returns the target of a dangling link without reporting an error`() {
+        val root = Files.createTempDirectory("fastio-find-dangling")
+        val missing = root.resolve("missing")
+        Files.createSymbolicLink(root.resolve("dangling"), missing)
+        val out = FindOutcome()
+
+        findTree(root, "/ws", null, typeFilter = 'l', limit = 100, maxEntries = 1_000, out = out)
+
+        val link = out.matches.single()
+        assertEquals("l", link.type.toString())
+        assertEquals(missing.toString(), link.linkTarget)
+        assertTrue("a dangling target is readable, so no error expected: ${out.errors}",
+            out.errors.isEmpty())
     }
 
     // ── grep ────────────────────────────────────────────────────────────────

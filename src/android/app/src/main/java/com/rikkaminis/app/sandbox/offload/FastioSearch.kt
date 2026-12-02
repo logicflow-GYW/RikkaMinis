@@ -39,7 +39,27 @@ import java.nio.file.attribute.BasicFileAttributes
  * help text says it never returns, and made the four fastio engines disagree
  * about what a special file is ([dv23-A6 §1043-A-07]).
  */
-internal data class FindMatch(val guestPath: String, val type: Char, val size: Long)
+internal data class FindMatch(
+    val guestPath: String,
+    val type: Char,
+    val size: Long,
+    /**
+     * Raw link target for `type == 'l'`, `null` for every other type.
+     *
+     * A symlink's `size` is the LENGTH of the target string, so on its own it
+     * says nothing about where the link points. Reading the target costs one
+     * `readSymbolicLink` on a path the walk already visited — no extra
+     * traversal, and nothing is opened or written.
+     *
+     * This is deliberately NOT gated the way `tar` is: `tar` refuses a tree
+     * carrying PRoot faked hard links because an archive of them is a set of
+     * pointers masquerading as a copy. Reporting a linkname creates no
+     * persistent artifact, so the same reasoning does not apply — and without
+     * it there is no way to see a link target on a bind mount at all, because
+     * the guest's `readlink(2)` returns EINVAL there.
+     */
+    val linkTarget: String? = null,
+)
 
 internal class FindOutcome : EntryBudget {
     var files = 0L
@@ -152,7 +172,18 @@ internal fun findTree(
                         out.matchesCapped = true
                         return
                     }
-                    out.matches.add(FindMatch(guestPathFor(root, rootGuestPath, path), type, size))
+                    out.matches.add(
+                        FindMatch(
+                            guestPathFor(root, rootGuestPath, path),
+                            type,
+                            size,
+                            // Only a symlink has a target to read. A failure here
+                            // must not drop the entry: the walk found it, so it is
+                            // reported with linkTarget=null and the reason goes to
+                            // the outcome's errors (same contract as visitFileFailed).
+                            if (type == 'l') readLinkTarget(path, out) else null,
+                        ),
+                    )
                 }
             },
         )
@@ -349,6 +380,21 @@ private fun guestPathFor(root: Path, rootGuestPath: String, path: Path): String 
     val relative = root.relativize(path).toString().replace('\\', '/')
     if (relative.isEmpty()) return rootGuestPath
     return if (rootGuestPath.endsWith("/")) rootGuestPath + relative else "$rootGuestPath/$relative"
+}
+
+/**
+ * The link target as the host sees it, or `null` when it cannot be read.
+ *
+ * Never follows the link and never touches the target: `readSymbolicLink` only
+ * returns the string stored in the link itself. A failure is recorded on the
+ * outcome rather than thrown — the entry was already found by the walk, and
+ * dropping it would make `find -type l` silently lose a link that exists.
+ */
+private fun readLinkTarget(path: Path, out: FindOutcome): String? = try {
+    Files.readSymbolicLink(path).toString()
+} catch (e: Exception) {
+    out.errors.add("$path: link target unreadable: ${e.message}")
+    null
 }
 
 private const val BINARY_SNIFF_BYTES = 8 * 1024
