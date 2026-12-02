@@ -1,6 +1,8 @@
 package com.rikkaminis.app.sandbox.offload
 
+import java.io.IOException
 import java.nio.file.FileVisitResult
+import java.nio.file.NoSuchFileException
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
@@ -55,10 +57,10 @@ import java.nio.file.attribute.BasicFileAttributes
  * ## The scan is not a lock
  *
  * A pre-scan cannot exclude a name being swapped to an L2S link between the
- * scan and the unlink. That race is covered separately: [deleteTree] re-checks
- * each SYMLINK as it unlinks it and refuses that entry instead of orphaning a
- * backing file (an explicit error, not a silent partial). Everything else is
- * decided by this module before anything is touched.
+ * scan and the unlink. [deleteTree] re-checks each observed symlink as a
+ * best-effort narrowing of that window, but a re-check is NOT atomic with the
+ * mutation and does not cover every PRoot/host writer. This module provides
+ * fail-closed observations, not a concurrency barrier or historical GC proof.
  */
 
 /** Directory name PRoot is given as `PROOT_L2S_DIR` (see `L2S_BACKING_DIR_NAME`). */
@@ -122,46 +124,77 @@ internal data class L2sLink(
     val counted: Boolean,
 )
 
+/** A classification is evidence about one observed name, never a mutation lease. */
+internal sealed interface L2sInspection {
+    /** A missing name is clean only when readAttributes explicitly returned ENOENT. */
+    data class Clean(val attributes: BasicFileAttributes?) : L2sInspection
+    data class Managed(val chain: L2sLink) : L2sInspection
+    data class Unknown(val reason: String) : L2sInspection
+}
+
 /**
- * The L2S chain [path] starts, or null when [path] is not an L2S link.
- *
- * Reads the link itself (`readSymbolicLink`, never follows it) and then, for
- * the report only, one hop further. A BROKEN chain still returns a value: a
- * dangling `.l2s.` link is exactly the state a half-run `unlink` leaves, and
- * "cannot prove it is fine" must not read as "fine".
+ * Read type without following the link, then distinguish an ordinary link from
+ * a managed (possibly broken) chain. I/O failures are NOT evidence of CLEAN.
+ * The two read functions are a per-call test seam; production uses NIO directly.
  */
-internal fun readL2sLink(path: Path): L2sLink? {
-    val target = try {
-        Files.readSymbolicLink(path)
-    } catch (_: Exception) {
-        return null
+internal fun inspectL2sEntry(
+    path: Path,
+    readAttributes: (Path) -> BasicFileAttributes = {
+        Files.readAttributes(it, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+    },
+    readLink: (Path) -> Path = Files::readSymbolicLink,
+): L2sInspection {
+    val attrs = try {
+        readAttributes(path)
+    } catch (_: NoSuchFileException) {
+        return L2sInspection.Clean(null)
+    } catch (e: Exception) {
+        return L2sInspection.Unknown("$path: cannot read attributes (${e.javaClass.simpleName})")
     }
-    val name = target.fileName?.toString() ?: return null
+    if (!attrs.isSymbolicLink) return L2sInspection.Clean(attrs)
+    val target = try {
+        readLink(path)
+    } catch (e: Exception) {
+        return L2sInspection.Unknown("$path: cannot read symbolic link (${e.javaClass.simpleName})")
+    }
+    val name = target.fileName?.toString()
     val parentName = target.parent?.fileName?.toString()
-    if (!isL2sBackingLeafName(name) && parentName != L2S_BACKING_SEGMENT) return null
+    if (name == null || (!isL2sBackingLeafName(name) && parentName != L2S_BACKING_SEGMENT)) {
+        return L2sInspection.Clean(attrs)
+    }
 
     val absoluteTarget = if (target.isAbsolute) target else path.parent?.resolve(target) ?: target
-    // PRoot writes the FINAL as a bare name when both live in the backing
-    // directory (`l2s_symlink(final, intermediate)` with the descriptor-relative
-    // spelling), so a relative hop resolves against the INTERMEDIATE's parent,
-    // not against the process cwd.
+    // The final hop is diagnostic only: failure cannot turn MANAGED into CLEAN.
     val finalName = try {
-        Files.readSymbolicLink(absoluteTarget)
+        readLink(absoluteTarget)
     } catch (_: Exception) {
         null
     }
     val final = finalName?.let { if (it.isAbsolute) it else absoluteTarget.parent?.resolve(it) ?: it }
-    return L2sLink(
-        link = path,
-        target = absoluteTarget,
-        final = final,
-        // "Counted" means the chain actually reaches a backing file whose name
-        // carries a reference count — the state PRoot can decrement. A name
-        // that parses but does not exist is a BROKEN chain (what a half-run
-        // unlink leaves), and must not be reported as a usable count.
-        counted = final != null && final.fileName?.let { l2sLinkCount(it.toString()) != null } == true &&
-            Files.exists(final, LinkOption.NOFOLLOW_LINKS),
+    return L2sInspection.Managed(
+        L2sLink(
+            link = path,
+            target = absoluteTarget,
+            final = final,
+            // An existence probe here is only a reporting hint, NOT GC eligibility.
+            counted = final != null && final.fileName?.let { l2sLinkCount(it.toString()) != null } == true &&
+                Files.exists(final, LinkOption.NOFOLLOW_LINKS),
+        ),
     )
+}
+
+/**
+ * Compatibility for per-entry engines: null means ordinary/authoritatively
+ * absent; UNKNOWN throws into the engine's existing error/partial path instead
+ * of allowing its unlink/copy. This check is still not atomic with mutation.
+ */
+internal fun readL2sLink(
+    path: Path,
+    inspect: (Path) -> L2sInspection = { inspectL2sEntry(it) },
+): L2sLink? = when (val result = inspect(path)) {
+    is L2sInspection.Clean -> null
+    is L2sInspection.Managed -> result.chain
+    is L2sInspection.Unknown -> throw IOException(result.reason)
 }
 
 /** Outcome of one detection walk. */
@@ -201,8 +234,20 @@ internal class L2sScan {
  * Stops after [L2S_REPORT_LIMIT] hits: the caller only needs one to refuse,
  * and a tree that is full of them should not be walked to the end.
  */
-internal fun scanForL2sLinks(root: Path, maxEntries: Long, out: L2sScan) {
-    if (!Files.exists(root, LinkOption.NOFOLLOW_LINKS)) return
+internal fun scanForL2sLinks(
+    root: Path,
+    maxEntries: Long,
+    out: L2sScan,
+    inspect: (Path) -> L2sInspection = { inspectL2sEntry(it) },
+) {
+    when (val state = inspect(root)) {
+        is L2sInspection.Unknown -> {
+            out.errors.add(state.reason)
+            return
+        }
+        is L2sInspection.Clean -> if (state.attributes == null) return
+        is L2sInspection.Managed -> Unit
+    }
     fun charge(): Boolean {
         if (out.visited >= maxEntries) {
             out.truncated = true
@@ -212,7 +257,15 @@ internal fun scanForL2sLinks(root: Path, maxEntries: Long, out: L2sScan) {
         return true
     }
     fun record(path: Path): FileVisitResult {
-        readL2sLink(path)?.let { out.links.add(it) }
+        when (val result = inspect(path)) {
+            is L2sInspection.Managed -> out.links.add(result.chain)
+            is L2sInspection.Unknown -> out.errors.add(result.reason)
+            is L2sInspection.Clean -> if (result.attributes?.isSymbolicLink != true) {
+                // walkFileTree saw a symlink; a different type now is a race,
+                // not proof that the object the walker observed was ordinary.
+                out.errors.add("$path: symbolic link changed during inspection")
+            }
+        }
         return if (out.links.size >= L2S_REPORT_LIMIT) FileVisitResult.TERMINATE else FileVisitResult.CONTINUE
     }
     try {
@@ -253,24 +306,21 @@ internal fun scanForL2sLinks(root: Path, maxEntries: Long, out: L2sScan) {
 internal fun firstL2sTree(
     roots: List<Pair<String, Path>>,
     maxEntries: Long = L2S_SCAN_MAX_ENTRIES,
+    inspect: (Path) -> L2sInspection = { inspectL2sEntry(it) },
 ): String? {
     for ((guestLabel, path) in roots) {
-        if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) continue
+        val state = inspect(path)
+        if (state is L2sInspection.Unknown) return unknownRefusal(guestLabel, state.reason)
+        if (state is L2sInspection.Clean && state.attributes == null) continue
         if (isInsideL2sBacking(path)) {
             return "'$guestLabel' is inside PRoot's L2S backing store ('$L2S_BACKING_SEGMENT'), " +
                 "where the files of live guest hard links are kept; this tool refuses to touch it"
         }
-        // Cheap dispatch first, so the ordinary single-file case pays nothing:
-        // only a DIRECTORY can hide a chain below it, and only a symlink can
-        // start one. A regular file (the overwhelmingly common `rm file`,
-        // `cp file` argument) answers without any walk at all.
-        if (!Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) {
-            if (!Files.isSymbolicLink(path)) continue
-            val chain = readL2sLink(path) ?: continue
-            return chainRefusal(guestLabel, chain)
-        }
+        if (state is L2sInspection.Managed) return chainRefusal(guestLabel, state.chain)
+        // A regular name keeps the no-walk path after an authoritative lstat.
+        if ((state as L2sInspection.Clean).attributes?.isDirectory != true) continue
         val scan = L2sScan()
-        scanForL2sLinks(path, maxEntries, scan)
+        scanForL2sLinks(path, maxEntries, scan, inspect)
         if (scan.found) {
             return "'$guestLabel' ${scan.describe()}. These are PRoot faked hard links " +
                 "(a guest 'ln'): the reference count lives in the backing file's name and only " +
@@ -287,6 +337,11 @@ internal fun firstL2sTree(
     return null
 }
 
+private fun unknownRefusal(guestLabel: String, reason: String): String =
+    "'$guestLabel' could not be fully checked ($reason), so it cannot be shown to be free of " +
+        "PRoot faked hard links; this tool refuses rather than risk orphaning a backing file. " +
+        "Run the operation inside the shell."
+
 private fun chainRefusal(guestLabel: String, chain: L2sLink): String =
     "'$guestLabel' is a PRoot faked hard link (-> ${chain.target}). The reference count lives " +
         "in the backing file's name and only PRoot updates it, so a host-side delete/copy here " +
@@ -298,14 +353,20 @@ private fun chainRefusal(guestLabel: String, chain: L2sLink): String =
  * walking a tree would be pointless: replacing an L2S link unlinks the guest
  * name without decrementing, which orphans the backing file.
  */
-internal fun l2sTargetRefusal(guestLabel: String, path: Path): String? {
-    if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) return null
+internal fun l2sTargetRefusal(
+    guestLabel: String,
+    path: Path,
+    inspect: (Path) -> L2sInspection = { inspectL2sEntry(it) },
+): String? {
+    val state = inspect(path)
+    if (state is L2sInspection.Unknown) return unknownRefusal(guestLabel, state.reason)
+    if (state is L2sInspection.Clean && state.attributes == null) return null
     if (isInsideL2sBacking(path)) {
         return "'$guestLabel' is inside PRoot's L2S backing store ('$L2S_BACKING_SEGMENT'); " +
             "this tool refuses to replace it"
     }
-    if (!Files.isSymbolicLink(path)) return null
-    val chain = readL2sLink(path) ?: return null
+    if (state !is L2sInspection.Managed) return null
+    val chain = state.chain
     return "'$guestLabel' is a PRoot faked hard link (-> ${chain.target}); replacing or deleting " +
         "it here would orphan its backing file, because only PRoot decrements that reference " +
         "count. Run the operation inside the shell instead."
