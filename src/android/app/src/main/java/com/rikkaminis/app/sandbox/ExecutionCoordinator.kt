@@ -184,7 +184,12 @@ object ExecutionCoordinator {
      * was reaped mid-work. Aged candidates now get a second chance — a recent
      * mtime in their top levels, or an explicit pin — before deletion; the
      * policy and its budget live in [GuestTmpSweepPlan.kt] as
-     * [internalGuestTmpNewestActivityMs] / [GUEST_TMP_KEEP_MARKER].
+     * [internalGuestTmpDecideCandidate] / [GUEST_TMP_KEEP_MARKER].
+     *
+     * [guest-tmp-unknown-retention] That second chance is three-state: a walk
+     * that hit its depth bound, ran out of its directory budget, or could not
+     * read a directory leaves the candidate in place and is counted per sweep,
+     * because "I stopped looking" must not read as "it is idle".
      */
     // [feat/runtime-sandbox-knobs] The 1 h default is user-tunable now
     // (guestTmpMaxAgeMin, 15..1440 min) and read at sweep time — see the
@@ -273,6 +278,18 @@ object ExecutionCoordinator {
     /** [D-2] current effective shell-concurrency cap (from shared pref). */
     @Volatile
     private var maxConcurrentShells: Int = MAX_CONCURRENT_SHELLS
+
+    /**
+     * [guest-tmp-unknown-retention] The "kept N (reason=…)" summary printed by
+     * the previous guest-tmp sweep, `null` before the first one.
+     *
+     * Only used to suppress repeats: a deep tree stays deep, so the same line
+     * would otherwise be logged every 60 s forever. `@Volatile` and deliberately
+     * lock-free — the worst a concurrent sweep can do is print the same line
+     * twice, which is cheaper than holding a lock across a directory walk.
+     */
+    @Volatile
+    private var lastGuestTmpKeptSummary: String? = null
 
     // [memory-dynamic-budget] Heavy 命令全局串行闸（Semaphore(1)）：任何
     // 时刻最多 1 个 heavy 命令在跑。锁序：先 heavyGate 后 globalConcurrency
@@ -1370,13 +1387,34 @@ object ExecutionCoordinator {
         try {
             val rootfsDir = RootfsManager.getInstance(ctx).rootfsDir
             var guestRemoved = 0L
+            // [guest-tmp-unknown-retention] One tally for the whole sweep: entries
+            // kept because their activity could not be PROVEN (walk hit the depth
+            // or budget bound, or a read failed) are counted per reason and logged
+            // once, not once per entry.
+            val tally = GuestTmpSweepTally()
             for (relative in GUEST_TMP_DIRS) {
                 val guestTmp = File(rootfsDir, relative)
-                guestRemoved += sweepGuestTmpDir(guestTmp, AgentRuntimeLimitsPrefs.guestTmpMaxAgeMin() * 60_000L)
+                guestRemoved += sweepGuestTmpDir(
+                    guestTmp,
+                    AgentRuntimeLimitsPrefs.guestTmpMaxAgeMin() * 60_000L,
+                    tally,
+                )
             }
             if (guestRemoved > 0) {
                 Log.i(TAG, "cleanupProotTmp: cleared $guestRemoved aged entries from guest tmp")
             }
+            // [guest-tmp-unknown-retention] "Could not prove it idle" is a
+            // PERSISTENT condition (a deep tree stays deep), so log it when it
+            // appears or changes — not 1440 times a day. A recovery to zero is
+            // also state worth keeping: the next occurrence logs again.
+            val keptSummary = tally.summary()
+            if (internalGuestTmpShouldLogKept(lastGuestTmpKeptSummary, keptSummary)) {
+                Log.i(
+                    TAG,
+                    "cleanupProotTmp: kept aged guest tmp entries — activity not proven idle: $keptSummary",
+                )
+            }
+            lastGuestTmpKeptSummary = keptSummary.ifEmpty { null }
         } catch (t: Throwable) {
             Log.w(TAG, "cleanupProotTmp (guest tmp) failed: ${t.message}")
         }
@@ -1415,9 +1453,17 @@ object ExecutionCoordinator {
     /**
      * [P2-guest-tmp-reclaim] Delete aged children of one guest temp dir,
      * oldest-first policy: an entry is removed only when it is both aged and
-     * not [guestTmpEntryStillInUse]. Returns the number of entries removed.
+     * [internalGuestTmpDecideCandidate] says the whole tree is provably idle.
+     * Returns the number of entries removed.
+     *
+     * [guest-tmp-unknown-retention] The second condition is three-state, not
+     * "nothing recent was seen": an aged entry whose activity probe could not
+     * finish (depth bound, directory budget, read failure) is KEPT and counted
+     * in [tally]. Before that distinction this function deleted a live tree
+     * whenever its only recent write sat past the probe's bounds — the same
+     * mid-use deletion the probe was introduced to stop, one level down.
      */
-    private fun sweepGuestTmpDir(dir: File, maxAgeMs: Long): Long {
+    private fun sweepGuestTmpDir(dir: File, maxAgeMs: Long, tally: GuestTmpSweepTally): Long {
         if (!dir.isDirectory) return 0L
         val now = System.currentTimeMillis()
         val children = runCatching { dir.listFiles() }.getOrNull() ?: return 0L
@@ -1435,7 +1481,15 @@ object ExecutionCoordinator {
             // gate read the entry's own mtime, which does not move when
             // something writes inside it. Probed only for aged candidates, so a
             // fresh entry never pays for it.
-            if (guestTmpEntryStillInUse(child, symlink, now, maxAgeMs)) continue
+            //
+            // [guest-tmp-unknown-retention] Pin, link, kind-of-entry and the
+            // bounded walk are all one decision now; only DELETE reaches the
+            // deleter below.
+            val decision = internalGuestTmpDecideCandidate(child, symlink, now, maxAgeMs)
+            if (decision.reclaim == GuestTmpReclaim.KEEP) {
+                if (decision.unknownReasons.isNotEmpty()) tally.recordKeptUnknown(decision.unknownReasons)
+                continue
+            }
             val ok = runCatching {
                 if (symlink) {
                     java.nio.file.Files.deleteIfExists(child.toPath())
@@ -1451,7 +1505,7 @@ object ExecutionCoordinator {
             if (ok) {
                 removed++
             } else if (internalGuestTmpShouldDescend(child.isDirectory, symlink)) {
-                removed += sweepGuestTmpDir(child, maxAgeMs)
+                removed += sweepGuestTmpDir(child, maxAgeMs, tally)
             } else {
                 // [WAVE-1118 R3-F02] Do not swallow it. A read-only parent, a
                 // locked entry or an EACCES on the tree used to vanish into a
@@ -1473,6 +1527,14 @@ object ExecutionCoordinator {
      *
      * Symlinks are excluded from both checks — the link itself is the entry, and
      * following it would judge (and then delete) files outside the temp dir.
+     *
+     * [guest-tmp-unknown-retention] HOST half only (`PROOT_TMP_DIR`). This is the
+     * two-state question and it drops the probe's coverage on purpose: the host
+     * scratch dir is reaped at a 5-minute age where the bound cannot hide a live
+     * writer for long, and widening the host policy is a separate call. The
+     * guest half asks [internalGuestTmpDecideCandidate] instead — do not reuse
+     * this helper there, its answer cannot distinguish "walked it all" from
+     * "stopped early".
      */
     private fun guestTmpEntryStillInUse(child: File, symlink: Boolean, now: Long, maxAgeMs: Long): Boolean {
         if (symlink) return false

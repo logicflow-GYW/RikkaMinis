@@ -121,6 +121,21 @@ internal fun copyTree(src: Path, dst: Path, force: Boolean, out: CopyOutcome) {
                             out.overwritten++
                         }
                         if (attrs.isSymbolicLink) {
+                            // A PRoot faked hard link must never be REPRODUCED:
+                            // the copy would be a second name pointing at the
+                            // same backing file, and the moment the guest
+                            // removes the originals PRoot deletes that file —
+                            // the copy dies with them (measured 2026-12-01).
+                            // The tree-level pre-scan already refuses such a
+                            // source; this is the per-entry race guard for a
+                            // name swapped between the scan and this visit.
+                            if (readL2sLink(file) != null) {
+                                out.errors.add(
+                                    "$file: is a PRoot faked hard link (L2S); copying it would leave " +
+                                        "a copy that dies with the original — run the copy inside the shell",
+                                )
+                                return FileVisitResult.CONTINUE
+                            }
                             Files.createSymbolicLink(target, Files.readSymbolicLink(file))
                         } else {
                             // Regular file: the guard above refused everything else.

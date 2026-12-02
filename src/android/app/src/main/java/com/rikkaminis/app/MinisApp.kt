@@ -686,6 +686,12 @@ class MinisApp : Application(), ImageLoaderFactory {
         // (cloud providers, unmounted SD card) are silently skipped by
         // bindMountSpecs.
         mountedFoldersStore = MountedFoldersStore(this)
+        // [storage-reclaim-observation-1201 B] Let the storage inventory see the
+        // current mounts. A lambda (not a direct reference) keeps the data layer
+        // free of MinisApp, which is what lets it compile in the JVM probe.
+        com.rikkaminis.app.data.storage.storageMountProvider = {
+            mountedFoldersStore.entries.value
+        }
         // T219-5: hand the singleton to PRootKernel so applyMountedFoldersSnapshot
         // can read the live state, and wire an onChange callback so any UI CRUD
         // (add/remove/rename/toggle) re-applies the snapshot.
@@ -793,6 +799,20 @@ class MinisApp : Application(), ImageLoaderFactory {
         // publisher no-ops while the rootfs is still being extracted and picks
         // it up on the next heartbeat — no extra readiness hook needed.
         runCatching {
+            // [storage-reclaim-observation-1201 B] Restore the low-space latch
+            // BEFORE the heartbeat starts: the first beat can arrive within
+            // milliseconds, and an unrestored latch would re-notify a device
+            // that was already told (the flag lives in StorageBudget's prefs).
+            val prefs = getSharedPreferences(
+                com.rikkaminis.app.data.storage.StorageBudget.PREFS,
+                MODE_PRIVATE,
+            )
+            com.rikkaminis.app.data.storage.StorageObservationRuntime.restoreLowSpace(
+                prefs.getBoolean(
+                    com.rikkaminis.app.data.storage.StorageBudget.KEY_LOW_SPACE_LATCHED,
+                    false,
+                ),
+            )
             HostStatusSnapshot.start(this, RootfsManager.getInstance(this).rootfsDir)
         }.onFailure {
             AppLogger.warning("HostStatusSnapshot", "start failed: ${it.javaClass.simpleName}: ${it.message}")

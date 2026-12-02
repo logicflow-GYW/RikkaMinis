@@ -216,7 +216,7 @@ internal class OffloadSocketMonitor(
             running = true
             thread = thread(name="native-offload-monitor", isDaemon=true) {
                 while (running) {
-                    for (entry in entries.toList()) {
+                    for (entry in entries) {
                         if (!running) break
                         val peerAlive = entry.fd?.let(probe) ?: true
                         if (!peerAlive && entry.context.cancel()) Log.i(TAG,"socket EOF/error -> request ${entry.context.requestId} cancelled")
