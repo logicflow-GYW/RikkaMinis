@@ -3,10 +3,12 @@ package com.rikkaminis.app.ui.settings
 import androidx.activity.compose.BackHandler
 
 import com.rikkaminis.app.R
+import com.rikkaminis.app.ui.components.MinisMenu
 import com.rikkaminis.app.ui.components.MinisTextButton
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -20,10 +22,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -328,27 +330,58 @@ private fun MemoryFileRow(
                 )
             }
         }
-        Icon(
-            Icons.AutoMirrored.Filled.KeyboardArrowRight,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-            modifier = Modifier.size(20.dp),
-        )
+        // [gpt62-memory-1204 / ADD-memory-ui] No `>` here any more: the row
+        // opens a file, it does not navigate to a child screen, and with an
+        // action control on the same edge a chevron read as "> ⋮" — two
+        // trailing marks, one of them lying. The affordance for "this opens"
+        // is the row's own tap plus the file name; the trailing slot belongs to
+        // the actions menu alone.
+        //
         // [deep-audit-1023 ISSUE-07] `onDelete` was a parameter this row never
-        // consumed: the caller at MemoryFileRow(...) builds a real callback for
-        // every non-global, non-SOUL file and the screen has a full delete
-        // confirmation AlertDialog, but nothing rendered a handle for it — the
-        // daily-log delete feature was 100% unreachable. `null` still means
-        // "not deletable" (GLOBAL.md / SOUL.md), so the data-layer and UI-layer
-        // protections keep their exact shape: no button at all is rendered.
+        // consumed: the caller builds a real callback for every non-global,
+        // non-SOUL file and the screen has a full delete confirmation dialog,
+        // but nothing rendered a handle for it — the daily-log delete feature
+        // was 100% unreachable. `null` still means "not deletable"
+        // (GLOBAL.md / SOUL.md), so the data-layer and UI-layer protections
+        // keep their exact shape: NO menu is rendered at all, not an empty one.
+        //
+        // [gpt62-memory-1204] The handle is now the SAME affordance as the
+        // model-member rows (MoreVert + MinisMenu + one destructive
+        // DropdownMenuItem), not a bare trash icon: a destructive action
+        // directly under the finger, one slip from opening the file, is the
+        // pattern the rest of this app already replaced.
         if (onDelete != null) {
-            IconButton(onClick = onDelete) {
-                Icon(
-                    Icons.Filled.Delete,
-                    contentDescription = stringResource(R.string.common_delete),
-                    tint = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.size(20.dp),
-                )
+            var showMenu by remember(file.name) { mutableStateOf(false) }
+            Box {
+                IconButton(onClick = { showMenu = true }) {
+                    Icon(
+                        Icons.Default.MoreVert,
+                        contentDescription = stringResource(R.string.memory_file_more_options),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                MinisMenu(
+                    expanded = showMenu,
+                    onDismissRequest = { showMenu = false },
+                ) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                stringResource(R.string.common_delete),
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        },
+                        onClick = {
+                            // Close FIRST, then hand off to the existing
+                            // confirmation flow: the dialog must not open on
+                            // top of a still-expanded menu, and cancelling the
+                            // dialog must leave nothing behind.
+                            showMenu = false
+                            onDelete()
+                        },
+                    )
+                }
             }
         }
     }
@@ -724,6 +757,11 @@ private fun MemoryMaintenanceSection(memoryRepository: MemoryRepository) {
             subtitle = stringResource(R.string.memory_maint_primary_subtitle),
             onClick = { showPicker = true },
             showDivider = status != null,
+            // [gpt62-memory-1204 / ADD-memory-ui] This row opens a DIALOG; it
+            // does not navigate to a child screen. The chevron said otherwise
+            // and promised a page that does not exist. Row tap and the shown
+            // value are untouched.
+            showChevron = false,
         )
         // [maintenance-ux-1203] The fallback row is gone on purpose.
         //
