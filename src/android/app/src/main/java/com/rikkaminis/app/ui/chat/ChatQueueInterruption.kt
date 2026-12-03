@@ -198,15 +198,26 @@ internal suspend fun ChatViewModel.deleteUserTurn(messageId: String) {
         return
     }
     val doomed = doomedIds.toSet()
-    val kept = messages.filterNot { it.id in doomed }
+    // A rendered assistant row can stand for SEVERAL persisted rows (the
+    // transcript rebuild merges consecutive assistant rows and carries the
+    // union in `sourceDbIds`). Removing the row only when EVERY row behind it
+    // is leaving keeps surviving content on screen; removing it because one
+    // source id matched would silently drop a turn the user did not delete.
+    val kept = messages.filterNot { msg ->
+        val sources = msg.sourceDbIds.ifEmpty { listOf(msg.id) }
+        sources.all { it in doomed }
+    }
     // Did the deletion reach the tail? Resume and the fallback-continue chip
     // are TAIL affordances: they describe the last turn ("this answer was
     // interrupted, continue it"). Deleting a middle turn leaves them valid, so
     // they are only cleared when the rows they point at are the ones leaving —
     // otherwise a Resume banner would sit over a transcript whose interrupted
     // turn no longer exists, and resuming would append a continuation of
-    // nothing.
-    val touchedTail = messages.isEmpty() || kept.lastOrNull()?.id != messages.last().id
+    // nothing. Queued bubbles are not part of the transcript's tail for this
+    // purpose: they have no row and are dropped by their own path.
+    val lastReal = messages.lastOrNull { !it.isQueued }?.id
+    val keptLastReal = kept.lastOrNull { !it.isQueued }?.id
+    val touchedTail = lastReal != null && keptLastReal != lastReal
 
     // Editing state points at a row that may be leaving. Drop it first so the
     // next send cannot consume a prefill for a message that no longer exists.
@@ -218,7 +229,10 @@ internal suspend fun ChatViewModel.deleteUserTurn(messageId: String) {
         retainStreamFlushStates(keptIds)
         _streamingById.value = _streamingById.value.filterKeys { it in keptIds }
     }
-    revokeMemoryWritesInDeletedMessages(messages.filter { it.id in doomed })
+    revokeMemoryWritesInDeletedMessages(messages.filter { msg ->
+        val sources = msg.sourceDbIds.ifEmpty { listOf(msg.id) }
+        sources.any { it in doomed }
+    })
 
     chatRepository.deleteMessageRows(doomedIds)
 
