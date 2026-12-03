@@ -191,11 +191,11 @@ if comp:
 locales = ["values", "values-de", "values-ja", "values-ko", "values-ru",
            "values-zh", "values-zh-rTW"]
 for loc in locales:
-    p = ROOT / f"src/android/app/src/main/res/{loc}/ui_memory_actions.xml"
-    need(p.is_file(), f"{loc}/ui_memory_actions.xml missing")
+    p = ROOT / f"src/android/app/src/main/res/{loc}/strings_memory_actions.xml"
+    need(p.is_file(), f"{loc}/strings_memory_actions.xml missing")
     if p.is_file():
         need('name="memory_file_more_options"' in p.read_text(encoding="utf-8"),
-             f"{loc}/ui_memory_actions.xml has no memory_file_more_options")
+             f"{loc}/strings_memory_actions.xml has no memory_file_more_options")
 
 if failures:
     print("FAIL: memory UI actions wiring")

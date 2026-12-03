@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- [gpt62-memory-1204 / ADD-memory-ui] Strings owned by the memory FILE ROW
-     actions menu. Kept in its own file, not strings.xml, so this batch never
+     actions menu. Kept in its own strings*.xml file, not the shared strings.xml, so this batch never
      touches the shared locale files another parallel task is editing.
 
      Why a new key instead of reusing model_group_detail_more_options: that key
