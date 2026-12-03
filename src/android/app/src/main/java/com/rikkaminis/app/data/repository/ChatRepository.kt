@@ -680,23 +680,16 @@ class ChatRepository(
     suspend fun deleteMessageRows(ids: List<String>): String? {
         if (ids.isEmpty()) return null
         val sessionId = dao.sessionIdOf(ids.first()) ?: return null
-        dao.deleteMessagesByIds(ids)
+        dao.deleteMessagesByIdsChunked(ids)
         refreshTailPreviewAfterDelete(sessionId)
         return sessionId
     }
 
-    /**
-     * Re-derive `sessions.last_message` from whatever row is now the tail.
-     *
-     * A null preview is written ON PURPOSE here (unlike
-     * [updateSessionPreview], which refuses to blank a good line): after a
-     * delete the transcript really can be empty, and leaving the deleted
-     * turn's text in the drawer would be a lie about a session the user just
-     * emptied.
-     */
+    /** Re-derive the preview without replacing a surviving non-previewable tail with null. */
     private suspend fun refreshTailPreviewAfterDelete(sessionId: String) {
         val tail = dao.lastMessageParts(sessionId)
         val preview = tail?.let { extractTextPreview(it) }
+        if (tail != null && preview == null) return
         dao.updateLastMessage(sessionId, preview, System.currentTimeMillis())
     }
 
