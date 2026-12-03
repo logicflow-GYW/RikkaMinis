@@ -198,8 +198,20 @@ object MemoryMaintenanceHost {
                             usage = result.response.usage,
                         )
                     }
-                    MemoryMaintenanceRunner.ModelOutcome.Answer(result.response.text)
-                }
+                    // [maintenance-ux-1203] A reasoning model can spend the
+                    // whole output ceiling on thoughts and return ZERO content
+                    // characters with `finish_reason=length`. Passing that empty
+                    // string on made validation report `not_json`, which blamed
+                    // the parser for a budget problem. The flag travels with the
+                    // answer so the runner names the real cause; it is NOT a
+                    // failure here because the ledger above must still record
+                    // the tokens that were spent.
+                    MemoryMaintenanceRunner.ModelOutcome.Answer(
+                        text = result.response.text,
+                        truncated = com.rikkaminis.app.provider.nonStreamOutputCeilingCut(
+                            result.response.stopReason,
+                        ),
+                    )
                 is ProviderExecutionGateway.SendResult.RemoteFailure ->
                     MemoryMaintenanceRunner.ModelOutcome.Failed(result.code, result.message)
                 is ProviderExecutionGateway.SendResult.Unavailable ->

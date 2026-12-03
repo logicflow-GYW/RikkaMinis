@@ -124,8 +124,8 @@ class MainActivity : ComponentActivity() {
      * recomposition, and the effect re-runs on the value change.
      *
      * Consumed by the `LaunchedEffect(pendingShareChatRoute.value)` in
-     * `setContent`, which asks [ShareHostPolicy.shareNeedsChatRoute] whether a
-     * chat is live before navigating.
+     * `setContent`, which asks [ShareHostPolicy.shareRouteAction] whether to
+     * leave the stack alone, pop a covering dialog, or open a chat.
      */
     private val pendingShareChatRoute = mutableStateOf<String?>(null)
 
@@ -726,25 +726,44 @@ class MainActivity : ComponentActivity() {
                     AppLogger.warning("Share", "no nav back stack yet — share buffer left to expire")
                     return@LaunchedEffect
                 }
-                val chatIsLive = !com.rikkaminis.app.share.ShareHostPolicy.shareNeedsChatRoute(
-                    topRoute = top.destination.route,
-                    topIsChatKeptAliveOverlay =
-                        ChatRoutePresence.isChatKeptAliveOverlay(top.destination.navigatorName),
-                    belowRoute = navController.previousBackStackEntry?.destination?.route,
-                    chatRoute = Routes.CHAT,
-                )
-                if (chatIsLive) {
-                    // A live ChatScreen drains the buffer on the version bump that
-                    // processPendingShare just made; navigating would yank the user
-                    // out of the chat they are reading.
-                    AppLogger.info("Share", "buffered share will be drained by the chat on screen")
-                    return@LaunchedEffect
+                when (
+                    com.rikkaminis.app.share.ShareHostPolicy.shareRouteAction(
+                        topRoute = top.destination.route,
+                        topIsChatKeptAliveOverlay =
+                            ChatRoutePresence.isChatKeptAliveOverlay(top.destination.navigatorName),
+                        belowRoute = navController.previousBackStackEntry?.destination?.route,
+                        chatRoute = Routes.CHAT,
+                    )
+                ) {
+                    // A live ChatScreen drains the buffer on the version bump
+                    // that processPendingShare just made; navigating would yank
+                    // the user out of the chat they are reading.
+                    com.rikkaminis.app.share.ShareHostPolicy.ShareRouteAction.NONE -> {
+                        AppLogger.info("Share", "buffered share will be drained by the chat on screen")
+                    }
+                    // The chat underneath DOES drain the buffer, but a dialog
+                    // (`FILE_PREVIEW` — the screen the user shared FROM) still
+                    // covers it, so the content lands somewhere the user cannot
+                    // see. Popping the dialog is what makes the share feel
+                    // delivered. This used to be treated as NONE, which is
+                    // exactly the "it stays on the file page" report.
+                    com.rikkaminis.app.share.ShareHostPolicy.ShareRouteAction.DISMISS_OVERLAY -> {
+                        AppLogger.info(
+                            "Share",
+                            "buffered share landed in the chat under " +
+                                "${top.destination.route} — closing the overlay",
+                        )
+                        navController.popBackStack()
+                    }
+                    com.rikkaminis.app.share.ShareHostPolicy.ShareRouteAction.NAVIGATE -> {
+                        AppLogger.info(
+                            "Share",
+                            "buffered share with no chat on screen " +
+                                "(route=${top.destination.route}) — opening one",
+                        )
+                        navController.navigate(route) { launchSingleTop = true }
+                    }
                 }
-                AppLogger.info(
-                    "Share",
-                    "buffered share with no chat on screen (route=${top.destination.route}) — opening one",
-                )
-                navController.navigate(route) { launchSingleTop = true }
             }
 
             MinisTheme(darkTheme = darkTheme, fontScale = fontScale) {

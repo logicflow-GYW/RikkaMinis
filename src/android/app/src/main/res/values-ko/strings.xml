@@ -1792,10 +1792,11 @@
     <string name="memory_maint_primary_none">선택 안 함</string>
     <string name="memory_maint_primary_missing">%1$s (더 이상 사용할 수 없음)</string>
     <string name="memory_maint_primary_subtitle">기억 유지 관리 전용이며 채팅 세션 또는 압축 고정 모델에서 빌려오지 않습니다.</string>
-    <string name="memory_maint_fallback_title">대체 모델</string>
-    <string name="memory_maint_fallback_subtitle">기본 모델이 속도 제한, 서버 오류 또는 모델 없음을 보고하면 순서대로 시도합니다. 인증 오류는 다른 모델에서 다시 시도하지 않습니다.</string>
     <string name="memory_maint_dialog_title">유지 관리 모델 선택</string>
     <string name="memory_maint_dialog_clear">자동으로 유지 관리하지 않음</string>
+    <string name="memory_maint_dialog_use_chat_model">채팅 모델 사용(%1$s)</string>
+    <string name="memory_maint_dialog_search">모델 검색</string>
+    <string name="memory_maint_dialog_clear_subtitle">모델을 선택하지 않으면 아무것도 전송되지 않습니다</string>
     <string name="memory_maint_status_title">상태</string>
     <string name="memory_maint_status_never">대기 중인 항목 없음</string>
     <string name="memory_maint_status_accumulating">묶음이 찰 때까지 대기 중 (%1$s)</string>

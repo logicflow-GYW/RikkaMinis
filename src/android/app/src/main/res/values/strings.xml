@@ -601,10 +601,11 @@
     <string name="memory_maint_primary_none">Not selected</string>
     <string name="memory_maint_primary_missing">%1$s (no longer available)</string>
     <string name="memory_maint_primary_subtitle">Used only for memory maintenance — never borrowed from the chat session or the compaction pin.</string>
-    <string name="memory_maint_fallback_title">Fallbacks</string>
-    <string name="memory_maint_fallback_subtitle">Tried in order when the primary reports a rate limit, server error or missing model. Authentication errors are never retried elsewhere.</string>
     <string name="memory_maint_dialog_title">Pick the maintenance model</string>
     <string name="memory_maint_dialog_clear">Do not maintain automatically</string>
+    <string name="memory_maint_dialog_use_chat_model">Use the chat model (%1$s)</string>
+    <string name="memory_maint_dialog_search">Search models</string>
+    <string name="memory_maint_dialog_clear_subtitle">No model selected — nothing is sent</string>
     <string name="memory_maint_status_title">Status</string>
     <string name="memory_maint_status_never">Nothing pending</string>
     <string name="memory_maint_status_accumulating">Waiting for a full batch (%1$s)</string>

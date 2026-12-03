@@ -71,7 +71,14 @@ class MemoryMaintenanceRunner(
 
     /** Outcome of one model call, as the runner needs to see it. */
     sealed class ModelOutcome {
-        data class Answer(val text: String) : ModelOutcome()
+        /**
+         * @param truncated the provider stopped at its output ceiling. The text
+         *   may be empty (a reasoning model spent the whole budget on thoughts)
+         *   or a half-written JSON object; either way validation's generic
+         *   `not_json` would blame the parser for a budget problem, so the
+         *   runner reports this as `output_ceiling` instead.
+         */
+        data class Answer(val text: String, val truncated: Boolean = false) : ModelOutcome()
         data class Failed(val code: String, val message: String) : ModelOutcome()
 
         /** The configured entry no longer resolves — do not try it again. */
@@ -382,7 +389,23 @@ class MemoryMaintenanceRunner(
                     val validation = MemoryMaintenanceModel.validate(outcome.text, batch)
                     if (validation is MemoryMaintenanceModel.Validation.Rejected) {
                         lastKind = MemoryMaintenanceModel.FailKind.BAD_OUTPUT
-                        lastDetail = "${validation.reason}: ${validation.detail}"
+                        // [maintenance-ux-1203] Report the budget, not the
+                        // parser. A truncated answer that also fails validation
+                        // (empty text, or JSON cut mid-object) used to surface
+                        // as `not_json` / `no JSON object in the answer`, which
+                        // sends the user looking at the model's formatting when
+                        // the real cause is that the output ceiling ran out.
+                        lastDetail = if (outcome.truncated) {
+                            // No reject reason appended on purpose: for a cut
+                            // answer it is always NOT_JSON or NO_RULES_FIELD,
+                            // i.e. the same misleading word this branch exists
+                            // to stop showing.
+                            "output_ceiling: the model stopped at the " +
+                                "${MemoryMaintenancePolicy.MAX_OUTPUT_TOKENS}-token ceiling " +
+                                "before finishing its answer"
+                        } else {
+                            "${validation.reason}: ${validation.detail}"
+                        }
                         break
                     }
                     val rules = (validation as MemoryMaintenanceModel.Validation.Accepted).rules

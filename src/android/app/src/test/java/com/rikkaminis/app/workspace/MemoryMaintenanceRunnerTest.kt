@@ -572,4 +572,87 @@ class MemoryMaintenanceRunnerTest {
         )
         assertEquals(MemoryMaintenanceModel.STATUS_FAILED, parked.status)
     }
+
+    // ── [maintenance-ux-1203] truncation is named, not blamed on the parser ──
+
+    @Test
+    fun truncatedEmptyAnswer_reportsTheCeilingNotNotJson() = runBlocking {
+        setup()
+        seedState(fallbacks = emptyList())
+        val outcome = runner(
+            // What a reasoning model actually returned on 2026-12-03: zero
+            // content characters, finish_reason=length.
+            call = { _, _, _ ->
+                MemoryMaintenanceRunner.ModelOutcome.Answer("", truncated = true)
+            },
+        ).runOnce()
+
+        assertEquals(MemoryMaintenanceModel.STATUS_FAILED, outcome.status)
+        assertTrue(
+            "the status must name the output ceiling, not blame the parser: ${outcome.detail}",
+            outcome.detail.contains("output_ceiling"),
+        )
+        assertFalse(
+            "a budget failure must not be reported as a JSON problem: ${outcome.detail}",
+            outcome.detail.contains("NOT_JSON"),
+        )
+    }
+
+    @Test
+    fun truncatedJsonAnswer_alsoReportsTheCeiling() = runBlocking {
+        setup()
+        seedState(fallbacks = emptyList())
+        val outcome = runner(
+            // JSON cut mid-object: parseable-looking, still the same cause.
+            call = { _, _, _ ->
+                MemoryMaintenanceRunner.ModelOutcome.Answer("{\"rules\":[{\"text\":\"half", truncated = true)
+            },
+        ).runOnce()
+
+        assertEquals(MemoryMaintenanceModel.STATUS_FAILED, outcome.status)
+        assertTrue(
+            "a half-written answer at the ceiling must say so: ${outcome.detail}",
+            outcome.detail.contains("output_ceiling"),
+        )
+    }
+
+    @Test
+    fun untruncatedBadJson_stillReportsTheParser() = runBlocking {
+        // Guard against over-correction: a model that finished normally and
+        // simply answered with prose must keep the honest parser message.
+        setup()
+        seedState(fallbacks = emptyList())
+        val outcome = runner(
+            call = { _, _, _ ->
+                MemoryMaintenanceRunner.ModelOutcome.Answer("I could not find any rules.")
+            },
+        ).runOnce()
+
+        assertEquals(MemoryMaintenanceModel.STATUS_FAILED, outcome.status)
+        assertTrue(
+            "a finished answer with no JSON must still report the parser: ${outcome.detail}",
+            outcome.detail.contains("NOT_JSON"),
+        )
+        assertFalse(
+            "a normal finish must not be labelled a ceiling cut: ${outcome.detail}",
+            outcome.detail.contains("output_ceiling"),
+        )
+    }
+
+    @Test
+    fun outputCeilingIsClassifiedAsContentFailureNotRouteFailure() {
+        // Not transferable: the next model on the same ceiling would fail the
+        // same way, and a transferable code would make the loop spend a second
+        // paid call on it.
+        assertEquals(
+            MemoryMaintenanceModel.FailKind.BAD_OUTPUT,
+            MemoryMaintenanceModel.classifyFailure(
+                "output_ceiling",
+                "model hit the 8192-token output ceiling with no visible text",
+            ),
+        )
+        assertFalse(
+            MemoryMaintenanceModel.isTransferable(MemoryMaintenanceModel.FailKind.BAD_OUTPUT),
+        )
+    }
 }

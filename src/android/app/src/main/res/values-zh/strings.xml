@@ -1815,10 +1815,11 @@
     <string name="memory_maint_primary_none">未选择</string>
     <string name="memory_maint_primary_missing">%1$s（已不可用）</string>
     <string name="memory_maint_primary_subtitle">仅用于记忆维护，绝不会借用当前会话或压缩模型。</string>
-    <string name="memory_maint_fallback_title">备用模型</string>
-    <string name="memory_maint_fallback_subtitle">主模型报告限流、服务端错误或模型不存在时按顺序尝试。鉴权错误不会换模型重试。</string>
     <string name="memory_maint_dialog_title">选择维护模型</string>
     <string name="memory_maint_dialog_clear">不自动维护</string>
+    <string name="memory_maint_dialog_use_chat_model">使用聊天模型（%1$s）</string>
+    <string name="memory_maint_dialog_search">搜索模型</string>
+    <string name="memory_maint_dialog_clear_subtitle">未选择模型时不发送任何内容</string>
     <string name="memory_maint_status_title">状态</string>
     <string name="memory_maint_status_never">没有待处理内容</string>
     <string name="memory_maint_status_accumulating">等待凑满一批（%1$s）</string>

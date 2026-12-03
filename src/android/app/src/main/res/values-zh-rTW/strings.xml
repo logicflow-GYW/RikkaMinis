@@ -1793,10 +1793,11 @@
     <string name="memory_maint_primary_none">未選擇</string>
     <string name="memory_maint_primary_missing">%1$s（已不可用）</string>
     <string name="memory_maint_primary_subtitle">僅用於記憶維護，絕不會借用目前工作階段或壓縮模型。</string>
-    <string name="memory_maint_fallback_title">備用模型</string>
-    <string name="memory_maint_fallback_subtitle">主模型回報限流、伺服器錯誤或模型不存在時依序嘗試。驗證錯誤不會換模型重試。</string>
     <string name="memory_maint_dialog_title">選擇維護模型</string>
     <string name="memory_maint_dialog_clear">不自動維護</string>
+    <string name="memory_maint_dialog_use_chat_model">使用聊天模型（%1$s）</string>
+    <string name="memory_maint_dialog_search">搜尋模型</string>
+    <string name="memory_maint_dialog_clear_subtitle">未選擇模型時不傳送任何內容</string>
     <string name="memory_maint_status_title">狀態</string>
     <string name="memory_maint_status_never">沒有待處理內容</string>
     <string name="memory_maint_status_accumulating">等待湊滿一批（%1$s）</string>
