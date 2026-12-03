@@ -73,7 +73,7 @@ internal object ShareHostPolicy {
     ): Boolean = !handedOff && !isChangingConfigurations && !stateSavedForRestore
 
     /**
-     * [D11 F-05] Does a buffered share need an explicit navigation to a chat?
+     * [D11 F-05] What a buffered share must do to the navigation stack.
      *
      * [ShareCoordinator]'s buffer has a 30 s TTL and exactly one consumer:
      * `ChatScreen`'s `LaunchedEffect(shareBufferVersion)`. A warm start lands
@@ -83,23 +83,42 @@ internal object ShareHostPolicy {
      * carries no `data` URI (it is only `shared_content=true`), so the
      * deep-link branch does not navigate either.
      *
-     * No navigation is needed when a chat is on screen RIGHT NOW:
-     *  - the top destination is a chat; or
-     *  - the top destination is a dialog (`FILE_PREVIEW`) pushed over a chat —
-     *    the chat keeps rendering underneath and still consumes the buffer
-     *    (`ChatRoutePresence.isChatKeptAliveOverlay`).
+     * Three outcomes, because "a chat is underneath" is NOT the same as "the
+     * user can see the chat":
      *
-     * A full destination stacked on a chat (settings pushed from a chat) does
-     * NOT count: the chat left composition with its `LaunchedEffect`.
+     *  - [NONE] — the top destination IS a chat: it drains the buffer on the
+     *    version bump. Navigating would yank the user out of the conversation
+     *    they are reading.
+     *  - [DISMISS_OVERLAY] — the top destination is a dialog (today only
+     *    `FILE_PREVIEW`) pushed over a chat. The chat keeps composing and DOES
+     *    drain the buffer, which is why this used to return [NONE]: the content
+     *    really did land in the conversation. But the dialog still covers the
+     *    screen, so the user — who just shared a file INTO the app — saw the
+     *    file preview they came from and concluded nothing happened. Popping
+     *    the dialog reveals the chat the content went to.
+     *  - [NAVIGATE] — nothing chat-like is on screen; open one. A full
+     *    destination stacked on a chat (settings pushed from a chat) is this
+     *    case: the chat left composition with its `LaunchedEffect`.
      */
-    fun shareNeedsChatRoute(
+    enum class ShareRouteAction {
+        /** A chat is on top and will drain the buffer; touch nothing. */
+        NONE,
+
+        /** A dialog covers a live chat; pop it so the chat is visible. */
+        DISMISS_OVERLAY,
+
+        /** No chat is live; navigate to [chatRoute]. */
+        NAVIGATE,
+    }
+
+    fun shareRouteAction(
         topRoute: String?,
         topIsChatKeptAliveOverlay: Boolean,
         belowRoute: String?,
         chatRoute: String,
-    ): Boolean = when {
-        topRoute == chatRoute -> false
-        topIsChatKeptAliveOverlay && belowRoute == chatRoute -> false
-        else -> true
+    ): ShareRouteAction = when {
+        topRoute == chatRoute -> ShareRouteAction.NONE
+        topIsChatKeptAliveOverlay && belowRoute == chatRoute -> ShareRouteAction.DISMISS_OVERLAY
+        else -> ShareRouteAction.NAVIGATE
     }
 }

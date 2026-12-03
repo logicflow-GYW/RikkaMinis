@@ -695,7 +695,8 @@ object MemoryMaintenanceModel {
             has("timeout", "timed out", "deadline") -> FailKind.TIMEOUT
             has("500", "502", "503", "504", "server_error", "unavailable",
                 "connection", "reset", "eof") -> FailKind.SERVER
-            has("json", "schema", "truncat", "no_rules", "invalid") -> FailKind.BAD_OUTPUT
+            has("json", "schema", "truncat", "no_rules", "invalid",
+                "ceiling", "output_ceiling") -> FailKind.BAD_OUTPUT
             else -> FailKind.OTHER
         }
     }

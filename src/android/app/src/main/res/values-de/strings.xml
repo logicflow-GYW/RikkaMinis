@@ -1793,10 +1793,11 @@
     <string name="memory_maint_primary_none">Nicht ausgewählt</string>
     <string name="memory_maint_primary_missing">%1$s (nicht mehr verfügbar)</string>
     <string name="memory_maint_primary_subtitle">Nur für die Speicherwartung – nie aus der Chat-Sitzung oder der Kompaktierungs-Pin geliehen.</string>
-    <string name="memory_maint_fallback_title">Ausweichmodelle</string>
-    <string name="memory_maint_fallback_subtitle">Werden der Reihe nach versucht, wenn das Hauptmodell eine Ratenbegrenzung, einen Serverfehler oder ein fehlendes Modell meldet. Authentifizierungsfehler werden nie woanders wiederholt.</string>
     <string name="memory_maint_dialog_title">Wartungsmodell wählen</string>
     <string name="memory_maint_dialog_clear">Nicht automatisch warten</string>
+    <string name="memory_maint_dialog_use_chat_model">Chat-Modell verwenden (%1$s)</string>
+    <string name="memory_maint_dialog_search">Modelle suchen</string>
+    <string name="memory_maint_dialog_clear_subtitle">Kein Modell gewählt – es wird nichts gesendet</string>
     <string name="memory_maint_status_title">Status</string>
     <string name="memory_maint_status_never">Nichts ausstehend</string>
     <string name="memory_maint_status_accumulating">Warte auf einen vollen Stapel (%1$s)</string>

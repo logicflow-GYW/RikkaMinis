@@ -70,8 +70,28 @@ object MemoryMaintenancePolicy {
 
     // ── Budget ───────────────────────────────────────────────────────────
 
-    /** Output tokens requested per model call. */
-    const val MAX_OUTPUT_TOKENS = 1600
+    /**
+     * Output tokens requested per model call.
+     *
+     * [maintenance-ux-1203] This was 1600, and it silently broke every call to
+     * a reasoning model: the real answer is a small JSON object (~300 tokens),
+     * but the model's thinking is billed against the SAME ceiling, so a
+     * reasoning model spent all 1600 on thoughts and emitted
+     * `finish_reason=length` with ZERO characters of content. Observed twice on
+     * this device (2026-12-03 19:42 and 19:48, `contentLen=0`, reasoning 4867
+     * and 13391 chars) — validation then reported `not_json`, which pointed at
+     * the parser instead of at the budget.
+     *
+     * 8192 leaves room for a few thousand thinking tokens plus the JSON. The
+     * observed worst case on this device was 3231 reasoning tokens for one
+     * batch, so 4096 would still have left the answer almost no room — the
+     * ceiling has to cover thoughts AND rules. It is still a CEILING, not a
+     * reservation: a model that stops earlier costs what it used.
+     * Combined with the explicit truncation check in
+     * [MemoryMaintenanceHost.callModel], a model that exhausts even this is now
+     * reported as "hit the output ceiling" instead of "no JSON object".
+     */
+    const val MAX_OUTPUT_TOKENS = 8192
 
     /** Wall-clock deadline for one model call. */
     const val CALL_DEADLINE_MS = 120_000L

@@ -1746,10 +1746,11 @@
     <string name="memory_maint_primary_none">Не выбрано</string>
     <string name="memory_maint_primary_missing">%1$s (больше недоступно)</string>
     <string name="memory_maint_primary_subtitle">Только для обслуживания памяти — никогда не заимствуется из сеанса чата или пина сжатия.</string>
-    <string name="memory_maint_fallback_title">Резервные модели</string>
-    <string name="memory_maint_fallback_subtitle">Пробуются по порядку, если основная модель сообщает об ограничении частоты, ошибке сервера или отсутствии модели. Ошибки аутентификации никогда не повторяются на другой модели.</string>
     <string name="memory_maint_dialog_title">Выбор модели обслуживания</string>
     <string name="memory_maint_dialog_clear">Не обслуживать автоматически</string>
+    <string name="memory_maint_dialog_use_chat_model">Использовать модель чата (%1$s)</string>
+    <string name="memory_maint_dialog_search">Поиск моделей</string>
+    <string name="memory_maint_dialog_clear_subtitle">Модель не выбрана — ничего не отправляется</string>
     <string name="memory_maint_status_title">Состояние</string>
     <string name="memory_maint_status_never">Ничего не ожидает</string>
     <string name="memory_maint_status_accumulating">Ожидание полного пакета (%1$s)</string>

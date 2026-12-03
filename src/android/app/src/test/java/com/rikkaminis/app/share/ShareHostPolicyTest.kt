@@ -218,27 +218,40 @@ class ShareHostPolicyTest {
     }
 
     // ─── F-05: route a buffered share to a chat ─────────────────────────────
+    //
+    // [maintenance-ux-1203] The decision used to be a boolean ("does the share
+    // need a navigation?"). It is now three-way because "a chat is underneath"
+    // and "the user can see the chat" are different facts: a dialog over a chat
+    // drains the buffer but leaves the user staring at the file preview they
+    // shared FROM, which is the reported bug. Each case below pins one arm.
+
+    private val chatRoute = "chat/{sessionId}?focusMessageId={focusMessageId}"
 
     @Test
     fun `a live chat needs no navigation`() {
-        assertFalse(
-            ShareHostPolicy.shareNeedsChatRoute(
-                topRoute = "chat/{sessionId}?focusMessageId={focusMessageId}",
+        assertEquals(
+            ShareHostPolicy.ShareRouteAction.NONE,
+            ShareHostPolicy.shareRouteAction(
+                topRoute = chatRoute,
                 topIsChatKeptAliveOverlay = false,
                 belowRoute = null,
-                chatRoute = "chat/{sessionId}?focusMessageId={focusMessageId}",
+                chatRoute = chatRoute,
             ),
         )
     }
 
     @Test
-    fun `a dialog above a chat still counts as a live chat`() {
-        assertFalse(
-            ShareHostPolicy.shareNeedsChatRoute(
+    fun `a dialog above a chat is dismissed so the chat becomes visible`() {
+        // The buffer IS drained by the chat underneath — that is why the old
+        // boolean said "no navigation". The dialog still covers the screen, so
+        // the user sees the file preview and concludes the share went nowhere.
+        assertEquals(
+            ShareHostPolicy.ShareRouteAction.DISMISS_OVERLAY,
+            ShareHostPolicy.shareRouteAction(
                 topRoute = "chat/files/{sessionId}",
                 topIsChatKeptAliveOverlay = true,
-                belowRoute = "chat/{sessionId}?focusMessageId={focusMessageId}",
-                chatRoute = "chat/{sessionId}?focusMessageId={focusMessageId}",
+                belowRoute = chatRoute,
+                chatRoute = chatRoute,
             ),
         )
     }
@@ -247,30 +260,32 @@ class ShareHostPolicyTest {
     fun `a full destination stacked on a chat is not a live chat`() {
         // Settings is a real destination: the chat left composition with its
         // LaunchedEffect, so nothing drains the buffer.
-        assertTrue(
-            ShareHostPolicy.shareNeedsChatRoute(
+        assertEquals(
+            ShareHostPolicy.ShareRouteAction.NAVIGATE,
+            ShareHostPolicy.shareRouteAction(
                 topRoute = "settings",
                 topIsChatKeptAliveOverlay = false,
-                belowRoute = "chat/{sessionId}?focusMessageId={focusMessageId}",
-                chatRoute = "chat/{sessionId}?focusMessageId={focusMessageId}",
+                belowRoute = chatRoute,
+                chatRoute = chatRoute,
             ),
         )
     }
 
     @Test
     fun `a dialog that is not above a chat still needs a route`() {
-        assertTrue(
-            ShareHostPolicy.shareNeedsChatRoute(
+        assertEquals(
+            ShareHostPolicy.ShareRouteAction.NAVIGATE,
+            ShareHostPolicy.shareRouteAction(
                 topRoute = "settings/file_preview",
                 topIsChatKeptAliveOverlay = true,
                 belowRoute = "settings",
-                chatRoute = "chat/{sessionId}?focusMessageId={focusMessageId}",
+                chatRoute = chatRoute,
             ),
         )
     }
 
     @Test
-    fun `warm-start share arms a chat route and navigates only when no chat is live`() {
+    fun `warm-start share arms a chat route and applies the three-way decision`() {
         assertShareDeliveryWired(main)
     }
 
@@ -289,7 +304,7 @@ class ShareHostPolicyTest {
         assertTrue("the armed route must be consumed exactly once", effect.contains("pendingShareChatRoute.value = null"))
         assertTrue(
             "the effect must ask the pure policy before navigating",
-            effect.contains("ShareHostPolicy.shareNeedsChatRoute("),
+            effect.contains("ShareHostPolicy.shareRouteAction("),
         )
         assertTrue(
             "the chat route pattern must be the production one, not a literal copy",
@@ -298,6 +313,10 @@ class ShareHostPolicyTest {
         assertTrue(
             "a buffered share with no chat on screen must actually navigate",
             effect.contains("navController.navigate(route)"),
+        )
+        assertTrue(
+            "a dialog covering the chat must be popped, not silently kept on screen",
+            effect.contains("navController.popBackStack()"),
         )
     }
 

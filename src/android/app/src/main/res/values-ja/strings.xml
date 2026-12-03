@@ -1791,10 +1791,11 @@
     <string name="memory_maint_primary_none">未選択</string>
     <string name="memory_maint_primary_missing">%1$s（利用できません）</string>
     <string name="memory_maint_primary_subtitle">記憶のメンテナンス専用です。チャットセッションや圧縮ピンから借用することはありません。</string>
-    <string name="memory_maint_fallback_title">フォールバック</string>
-    <string name="memory_maint_fallback_subtitle">プライマリがレート制限・サーバーエラー・モデル不在を報告したときに順番に試します。認証エラーは他のモデルで再試行しません。</string>
     <string name="memory_maint_dialog_title">メンテナンス用モデルを選択</string>
     <string name="memory_maint_dialog_clear">自動メンテナンスしない</string>
+    <string name="memory_maint_dialog_use_chat_model">チャットのモデルを使う（%1$s）</string>
+    <string name="memory_maint_dialog_search">モデルを検索</string>
+    <string name="memory_maint_dialog_clear_subtitle">モデル未選択のときは何も送信されません</string>
     <string name="memory_maint_status_title">状態</string>
     <string name="memory_maint_status_never">保留中の項目なし</string>
     <string name="memory_maint_status_accumulating">バッチが溜まるのを待機中（%1$s）</string>
