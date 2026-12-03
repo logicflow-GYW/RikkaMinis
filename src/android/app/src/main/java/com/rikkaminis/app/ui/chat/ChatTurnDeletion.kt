@@ -39,12 +39,17 @@ internal data class TurnRow(
 
 /**
  * The persisted rows belonging to the turn that [targetId] opens, or null when
- * the target row is not among them.
+ * the delete must not happen.
  *
- * Null is the fail-closed answer: if the row the user acted on would not be
- * deleted by the range we computed, the UI and the DB disagree about what a
- * turn is, and the safe move is to delete nothing rather than a set that does
- * not contain what the user chose.
+ * Null is the fail-closed answer, and there are two ways to get it:
+ *
+ *  - the target row is not on disk (a UI-only bubble — e.g. one the reload
+ *    path re-attached from the queue). Nothing to delete, and guessing a
+ *    neighbouring range would delete something the user never pointed at;
+ *  - the target row is not a USER row. The menu only exists on user bubbles,
+ *    so a mismatch means the UI list and the table disagree about which row
+ *    the user acted on — deleting an assistant turn on that basis would be a
+ *    silent destructive action taken on a contradiction.
  */
 internal fun userTurnRowIds(
     rows: List<TurnRow>,
@@ -52,6 +57,7 @@ internal fun userTurnRowIds(
     isVisibleUserRow: (TurnRow) -> Boolean,
 ): List<String>? {
     val target = rows.firstOrNull { it.id == targetId } ?: return null
+    if (target.role != "user") return null
     var boundary = Int.MAX_VALUE
     for (row in rows) {
         if (row.sortOrder <= target.sortOrder) continue
@@ -60,8 +66,7 @@ internal fun userTurnRowIds(
             break
         }
     }
-    val ids = rows
+    return rows
         .filter { it.sortOrder >= target.sortOrder && it.sortOrder < boundary }
         .map { it.id }
-    return if (targetId in ids) ids else null
 }

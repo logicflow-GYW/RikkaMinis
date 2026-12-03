@@ -60,6 +60,14 @@ class ChatTurnDeletionTest {
     }
 
     @Test
+    fun `a non-user target refuses instead of deleting an assistant turn`() {
+        // The menu only exists on user bubbles. A row mismatch means the UI and
+        // the table disagree about which row was pointed at — refuse.
+        val rows = listOf(row("u0", 0, "user"), row("a0", 1, "assistant"))
+        assertNull(userTurnRowIds(rows, "a0", visibleUser))
+    }
+
+    @Test
     fun `deleting a turn leaves the surviving history alternating`() {
         // u0 a0 | u1 a1 | u2 a2 → delete u1: [u0, a0, u2, a2] still alternates.
         val rows = listOf(
