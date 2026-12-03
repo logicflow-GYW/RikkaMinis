@@ -199,6 +199,14 @@ internal suspend fun ChatViewModel.deleteUserTurn(messageId: String) {
     }
     val doomed = doomedIds.toSet()
     val kept = messages.filterNot { it.id in doomed }
+    // Did the deletion reach the tail? Resume and the fallback-continue chip
+    // are TAIL affordances: they describe the last turn ("this answer was
+    // interrupted, continue it"). Deleting a middle turn leaves them valid, so
+    // they are only cleared when the rows they point at are the ones leaving —
+    // otherwise a Resume banner would sit over a transcript whose interrupted
+    // turn no longer exists, and resuming would append a continuation of
+    // nothing.
+    val touchedTail = messages.isEmpty() || kept.lastOrNull()?.id != messages.last().id
 
     // Editing state points at a row that may be leaving. Drop it first so the
     // next send cannot consume a prefill for a message that no longer exists.
@@ -228,6 +236,11 @@ internal suspend fun ChatViewModel.deleteUserTurn(messageId: String) {
     // pre-delete transcript.
     dropCompactMarkerIfRewound(sid)
     resetContextPressureState()
+    if (touchedTail) {
+        _canResume.value = false
+        _fallbackContinue.value = _fallbackContinue.value.clear()
+        _error.value = null
+    }
     AppLogger.info(
         ChatViewModel.TAG_STREAM,
         "🗑️ deleteUserTurn message=$messageId rows=${doomedIds.size} remaining=${remaining.size}",
