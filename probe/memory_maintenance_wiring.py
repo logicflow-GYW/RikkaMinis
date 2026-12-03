@@ -124,9 +124,12 @@ if runner:
     need("MemoryRollupDocument.render" in code,
          "runner does not write the ledger/rules document — publish would "
          "leave coverage unknown")
-    # String literals are blanked by code_only, so the temp-file suffix and the
-    # policy call are checked on the raw text / the model file below.
-    need(".tmp" in runner, "runner publish is not atomic (no temp file)")
+    # Publish and budget state both go through a private sibling-temp atomic replace.
+    fileOps = read(f"{APP}/workspace/MemoryMaintenanceFileOps.kt") or ""
+    need("MemoryMaintenanceFileOps::replace" in runner and
+         "File.createTempFile" in fileOps and "ATOMIC_MOVE" in fileOps and
+         "REPLACE_EXISTING" in fileOps,
+         "maintenance writes must use the strict atomic replacement helper")
     # The batch is bounded through the policy — the claim is formed by the
     # model, which is where takeBatch lives (checked in group 2b).
     need("formClaim" in code, "runner never forms a claim")

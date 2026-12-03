@@ -41,6 +41,9 @@ class MemoryMaintenanceRunner(
      * fencing properties get exercised without a device.
      */
     private val log: (String) -> Unit = {},
+    /** Delegates to sibling-temp atomic replacement; never truncates the old ledger. */
+    private val atomicWrite: (File, String) -> Unit = MemoryMaintenanceFileOps::replace,
+    private val readText: (File) -> String = File::readText,
 ) {
     companion object {
         private const val TAG = "MemoryMaintenance"
@@ -86,27 +89,22 @@ class MemoryMaintenanceRunner(
     // ── state file ───────────────────────────────────────────────────────
 
     fun loadState(): MemoryMaintenanceModel.State {
-        val raw = runCatching { stateFile.readText() }.getOrDefault("")
+        if (!stateFile.exists()) return MemoryMaintenanceModel.State()
+        val raw = readText(stateFile)
+        if (raw.isBlank()) return MemoryMaintenanceModel.State()
+        // Corrupt JSON is not "no ledger": resetting it would reset consent,
+        // model choice and the spend budget. Never repair user state implicitly.
+        org.json.JSONObject(raw)
         return MemoryMaintenanceStore.decode(raw).state
     }
 
-    /**
-     * Persist [state] atomically (temp + rename in the same directory). A
-     * bookkeeping write that fails is logged and dropped: the next cycle
-     * re-observes from scratch, which is idempotent, so a lost state write can
-     * never publish anything wrong — only cost a re-scan.
-     */
+    /** Every state transition commits atomically; an error stops the cycle. */
     fun saveState(state: MemoryMaintenanceModel.State) {
         try {
-            stateFile.parentFile?.mkdirs()
-            val tmp = File(stateFile.parentFile, stateFile.name + ".tmp")
-            tmp.writeText(MemoryMaintenanceStore.encode(state))
-            if (!tmp.renameTo(stateFile)) {
-                stateFile.writeText(tmp.readText())
-                tmp.delete()
-            }
+            atomicWrite(stateFile, MemoryMaintenanceStore.encode(state))
         } catch (t: Throwable) {
             log("state write failed: ${t.message}")
+            throw t
         }
     }
 
@@ -126,9 +124,8 @@ class MemoryMaintenanceRunner(
      * answer as "nothing distilled yet", which is correct for a fresh install.
      */
     fun documentCoverage(): Set<String> {
-        val raw = runCatching {
-            File(memoryDir, MemoryRollupEngine.ROLLUP_FILE).readText()
-        }.getOrDefault("")
+        val file = File(memoryDir, MemoryRollupEngine.ROLLUP_FILE)
+        val raw = if (file.exists()) readText(file) else ""
         if (raw.isBlank()) return emptySet()
         return MemoryRollupDocument.parse(raw).ledgerDates.toSet()
     }
@@ -471,7 +468,7 @@ class MemoryMaintenanceRunner(
         day: String,
     ): Pair<MemoryMaintenanceModel.State, Boolean> {
         val rollupFile = File(memoryDir, MemoryRollupEngine.ROLLUP_FILE)
-        val previous = runCatching { rollupFile.readText() }.getOrDefault("")
+        val previous = if (rollupFile.exists()) readText(rollupFile) else ""
         val generatedAt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(clock()))
         val section = MemoryMaintenanceModel.renderSection(
             rules, dateLabel, generatedAt, sourceCount = claim.sources.size,
@@ -486,13 +483,7 @@ class MemoryMaintenanceRunner(
         val next = MemoryRollupDocument.render(covered, body)
 
         val written = try {
-            rollupFile.parentFile?.mkdirs()
-            val tmp = File(rollupFile.parentFile, rollupFile.name + ".tmp")
-            tmp.writeText(next)
-            if (!tmp.renameTo(rollupFile)) {
-                rollupFile.writeText(next)
-                tmp.delete()
-            }
+            atomicWrite(rollupFile, next)
             true
         } catch (t: Throwable) {
             log("publish failed, keeping previous rules: ${t.message}")
