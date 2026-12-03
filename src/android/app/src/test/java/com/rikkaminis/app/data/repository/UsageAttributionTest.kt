@@ -81,6 +81,7 @@ class UsageAttributionTest {
         override suspend fun loadUserMessagesSince(since: Long, limit: Int): List<MessageEntity> = emptyList()
         override suspend fun deleteMessages(sessionId: String) {}
         override suspend fun deleteMessagesAfter(sessionId: String, keepCount: Int) {}
+        override suspend fun deleteMessagesByIds(ids: List<String>) {}
         override suspend fun totalMessageCount(): Int = 0
         override suspend fun tokenUsages(sessionId: String): List<String> = emptyList()
         override suspend fun allUsageRecords(): List<UsageRecord> = emptyList()

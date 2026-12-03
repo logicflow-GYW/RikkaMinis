@@ -66,6 +66,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.offset
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.sp
@@ -88,6 +89,11 @@ internal fun UserMessageBubble(
     onRetry: (() -> Unit)? = {},
     onEdit: (() -> Unit)? = null,
     onWithdraw: (() -> Unit)? = null,
+    // [T-android-delete-user-message] Null while a turn is in flight: deleting
+    // rows underneath a live stream leaves the collector writing into a
+    // transcript that no longer holds its anchor. Same gating shape as Retry /
+    // Edit — the caller decides, the bubble only renders what it is given.
+    onDelete: (() -> Unit)? = null,
     onPreviewFile: (Uri, String) -> Unit = { _, _ -> },
 ) {
     var showMenu by remember { mutableStateOf(false) }
@@ -365,6 +371,19 @@ internal fun UserMessageBubble(
                         text = { Text(stringResource(R.string.chat_longpress_edit)) },
                         onClick = { showMenu = false; onEdit() },
                         leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    )
+                }
+                // [T-android-delete-user-message] Delete removes this turn —
+                // the user message plus the assistant rows answering it — and
+                // leaves the rest of the conversation untouched. Destructive,
+                // so the caller confirms first; queued bubbles are withdrawn
+                // instead (they are not persisted rows), hence the isQueued
+                // gate on the caller side.
+                if (onDelete != null) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.chat_longpress_delete)) },
+                        onClick = { showMenu = false; onDelete() },
+                        leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(18.dp)) },
                     )
                 }
             }

@@ -953,6 +953,9 @@
 
     <!-- T187 — user-bubble long-press Edit + Exit Edit + Clear Chat dialog -->
     <string name="chat_longpress_edit">编辑</string>
+    <string name="chat_longpress_delete">删除消息</string>
+    <string name="chat_delete_message_title">删除消息</string>
+    <string name="chat_delete_message_body">删除这条消息以及它之后的回复？此操作无法撤销。</string>
     <string name="chat_edit_exit_button">退出编辑</string>
     <string name="chat_clear_dialog_body">删除此会话的所有消息？工作区文件、附件和卸载内容会保留。</string>
     <string name="chat_clear_dialog_confirm">清除</string>

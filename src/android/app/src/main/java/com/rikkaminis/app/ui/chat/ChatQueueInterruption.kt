@@ -133,6 +133,134 @@ internal suspend fun ChatViewModel.truncateBeforeEdit(messageId: String) {
 }
 
 
+/**
+ * [T-android-delete-user-message] Remove ONE user turn — the user's message
+ * plus every assistant row that answers it — and leave the rest of the
+ * conversation alone.
+ *
+ * The unit of deletion is the TURN, not the row, and that is deliberate:
+ *
+ *  - A turn's assistant rows are meaningless without the user message that
+ *    asked for them; keeping them would leave the model a reply to nothing.
+ *  - Deleting `[user .. next visible user)` also keeps the surviving history
+ *    well-formed. The row before the range is an assistant row (the previous
+ *    turn's last one) and the row after it is a visible user row, so the
+ *    remaining sequence still alternates. Deleting ONLY the user row would
+ *    leave two consecutive user turns, which Anthropic's
+ *    `mergeConsecutiveSameRole` silently folds into one message — the model
+ *    would read two separate asks as a single turn.
+ *
+ * `deleteMessagesAfter` cannot express this: it is a REWIND (everything from a
+ * boundary to the end). Here the tail must survive, so the range is resolved
+ * to concrete row ids and deleted by primary key.
+ *
+ * Refuses while a turn is in flight: the streaming assistant row IS the tail,
+ * and removing rows underneath it leaves the collector writing into a
+ * transcript that no longer contains its anchor.
+ */
+internal suspend fun ChatViewModel.deleteUserTurn(messageId: String) {
+    if (_isStreaming.value) return
+    val messages = _messages.value
+    val index = messages.indexOfFirst { it.id == messageId }
+    if (index < 0) return
+    val target = messages[index]
+    // Queued bubbles are not persisted rows — they are withdrawn, not deleted.
+    if (target.role != "user" || target.isQueued) return
+
+    val sid = realSessionId.takeIf { it.isNotEmpty() } ?: sessionId
+
+    // UI-side range: the target, then every row up to (but excluding) the next
+    // VISIBLE user turn. Synthetic rows (resume()'s <system-reminder>, XML-only
+    // attachment inventories, tool_result rows) do not start a turn, so the
+    // shared predicate — the same one the retry/edit cutoffs use — decides.
+    //
+    // The DB walk below is the AUTHORITY for what leaves the transcript: a UI
+    // message can be filtered out of the rendered list (bridge rows) while its
+    // row still exists on disk, so the two ranges are computed independently
+    // and the removal from `_messages` is keyed on the DB ids. That keeps the
+    // list and the table describing the same conversation.
+    val dbMessages = chatRepository.loadMessages(sid)
+    val doomedIds = userTurnRowIds(
+        rows = dbMessages.map {
+            TurnRow(id = it.id, sortOrder = it.sortOrder, role = it.role, partsJson = it.partsJson)
+        },
+        targetId = messageId,
+        isVisibleUserRow = { it.role == "user" && userPartsJsonHasVisibleContent(it.partsJson) },
+    )
+    // Fail-closed: null means the row the user acted on would not be in the
+    // deleted set, i.e. the two walks disagree about what this turn is. Do
+    // nothing rather than delete a set that does not contain what the user chose.
+    if (doomedIds == null) {
+        AppLogger.warning(
+            ChatViewModel.TAG_STREAM,
+            "deleteUserTurn: UI/DB range disagreement (message=$messageId) — nothing deleted",
+        )
+        return
+    }
+    val doomed = doomedIds.toSet()
+    // A rendered assistant row can stand for SEVERAL persisted rows (the
+    // transcript rebuild merges consecutive assistant rows and carries the
+    // union in `sourceDbIds`). Removing the row only when EVERY row behind it
+    // is leaving keeps surviving content on screen; removing it because one
+    // source id matched would silently drop a turn the user did not delete.
+    val kept = messages.filterNot { msg ->
+        val sources = msg.sourceDbIds.ifEmpty { listOf(msg.id) }
+        sources.all { it in doomed }
+    }
+    // Did the deletion reach the tail? Resume and the fallback-continue chip
+    // are TAIL affordances: they describe the last turn ("this answer was
+    // interrupted, continue it"). Deleting a middle turn leaves them valid, so
+    // they are only cleared when the rows they point at are the ones leaving —
+    // otherwise a Resume banner would sit over a transcript whose interrupted
+    // turn no longer exists, and resuming would append a continuation of
+    // nothing. Queued bubbles are not part of the transcript's tail for this
+    // purpose: they have no row and are dropped by their own path.
+    val lastReal = messages.lastOrNull { !it.isQueued }?.id
+    val keptLastReal = kept.lastOrNull { !it.isQueued }?.id
+    val touchedTail = lastReal != null && keptLastReal != lastReal
+
+    // Editing state points at a row that may be leaving. Drop it first so the
+    // next send cannot consume a prefill for a message that no longer exists.
+    if (_editingMessageId.value == messageId) cancelEdit()
+
+    _messages.value = kept
+    if (_streamingById.value.isNotEmpty()) {
+        val keptIds = kept.mapTo(mutableSetOf()) { it.id }
+        retainStreamFlushStates(keptIds)
+        _streamingById.value = _streamingById.value.filterKeys { it in keptIds }
+    }
+    revokeMemoryWritesInDeletedMessages(messages.filter { msg ->
+        val sources = msg.sourceDbIds.ifEmpty { listOf(msg.id) }
+        sources.any { it in doomed }
+    })
+
+    chatRepository.deleteMessageRows(doomedIds)
+
+    // Rebuild history from disk — the same contract every other transcript
+    // rewrite keeps, so `agentHistory` never describes rows that are gone.
+    agentHistory.clear()
+    toolLoopDetector.reset()
+    ToolLoopScope.onUserTurn(sid)
+    val remaining = chatRepository.loadMessages(sid)
+    for (entity in remaining) {
+        agentHistory.add(entity.toLLMMessage())
+    }
+    // Same rewind contract as retry/edit: a marker anchored in the deleted
+    // range must not survive, and the context-pressure reading belonged to the
+    // pre-delete transcript.
+    dropCompactMarkerIfRewound(sid)
+    resetContextPressureState()
+    if (touchedTail) {
+        _canResume.value = false
+        _fallbackContinue.value = _fallbackContinue.value.clear()
+        _error.value = null
+    }
+    AppLogger.info(
+        ChatViewModel.TAG_STREAM,
+        "🗑️ deleteUserTurn message=$messageId rows=${doomedIds.size} remaining=${remaining.size}",
+    )
+}
+
 internal suspend fun ChatViewModel.injectQueuedPromptsAsNewTurn(
     finishedAssistantId: String,
     finishedAccumulatedText: String,
