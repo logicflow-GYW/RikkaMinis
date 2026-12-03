@@ -142,9 +142,39 @@ class MemoryMaintenancePolicyTest {
     }
 
     @Test
-    fun takeBatch_oversizedSingleSource_isStillTaken() {
+    fun takeBatch_oversizedSingleSource_isRefused() {
+        // [premerge-1203] This used to assert the opposite ("a single log
+        // bigger than the cap is still taken"). That behaviour was the bug: a
+        // 140 KB CJK log became a 422 KB prompt — 3.3× the declared cap, on a
+        // phone, on the user's bill. The cap is a promise, so an oversized
+        // source yields an EMPTY batch and the caller parks it as un-sendable
+        // (fail closed) instead of silently overshooting.
         val huge = listOf(MemoryMaintenancePolicy.SourceSize("2026-09-01.md", 5_000_000, 400))
-        assertEquals(1, MemoryMaintenancePolicy.takeBatch(huge).size)
+        assertTrue(MemoryMaintenancePolicy.takeBatch(huge).isEmpty())
+        assertFalse(MemoryMaintenancePolicy.fitsOneBatch(huge.single()))
+    }
+
+    @Test
+    fun takeBatch_sourceExactlyAtTheCap_isTaken() {
+        // The boundary must stay inclusive, or a log that fits is refused.
+        val atCap = listOf(
+            MemoryMaintenancePolicy.SourceSize(
+                "2026-09-01.md", MemoryMaintenancePolicy.BATCH_MAX_BYTES.toLong(), 5,
+            ),
+        )
+        assertEquals(1, MemoryMaintenancePolicy.takeBatch(atCap).size)
+        assertTrue(MemoryMaintenancePolicy.fitsOneBatch(atCap.single()))
+    }
+
+    @Test
+    fun takeBatch_entryCapAloneAlsoRefuses() {
+        // Bytes are not the only cap: an entry-dense log must fail closed too.
+        val dense = listOf(
+            MemoryMaintenancePolicy.SourceSize(
+                "2026-09-01.md", 1024, MemoryMaintenancePolicy.BATCH_MAX_ENTRIES + 1,
+            ),
+        )
+        assertTrue(MemoryMaintenancePolicy.takeBatch(dense).isEmpty())
     }
 
     @Test

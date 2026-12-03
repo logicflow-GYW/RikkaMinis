@@ -148,10 +148,18 @@ object MemoryMaintenancePolicy {
 
     /**
      * Split [sources] (already ordered oldest-first) into the sources that fit
-     * one batch. Always returns at least one source when the input is
-     * non-empty: a single log bigger than [BATCH_MAX_BYTES] is still processed
-     * (its own entries are bounded by the engine's per-entry split), because
-     * refusing it would leave the largest logs permanently unmaintained.
+     * one batch.
+     *
+     * [premerge-1203] The byte cap is STRICT, including for a single source.
+     * This used to take an oversized source anyway ("refusing it would leave
+     * the largest logs unmaintained") — but the cap is not a preference, it is
+     * the promise that a batch's prompt stays bounded: a 140 KB CJK log became
+     * a 422 KB prompt, i.e. 3.3× the declared limit, on a phone, on the user's
+     * bill. Splitting a log is a separate feature this batch does not have, so
+     * the honest answer is to return an EMPTY batch and let the caller park the
+     * source as un-sendable (fail closed) instead of silently overshooting.
+     *
+     * A source exactly at the cap fits; one byte over does not.
      */
     fun takeBatch(sources: List<SourceSize>): List<SourceSize> {
         if (sources.isEmpty()) return emptyList()
@@ -160,16 +168,18 @@ object MemoryMaintenancePolicy {
         var entries = 0
         for (s in sources) {
             if (out.size >= BATCH_MAX_SOURCES) break
-            if (out.isNotEmpty()) {
-                if (bytes + s.bytes > BATCH_MAX_BYTES) break
-                if (entries + s.entries > BATCH_MAX_ENTRIES) break
-            }
+            if (bytes + s.bytes > BATCH_MAX_BYTES) break
+            if (entries + s.entries > BATCH_MAX_ENTRIES) break
             out.add(s)
             bytes += s.bytes
             entries += s.entries
         }
         return out
     }
+
+    /** Whether one source can ever be sent in a single batch (see [takeBatch]). */
+    fun fitsOneBatch(source: SourceSize): Boolean =
+        source.bytes <= BATCH_MAX_BYTES && source.entries <= BATCH_MAX_ENTRIES
 
     /** A source's contribution to the batch budget. */
     data class SourceSize(val name: String, val bytes: Long, val entries: Int)

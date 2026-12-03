@@ -69,6 +69,14 @@ object MemoryMaintenanceStore {
                 put("leaseUntilMs", c.leaseUntilMs)
                 put("attempt", c.attempt)
                 put("modelEntryId", c.modelEntryId)
+                // [premerge-1203-c] The claim's configuration snapshot has to
+                // survive a restart: the batch may be resumed by a new process
+                // (the loop is re-created on every resume), and a fence that
+                // only worked in-process would fail open exactly then.
+                if (c.primaryEntryId.isNotEmpty()) {
+                    put("primaryEntryId", c.primaryEntryId)
+                    put("fallbackEntryIds", org.json.JSONArray(c.fallbackEntryIds))
+                }
             }
             val hashes = org.json.JSONObject()
             for ((k, v) in c.sourceHashes) hashes.put(k, v)
@@ -126,6 +134,10 @@ object MemoryMaintenanceStore {
                     leaseUntilMs = o.optLong("leaseUntilMs"),
                     attempt = o.optInt("attempt", 1),
                     modelEntryId = o.optString("modelEntryId"),
+                    primaryEntryId = o.optString("primaryEntryId"),
+                    fallbackEntryIds = o.optJSONArray("fallbackEntryIds")?.let { a ->
+                        (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() }
+                    }.orEmpty(),
                 )
             }
         }

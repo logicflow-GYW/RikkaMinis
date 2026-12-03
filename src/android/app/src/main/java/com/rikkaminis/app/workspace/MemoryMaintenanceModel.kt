@@ -99,6 +99,23 @@ object MemoryMaintenanceModel {
         val leaseUntilMs: Long,
         val attempt: Int,
         val modelEntryId: String,
+        /**
+         * [premerge-1203-c] The COMPLETE model configuration this batch was
+         * formed under: primary + the ordered fallbacks as they were at claim
+         * time.
+         *
+         * [modelEntryId] alone cannot answer "did the user reconfigure
+         * maintenance while this answer was in flight?" — the user can switch
+         * the primary away and back, or reorder the fallbacks, and the batch's
+         * model entry would still be a member of the new configuration while
+         * the answer belongs to the old one. The whole point of the late-result
+         * fence is that the user's "which service sees my logs" choice wins
+         * over a race, so the claim has to carry that choice, not a member of
+         * it. Empty on a claim decoded from an older state file; the fence
+         * treats that as "no snapshot" and falls back to the member test.
+         */
+        val primaryEntryId: String = "",
+        val fallbackEntryIds: List<String> = emptyList(),
     )
 
     const val STATUS_NEVER = "never"
@@ -120,6 +137,114 @@ object MemoryMaintenanceModel {
         /** True when at least one source's hash differs from what was published. */
         val hasWork: Boolean,
     )
+
+    /**
+     * [premerge-1203] Seed coverage from the ROLLUP FILE.
+     *
+     * The published coverage used to live only in this state file, so the
+     * rollup file's own coverage (the ledger block, and for a legacy file its
+     * `## Rollup <date>` headings) was consulted at PUBLISH time only. An
+     * install upgrading from the legacy format therefore had an empty
+     * `sources` list and re-billed every old log once — the file said
+     * "2026-09-01 is distilled", the loop said "never seen it".
+     *
+     * A date covered by the file counts as covered for the bytes the log has
+     * NOW: the file records dates, not hashes, so that is the strongest claim
+     * it can make — and it is exactly what [MemoryRollupEngine.hasRollupForDate]
+     * already means for the manual tool. An edit afterwards changes the hash
+     * and makes the log pending again, so this can never hide new content.
+     *
+     * Pure: takes the covered dates, returns a state, no I/O.
+     */
+    fun applyDocumentCoverage(
+        state: State,
+        observations: List<SourceObservation>,
+        coveredDates: Set<String>,
+    ): State {
+        if (coveredDates.isEmpty()) return state
+        val covered = state.sources.associateBy { it.name }.toMutableMap()
+        var changed = false
+        for (obs in observations) {
+            val date = obs.name.removeSuffix(".md")
+            if (date !in coveredDates) continue
+            val prev = covered[obs.name]
+            if (prev?.publishedHash != null) continue
+            covered[obs.name] = (prev ?: SourceState(obs.name)).copy(publishedHash = obs.hash)
+            changed = true
+        }
+        if (!changed) return state
+        return state.copy(sources = covered.values.sortedBy { it.name })
+    }
+
+    /**
+     * Park [sources] as un-sendable, keeping any other parked entry.
+     *
+     * [premerge-1203] A log whose own bytes exceed the batch cap can never be
+     * put in a prompt, so it must not be retried every cycle (that is a
+     * status flap now and a paid call the moment a cap bug lets it through).
+     * Parking it uses the SAME release rule as every other parked batch: an
+     * edit (hash change), a model change or an explicit manual run.
+     */
+    fun parkUnsendable(
+        state: State,
+        sources: List<SourceObservation>,
+        reason: String,
+    ): State {
+        if (sources.isEmpty()) return state
+        return state.copy(
+            parkedHashes = state.parkedHashes + sources.associate { it.name to it.hash },
+            lastStatus = STATUS_FAILED,
+            lastError = reason.take(400),
+        )
+    }
+
+    /**
+     * Whether [claim] may still publish against the CURRENT persisted state.
+     *
+     * [premerge-1203] The runner used to fence against the state snapshot it
+     * read BEFORE the provider call, which cannot see a user revoking consent,
+     * another writer advancing the generation, or the model configuration
+     * changing while the call was in flight. All three are real: the consent
+     * switch is one tap, a manual rollup runs under the same lock from another
+     * coroutine, and the model picker is a settings screen away.
+     *
+     * [premerge-1203-b] The model arm is what makes this a CONFIGURATION gate
+     * rather than a consent-only gate: if the user pointed maintenance at a
+     * different provider while the answer was in flight, publishing it would
+     * attribute content derived under model A to model B — and the user's
+     * choice of "which service sees my logs" would have been overridden by a
+     * race. Returns the reason it is fenced, or null when the publish may
+     * proceed.
+     */
+    fun publishFence(
+        claim: Claim,
+        current: State,
+        availableEntryIds: Set<String> = emptySet(),
+    ): String? = when {
+        !current.aiEnabled ->
+            "consent was revoked while the batch ran — nothing was published"
+        current.generation != claim.generation ->
+            "generation moved from ${claim.generation} to ${current.generation} while the batch ran"
+        // [premerge-1203-c] Compare the WHOLE configuration, not membership of
+        // it: switching the primary away and back, or reordering the
+        // fallbacks, leaves `modelEntryId` a member of the new configuration
+        // while the answer still belongs to the old one. Empty snapshot =
+        // claim decoded from an older state file, so fall back to the member
+        // test rather than failing open.
+        claim.primaryEntryId.isNotEmpty() && (
+            current.primaryEntryId != claim.primaryEntryId ||
+                current.fallbackEntryIds != claim.fallbackEntryIds
+            ) ->
+            "the model configuration changed while the batch ran " +
+                "(was ${claim.primaryEntryId} + ${claim.fallbackEntryIds})"
+        claim.primaryEntryId.isEmpty() &&
+            current.primaryEntryId != claim.modelEntryId &&
+            claim.modelEntryId !in current.fallbackEntryIds ->
+            "the model selection changed while the batch ran (was ${claim.modelEntryId})"
+        availableEntryIds.isNotEmpty() && claim.modelEntryId !in availableEntryIds ->
+            "the model this batch used was removed while it ran (${claim.modelEntryId})"
+        else -> null
+    }
 
     /**
      * Which observed sources still need work: hash differs from the published
@@ -199,6 +324,12 @@ object MemoryMaintenanceModel {
             leaseUntilMs = nowMs + leaseMs,
             attempt = state.consecutiveFailures + 1,
             modelEntryId = modelEntryId,
+            // [premerge-1203-c] Snapshot the WHOLE configuration, not just the
+            // entry this attempt uses: the late-result fence has to detect
+            // "the user reconfigured maintenance while the call was in flight",
+            // and a member test cannot see a reorder or a switch-and-back.
+            primaryEntryId = state.primaryEntryId,
+            fallbackEntryIds = state.fallbackEntryIds,
         )
     }
 

@@ -55,6 +55,15 @@ class MemoryMaintenanceRunner(
         private val lock = Mutex()
 
         private val DAILY_LOG = Regex("""^\d{4}-\d{2}-\d{2}\.md$""")
+
+        /**
+         * [premerge-1203] Slack for the prompt's own scaffolding — the SOURCE
+         * markers, the sha256 prefix and the instruction header — when checking
+         * the built prompt against the batch byte cap. The cap bounds the LOG
+         * text; the envelope is fixed overhead, so charging it to the log would
+         * make a log that legitimately fits look oversized.
+         */
+        private const val PROMPT_ENVELOPE_BYTES = 4096
     }
 
     /** Outcome of one model call, as the runner needs to see it. */
@@ -107,8 +116,43 @@ class MemoryMaintenanceRunner(
 
     // ── observation ──────────────────────────────────────────────────────
 
-    /** Every past, non-empty daily log, oldest first. */
-    fun observe(): List<MemoryMaintenanceModel.SourceObservation> {
+    /**
+     * Dates the ROLLUP FILE says are already distilled.
+     *
+     * [premerge-1203] One reader for both formats ([MemoryRollupDocument.parse]
+     * unions the ledger block with legacy `## Rollup <date>` headings), so the
+     * file stays the single source of truth for coverage and the state file is
+     * only a cache of it. A missing/blank file yields an empty set — the same
+     * answer as "nothing distilled yet", which is correct for a fresh install.
+     */
+    fun documentCoverage(): Set<String> {
+        val raw = runCatching {
+            File(memoryDir, MemoryRollupEngine.ROLLUP_FILE).readText()
+        }.getOrDefault("")
+        if (raw.isBlank()) return emptySet()
+        return MemoryRollupDocument.parse(raw).ledgerDates.toSet()
+    }
+
+    /**
+     * Pending sources whose own bytes exceed the batch cap.
+     *
+     * [premerge-1203] Deliberately computed from the observations rather than
+     * from [MemoryMaintenanceModel.Pending]: a parked batch is filtered out of
+     * `pendingOf` by design, so it could never be parked for THIS reason.
+     */
+    private fun pendingUnsendable(
+        observations: List<MemoryMaintenanceModel.SourceObservation>,
+        state: MemoryMaintenanceModel.State,
+    ): List<MemoryMaintenanceModel.SourceObservation> = observations.filter { obs ->
+        val prev = state.sourceFor(obs.name)
+        prev?.publishedHash != obs.hash &&
+            state.parkedHashes[obs.name] != obs.hash &&
+            !MemoryMaintenancePolicy.fitsOneBatch(
+                MemoryMaintenancePolicy.SourceSize(obs.name, obs.bytes, obs.entries),
+            )
+    }
+
+    /** Every past, non-empty daily log, oldest first. */    fun observe(): List<MemoryMaintenanceModel.SourceObservation> {
         val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(clock()))
         val files = memoryDir.listFiles()?.filter { it.isFile && DAILY_LOG.matches(it.name) }
             ?: return emptyList()
@@ -165,7 +209,30 @@ class MemoryMaintenanceRunner(
         }
 
         val observations = observe()
+        // [premerge-1203] The rollup FILE is a coverage authority too. Its
+        // ledger (or, for a legacy file, its `## Rollup <date>` headings) says
+        // which logs are already distilled; ignoring it made an upgrade
+        // re-bill every old log once. Seeding the state from the file is the
+        // only place that knowledge enters the loop, so it is done before any
+        // pending accounting.
+        state = MemoryMaintenanceModel.applyDocumentCoverage(state, observations, documentCoverage())
+        saveState(state)
+        // [premerge-1203] Park anything that can never fit one batch BEFORE the
+        // claim is formed. `takeBatch` refuses an oversized source, so without
+        // this the claim would silently be null ("nothing to claim") every
+        // cycle forever — a permanent, invisible stall with no reason shown.
+        val unsendable = pendingUnsendable(observations, state)
+        if (unsendable.isNotEmpty()) {
+            state = MemoryMaintenanceModel.parkUnsendable(
+                state, unsendable,
+                "not sent: ${unsendable.joinToString { it.name }} exceeds the " +
+                    "${MemoryMaintenancePolicy.BATCH_MAX_BYTES} byte batch cap",
+            )
+            saveState(state)
+            log("parked ${unsendable.size} source(s) over the batch byte cap")
+        }
         val pending = MemoryMaintenanceModel.pendingOf(observations, state)
+
 
         val trigger = MemoryMaintenancePolicy.decide(
             enabled = state.aiEnabled,
@@ -230,8 +297,27 @@ class MemoryMaintenanceRunner(
         saveState(state)
 
         val batch = observations.filter { it.name in claim.sources }
+        // [premerge-1203] Fail closed on a batch that cannot fit the declared
+        // cap. `takeBatch` now refuses an oversized single source, and
+        // `formClaim` would then have no batch at all; this arm covers the
+        // remaining shape (a claim formed from sizes that were measured
+        // differently from what is about to be sent) and turns it into a
+        // parked source instead of an oversized outbound request. Nothing is
+        // sent: the check is on the exact text that would go out.
         val system = MemoryMaintenanceModel.systemPrompt()
         val user = MemoryMaintenanceModel.userPrompt(batch)
+        val promptBytes = user.toByteArray(Charsets.UTF_8).size
+        if (promptBytes > MemoryMaintenancePolicy.BATCH_MAX_BYTES + PROMPT_ENVELOPE_BYTES) {
+            val next = MemoryMaintenanceModel.parkUnsendable(
+                state.copy(claim = null),
+                batch,
+                "batch prompt is $promptBytes bytes, over the " +
+                    "${MemoryMaintenancePolicy.BATCH_MAX_BYTES} byte cap — not sent",
+            )
+            saveState(next)
+            log("refusing an oversized batch ($promptBytes bytes); parked ${batch.size} source(s)")
+            return Outcome(next.lastStatus, next.lastError)
+        }
 
         var calls = 0
         var lastKind: MemoryMaintenanceModel.FailKind? = null
@@ -240,9 +326,32 @@ class MemoryMaintenanceRunner(
             // Each model at most once per batch, and never more calls than the
             // daily budget allows.
             if (calls >= MemoryMaintenancePolicy.MAX_CALLS_PER_DAY - state.callsToday) break
+            // [premerge-1203] Debit BEFORE the external call. The call is what
+            // costs money, and the process can die inside it — counting after
+            // the fact meant a killed process spent real tokens and recorded
+            // nothing, so a crash loop could walk straight past the daily
+            // budget. Persisted immediately for the same reason: an in-memory
+            // counter dies with the process.
+            state = state.copy(callsToday = state.callsToday + 1, lastStatus = MemoryMaintenanceModel.STATUS_RUNNING)
+            saveState(state)
             calls++
             val outcome = try {
                 modelCall(entryId, system, user)
+            } catch (c: kotlinx.coroutines.CancellationException) {
+                // [premerge-1203] Cancellation is not a provider failure. The
+                // old `catch (Throwable)` turned it into ModelOutcome.Failed,
+                // which meant "user stopped" was recorded as a provider error,
+                // armed a retry and (for a transferable code) walked on to the
+                // next model. It must unwind: release the claim first so the
+                // next cycle is not blocked by a batch nobody is running.
+                saveState(
+                    MemoryMaintenanceModel.afterFailure(
+                        state, clock(), MemoryMaintenanceModel.STATUS_FAILED,
+                        "cancelled while the model was running",
+                        retryable = true, callsToday = state.callsToday, day = day,
+                    ).copy(claim = null),
+                )
+                throw c
             } catch (t: Throwable) {
                 ModelOutcome.Failed("exception", t.message ?: t.javaClass.simpleName)
             }
@@ -268,7 +377,7 @@ class MemoryMaintenanceRunner(
                         val next = MemoryMaintenanceModel.afterFailure(
                             state, clock(), MemoryMaintenanceModel.STATUS_FAILED,
                             "source changed while the batch ran: ${stale.joinToString()}",
-                            retryable = true, callsToday = state.callsToday + calls, day = day,
+                            retryable = true, callsToday = state.callsToday, day = day,
                         )
                         saveState(next)
                         return Outcome(next.lastStatus, next.lastError, modelCalls = calls)
@@ -280,8 +389,31 @@ class MemoryMaintenanceRunner(
                         break
                     }
                     val rules = (validation as MemoryMaintenanceModel.Validation.Accepted).rules
+                    // [premerge-1203] Fence against the CURRENT persisted state,
+                    // not the snapshot read before the call: a user revoking
+                    // consent (one tap) or another writer advancing the
+                    // generation while the provider ran must stop the publish.
+                    // Read fresh on purpose — `state` in this frame is stale by
+                    // construction.
+                    val fence = MemoryMaintenanceModel.publishFence(
+                        claim, loadState(), availableEntryIds(),
+                    )
+                    if (fence != null) {
+                        // Base the failure transition on the FRESH state, not on
+                        // this frame's snapshot: writing the stale copy back
+                        // would restore the consent the user just revoked (the
+                        // exact bug this fence exists to prevent).
+                        val fresh = loadState()
+                        val next = MemoryMaintenanceModel.afterFailure(
+                            fresh, clock(), MemoryMaintenanceModel.STATUS_FAILED, fence,
+                            retryable = true, callsToday = fresh.callsToday, day = day,
+                        ).copy(claim = null)
+                        saveState(next)
+                        log("publish fenced: $fence")
+                        return Outcome(next.lastStatus, next.lastError, modelCalls = calls)
+                    }
                     val published = publish(
-                        state, claim, rules, batchLabel(claim), state.callsToday + calls, day,
+                        state, claim, rules, batchLabel(claim), state.callsToday, day,
                     )
                     return Outcome(
                         published.first.lastStatus,
@@ -297,7 +429,7 @@ class MemoryMaintenanceRunner(
         val next = MemoryMaintenanceModel.afterFailure(
             state, clock(), MemoryMaintenanceModel.STATUS_FAILED, lastDetail,
             retryable = MemoryMaintenanceModel.isTransferable(kind),
-            callsToday = state.callsToday + calls, day = day,
+            callsToday = state.callsToday, day = day,
             // [fix after CI run 47047997827] Park the exact bytes that failed.
             // `nextAttemptAtMs = 0` reads as "retry now", so without this
             // snapshot the next foreground resume re-sent the same batch — a
@@ -413,17 +545,54 @@ class MemoryMaintenanceRunner(
      * status vocabulary (completed / queued / waiting / failed) instead of a
      * success/failure boolean.
      */
+    /**
+     * An explicit request to distill now.
+     *
+     * [premerge-1203-b] **This does NOT bypass consent.** The two callers are
+     * (a) the `memory_rollup` TOOL, which the model may dispatch on its own —
+     * a model-initiated tool call is not the user authorising an outbound send
+     * — and (b) a user gesture. Only (b) may mean "go", and the two are
+     * indistinguishable here, so the safe reading is the one that holds for
+     * both: a manual run bypasses the THRESHOLDS, the backoff and the parked
+     * snapshot, and nothing else. With `aiEnabled = false` this returns
+     * [MemoryMaintenanceModel.STATUS_DISABLED] without calling a provider and
+     * without touching the flag — the switch in Settings → Memory stays the
+     * only thing that turns on outbound sending.
+     */
     suspend fun runManual(): Outcome = lock.withLock {
-        val state = loadState()
+        var state = loadState()
+        // Consent first: everything below is a decision to SEND, and this is
+        // the one gate a manual call may not lift.
+        if (!state.aiEnabled) {
+            val next = state.copy(lastStatus = MemoryMaintenanceModel.STATUS_DISABLED)
+            saveState(next)
+            return Outcome(
+                next.lastStatus,
+                "AI maintenance is off — turn it on in Settings → Memory; " +
+                    "a tool call cannot authorise sending your logs to a provider",
+            )
+        }
         if (state.claim != null && MemoryMaintenanceStore.leaseAlive(state.claim, clock())) {
             return Outcome(
                 MemoryMaintenanceModel.STATUS_RUNNING,
                 "an automatic batch is already running (generation ${state.claim!!.generation})",
             )
         }
+        // [premerge-1203] An explicit request is the ONE action that releases a
+        // parked batch without a source edit (the user typically just fixed the
+        // credential or picked another model). It has to happen BEFORE the
+        // pending check: a parked source is by definition "no work" to
+        // pendingOf, so the old order returned "no undistilled daily log" and
+        // the user could never retry by hand — the batch was un-retryable
+        // except by editing a file.
+        if (state.parkedHashes.isNotEmpty()) {
+            state = state.copy(parkedHashes = emptyMap(), consecutiveFailures = 0)
+            saveState(state)
+        }
         // A manual run is an explicit request: it bypasses the trigger
         // thresholds but not the source/state fencing.
         val observations = observe()
+        state = MemoryMaintenanceModel.applyDocumentCoverage(state, observations, documentCoverage())
         val pending = MemoryMaintenanceModel.pendingOf(observations, state)
         if (!pending.hasWork) {
             return Outcome(MemoryMaintenanceModel.STATUS_NEVER, "no undistilled daily log")
@@ -438,15 +607,16 @@ class MemoryMaintenanceRunner(
                 "no maintenance model selected — set one in Settings → Memory",
             )
         }
-        // Enabling a manual run implies the user wants it now: arm the state so
-        // the very next decide() answers DUE regardless of thresholds.
+        // Arm the trigger so the very next decide() answers DUE regardless of
+        // thresholds. `aiEnabled` is deliberately NOT set here: it is the
+        // user's consent, and this function may be reached from a model tool
+        // call. It is true at this point only because the guard above let us
+        // through.
         val armed = state.copy(
-            aiEnabled = true,
             pendingSinceMs = clock() - MemoryMaintenancePolicy.MAX_WAIT_MS,
             nextAttemptAtMs = 0L,
-            // An explicit tool call is the user asking again — the one action
-            // that may release a parked batch without editing a source (they
-            // typically just fixed the credential or the model).
+            // An explicit request may release a parked batch without editing a
+            // source (they typically just fixed the credential or the model).
             parkedHashes = emptyMap(),
             consecutiveFailures = 0,
         )
