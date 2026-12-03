@@ -70,6 +70,19 @@ object MemoryMaintenanceModel {
         val lastStatus: String = STATUS_NEVER,
         val lastError: String = "",
         val lastPublishAtMs: Long = 0L,
+        /**
+         * Hashes of the batch that ran out of attempts (or hit a
+         * configuration error), keyed by source name.
+         *
+         * [nextAttemptAtMs] cannot express this state: 0 means "no backoff
+         * armed", which is also what "retry immediately" looks like, so a
+         * parked batch was re-attempted on every trigger — a paid call each
+         * time for a batch whose outcome cannot change until the user edits a
+         * log or fixes the credential. Non-empty here means "parked"; it is
+         * cleared by a publish, by the sources changing (the hashes stop
+         * matching) and by the user picking a different model.
+         */
+        val parkedHashes: Map<String, String> = emptyMap(),
     ) {
         fun sourceFor(name: String): SourceState? = sources.firstOrNull { it.name == name }
     }
@@ -119,6 +132,14 @@ object MemoryMaintenanceModel {
                 val prev = state.sourceFor(obs.name)
                 prev?.publishedHash != obs.hash
             }
+            // [fix after CI run 47047997827] A parked batch is not work until
+            // its inputs move. Without this the same bytes came back as
+            // "pending" on every trigger and the loop re-sent a batch that had
+            // already exhausted its attempts (or hit an auth error), one paid
+            // call per resume. Any source whose hash differs from the parked
+            // snapshot releases the whole batch — the user edited something, so
+            // a new attempt is legitimate.
+            .filter { obs -> state.parkedHashes.isEmpty() || state.parkedHashes[obs.name] != obs.hash }
             .sortedBy { it.name }
         return Pending(
             sources = changed,
@@ -412,6 +433,7 @@ object MemoryMaintenanceModel {
             callsToday = callsToday,
             callsDay = day,
             pendingSinceMs = 0L,
+            parkedHashes = emptyMap(),
             lastStatus = STATUS_PUBLISHED,
             lastError = "",
             lastPublishAtMs = nowMs,
@@ -432,6 +454,7 @@ object MemoryMaintenanceModel {
         retryable: Boolean,
         callsToday: Int,
         day: String,
+        parkedHashes: Map<String, String> = emptyMap(),
     ): State {
         val failures = state.consecutiveFailures + 1
         val backoff = if (retryable && failures < MemoryMaintenancePolicy.MAX_ATTEMPTS_PER_BATCH) {
@@ -448,6 +471,12 @@ object MemoryMaintenanceModel {
             callsDay = day,
             lastStatus = status,
             lastError = detail.take(400),
+            // [fix after CI run 47047997827] `nextAttemptAtMs = 0` means "no
+            // backoff armed", not "parked" — the trigger would otherwise start
+            // the same batch again on the very next resume. The parked snapshot
+            // is what actually stops it; it is released by a source edit or a
+            // model change (see [pendingOf] and [ModelConfig.toState]).
+            parkedHashes = if (backoff == 0L) parkedHashes else emptyMap(),
         )
     }
 

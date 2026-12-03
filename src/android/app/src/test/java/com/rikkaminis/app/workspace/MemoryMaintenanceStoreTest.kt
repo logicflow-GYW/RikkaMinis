@@ -67,6 +67,42 @@ class MemoryMaintenanceStoreTest {
         assertEquals(sample.claim, decoded.claim)
     }
 
+    /**
+     * [fix after CI run 47047997827] The parked snapshot must survive a
+     * restart. It is the ONLY thing standing between "this batch failed for a
+     * reason that cannot change by itself" and "one paid provider call per
+     * foreground resume", and the loop is re-created on every resume — so a
+     * snapshot that did not round-trip would re-enable exactly the bug the
+     * snapshot exists to prevent.
+     */
+    @Test
+    fun encodeThenDecode_roundTripsTheParkedSnapshot() {
+        val parked = sample.copy(
+            parkedHashes = mapOf("2026-09-01.md" to "h1", "2026-09-02.md" to "h2"),
+        )
+        val decoded = MemoryMaintenanceStore.decode(MemoryMaintenanceStore.encode(parked)).state
+        assertEquals(parked.parkedHashes, decoded.parkedHashes)
+    }
+
+    @Test
+    fun modelChange_releasesAParkedBatch() {
+        val parked = MemoryMaintenanceModel.State(
+            primaryEntryId = "a",
+            fallbackEntryIds = listOf("b"),
+            parkedHashes = mapOf("2026-09-01.md" to "h1"),
+        )
+        // Same configuration (what syncConfig does on every cycle): keep it.
+        assertEquals(
+            parked.parkedHashes,
+            MemoryMaintenanceStore.ModelConfig("a", listOf("b")).toState(parked).parkedHashes,
+        )
+        // The user picks a different model: the batch is attemptable again.
+        assertEquals(
+            emptyMap<String, String>(),
+            MemoryMaintenanceStore.ModelConfig("c", listOf("b")).toState(parked).parkedHashes,
+        )
+    }
+
     @Test
     fun decode_blank_isDefaults() {
         val s = MemoryMaintenanceStore.decode("").state

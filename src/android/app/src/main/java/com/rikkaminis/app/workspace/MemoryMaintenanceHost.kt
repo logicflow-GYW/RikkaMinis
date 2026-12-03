@@ -2,10 +2,13 @@ package com.rikkaminis.app.workspace
 
 import android.content.Context
 import com.rikkaminis.app.data.AgentRuntimeLimitsPrefs
+import com.rikkaminis.app.data.db.ChatDao
 import com.rikkaminis.app.data.model.LLMMessage
 import com.rikkaminis.app.data.model.ProviderConfig
 import com.rikkaminis.app.data.model.ThinkingLevel
 import com.rikkaminis.app.data.repository.ProviderRepository
+import com.rikkaminis.app.data.usage.InternalUsageRecorder
+import com.rikkaminis.app.data.usage.InternalUsageSources
 import com.rikkaminis.app.logging.AppLogger
 import com.rikkaminis.app.sandbox.offload.ProviderExecutionGateway
 import java.io.File
@@ -24,9 +27,9 @@ import java.io.File
  * Deliberately NOT a scheduler: the task contract allows the minimum honest
  * implementation ("run at a reliable existing execution opportunity"), and a
  * JobScheduler/AlarmManager path would need a device to prove Doze behaviour
- * that this batch cannot verify. [runIfDue] is called from the app's existing
- * foreground/startup hooks, which is a real opportunity on every launch and
- * every return to the app.
+ * that this batch cannot verify. `MinisApp.runMemoryMaintenanceIfDue()` is
+ * called from the app's existing foreground/startup hooks, which is a real
+ * opportunity on every launch and every return to the app.
  */
 object MemoryMaintenanceHost {
 
@@ -101,6 +104,7 @@ object MemoryMaintenanceHost {
         context: Context,
         memoryDir: File,
         providerRepository: ProviderRepository,
+        chatDao: ChatDao? = null,
     ): MemoryMaintenanceRunner {
         val appContext = context.applicationContext
         return MemoryMaintenanceRunner(
@@ -110,7 +114,7 @@ object MemoryMaintenanceHost {
             availableEntryIds = { availableEntryIds(providerRepository) },
             log = { AppLogger.info(TAG, it) },
             modelCall = { entryId, systemPrompt, userPrompt ->
-                callModel(appContext, providerRepository, entryId, systemPrompt, userPrompt)
+                callModel(appContext, providerRepository, entryId, systemPrompt, userPrompt, chatDao)
             },
         )
     }
@@ -125,6 +129,7 @@ object MemoryMaintenanceHost {
         entryId: String,
         systemPrompt: String,
         userPrompt: String,
+        chatDao: ChatDao? = null,
     ): MemoryMaintenanceRunner.ModelOutcome {
         val config: ProviderConfig = providerRepository.config.value
         val entry = config.modelEntries.firstOrNull { it.id == entryId }
@@ -142,8 +147,22 @@ object MemoryMaintenanceHost {
             )
         }
         return try {
-            when (
-                val result = ProviderExecutionGateway.send(
+            // [memory-maintenance-batch-1203] A declared per-call deadline.
+            // The gateway has its own dispatch timeout (3 min), but the batch
+            // contract needs a bound it owns: without one, a worker that never
+            // answers would hold the batch claim until the lease expired and
+            // the "attempted, outcome unknown" accounting would never be
+            // written. A timeout is recorded as attempted (the provider may
+            // have billed it) and is NOT transferable to a fallback.
+            //
+            // The deadline covers the PROVIDER CALL ONLY — the ledger write
+            // below happens outside it. If it were inside, an answer that
+            // arrived just under the deadline could be thrown away as a
+            // "timeout" because the bookkeeping insert ran a little long,
+            // i.e. the batch would report a failure for a call it paid for
+            // and actually received.
+            val result = kotlinx.coroutines.withTimeout(MemoryMaintenancePolicy.CALL_DEADLINE_MS) {
+                ProviderExecutionGateway.send(
                     context = context,
                     instance = instance,
                     model = com.rikkaminis.app.provider.ModelsDevApi.effectiveModel(entry),
@@ -158,14 +177,45 @@ object MemoryMaintenanceHost {
                     // Tools are intentionally empty — see the KDoc above.
                     thinkingLevel = ThinkingLevel.OFF,
                 )
-            ) {
-                is ProviderExecutionGateway.SendResult.Success ->
+            }
+            when (result) {
+                is ProviderExecutionGateway.SendResult.Success -> {
+                    // [T-internal-usage-events] Same rule as every other
+                    // gateway call site: the tokens were spent, so the ledger
+                    // must see them — including when the answer is later
+                    // rejected by validation, which is why this sits on the
+                    // Success branch rather than next to the publish.
+                    // Null dao = a caller with no ledger (tests / previews);
+                    // recording is then skipped rather than silently writing
+                    // to a second store.
+                    chatDao?.let { dao ->
+                        InternalUsageRecorder.record(
+                            dao = dao,
+                            source = InternalUsageSources.MEMORY_MAINTENANCE,
+                            modelId = entry.model.id,
+                            entryId = entry.id,
+                            sessionId = null,
+                            usage = result.response.usage,
+                        )
+                    }
                     MemoryMaintenanceRunner.ModelOutcome.Answer(result.response.text)
+                }
                 is ProviderExecutionGateway.SendResult.RemoteFailure ->
                     MemoryMaintenanceRunner.ModelOutcome.Failed(result.code, result.message)
                 is ProviderExecutionGateway.SendResult.Unavailable ->
                     MemoryMaintenanceRunner.ModelOutcome.Failed("unavailable", result.reason)
             }
+        } catch (t: kotlinx.coroutines.TimeoutCancellationException) {
+            // The provider may still be working and may still bill it: this is
+            // the "attempted, unknown" case, not a clean failure.
+            MemoryMaintenanceRunner.ModelOutcome.Failed(
+                "timeout",
+                "no answer within ${MemoryMaintenancePolicy.CALL_DEADLINE_MS} ms",
+            )
+        } catch (c: kotlinx.coroutines.CancellationException) {
+            // Scope cancellation must unwind, never be reported as a provider
+            // error (that would leave a half-run batch looking retryable).
+            throw c
         } catch (t: Throwable) {
             MemoryMaintenanceRunner.ModelOutcome.Failed(
                 "exception", t.message ?: t.javaClass.simpleName,

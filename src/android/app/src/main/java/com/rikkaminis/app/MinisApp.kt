@@ -123,6 +123,7 @@ class MinisApp : Application(), ImageLoaderFactory {
                     context = this@MinisApp,
                     memoryDir = memoryDir,
                     providerRepository = providerRepository,
+                    chatDao = chatRepository.dao,
                 )
                 com.rikkaminis.app.workspace.MemoryMaintenanceHost.syncConfig(runner)
                 runner.runOnce()

@@ -985,6 +985,7 @@ internal suspend fun ChatViewModel.executeMemoryRollupTool(): ToolExecutionResul
                     context = it,
                     memoryDir = repo.memoryDirectory(),
                     providerRepository = it.providerRepository,
+                    chatDao = chatRepository.dao,
                 )
                 com.rikkaminis.app.workspace.MemoryMaintenanceHost.syncConfig(runner)
                 runner.runManual()

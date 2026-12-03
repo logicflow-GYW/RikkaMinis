@@ -789,6 +789,7 @@
     <string name="usage_source_compact">Compaction summaries</string>
     <string name="usage_source_title">Session titles</string>
     <string name="usage_source_quick_test">Connection probe</string>
+    <string name="usage_source_memory_maintenance">Memory maintenance</string>
     <string name="usage_source_row_title">%1$s · %2$d calls</string>
     <string name="usage_label_total_input">Total Input (incl. Cache)</string>
     <string name="usage_label_output">Output Tokens</string>

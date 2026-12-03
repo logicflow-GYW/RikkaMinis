@@ -71,7 +71,7 @@ class InternalUsageWiringTest {
         assertEquals(
             "every id in InternalUsageSources must be referenced by a call site " +
                 "(declared-but-never-written ids would render as an empty row)",
-            setOf("COMPACT", "TITLE", "QUICK_TEST"),
+            setOf("COMPACT", "TITLE", "QUICK_TEST", "MEMORY_MAINTENANCE"),
             referenced,
         )
     }

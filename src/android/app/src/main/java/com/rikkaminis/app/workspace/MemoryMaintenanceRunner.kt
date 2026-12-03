@@ -185,6 +185,19 @@ class MemoryMaintenanceRunner(
         } else if (!pending.hasWork && state.pendingSinceMs != 0L) {
             state = state.copy(pendingSinceMs = 0L)
         }
+        // [fix after CI run 47047997827] A parked batch must not report as
+        // "nothing pending": the sources are still undistilled, they are just
+        // blocked. Reporting STATUS_NEVER here would tell the user (and the
+        // settings status row) that there is no work, which is the opposite of
+        // the truth and hides the reason the loop is quiet.
+        if (state.parkedHashes.isNotEmpty() && !pending.hasWork) {
+            val next = state.copy(lastStatus = MemoryMaintenanceModel.STATUS_FAILED)
+            saveState(next)
+            return Outcome(
+                next.lastStatus,
+                "waiting for a source or model change: ${next.lastError}",
+            )
+        }
         val statusFor = statusOf(trigger)
         if (trigger != MemoryMaintenancePolicy.Trigger.DUE) {
             val next = state.copy(lastStatus = statusFor)
@@ -285,6 +298,13 @@ class MemoryMaintenanceRunner(
             state, clock(), MemoryMaintenanceModel.STATUS_FAILED, lastDetail,
             retryable = MemoryMaintenanceModel.isTransferable(kind),
             callsToday = state.callsToday + calls, day = day,
+            // [fix after CI run 47047997827] Park the exact bytes that failed.
+            // `nextAttemptAtMs = 0` reads as "retry now", so without this
+            // snapshot the next foreground resume re-sent the same batch — a
+            // paid call per resume for an outcome that cannot change until a
+            // source or the model does. A publish clears it; so does an edit
+            // (hash mismatch) or a model change.
+            parkedHashes = claim.sourceHashes,
         )
         saveState(next)
         return Outcome(next.lastStatus, next.lastError, modelCalls = calls)
@@ -424,6 +444,11 @@ class MemoryMaintenanceRunner(
             aiEnabled = true,
             pendingSinceMs = clock() - MemoryMaintenancePolicy.MAX_WAIT_MS,
             nextAttemptAtMs = 0L,
+            // An explicit tool call is the user asking again — the one action
+            // that may release a parked batch without editing a source (they
+            // typically just fixed the credential or the model).
+            parkedHashes = emptyMap(),
+            consecutiveFailures = 0,
         )
         saveState(armed)
         // Already holding [lock]: call the body, not the public wrapper (a

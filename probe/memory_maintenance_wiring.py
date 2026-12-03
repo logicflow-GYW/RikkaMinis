@@ -158,6 +158,21 @@ if host:
     need("ThinkingLevel.OFF" in code, "host does not pin thinking off")
     need("tools" not in code.lower().replace("notools", ""),
          "host offers tools to a JSON-only call")
+    # [fix after CI run 47047997827] A gateway call site that does not record
+    # into the cost ledger spends the user's tokens invisibly. The JVM suite
+    # catches this structurally (InternalUsageWiringTest), but that test needs
+    # the source tree, so the probe carries the same arm — a future call site
+    # added here is then caught by BOTH the probe and CI instead of only CI.
+    need("InternalUsageRecorder.record(" in code,
+         "host calls the gateway without recording into the cost ledger — its "
+         "tokens would be invisible on the usage page")
+    need("InternalUsageSources.MEMORY_MAINTENANCE" in code,
+         "host records under some other source id — the maintenance spend must "
+         "have its own row")
+    need("withTimeout(" in code and "CALL_DEADLINE_MS" in code,
+         "host has no per-call deadline of its own — a worker that never "
+         "answers would hold the batch claim instead of being recorded as "
+         "'attempted, outcome unknown'")
 
 # ── 4. the app wires the loop to a real execution opportunity ────────────
 app = read(f"{APP}/MinisApp.kt")

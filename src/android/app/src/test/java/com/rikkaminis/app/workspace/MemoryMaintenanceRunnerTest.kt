@@ -477,4 +477,99 @@ class MemoryMaintenanceRunnerTest {
         assertEquals(1L, fresh.generation)
         assertNull(fresh.claim)
     }
+
+    // ── parked batches must stay parked ──────────────────────────────────
+    //
+    // [fix after CI run 47047997827] `afterFailure` writes `nextAttemptAtMs = 0`
+    // for a non-retryable failure (auth, unusable answer) and for an exhausted
+    // retry budget, and `decide()` reads 0 as "no backoff armed". Nothing else
+    // gates the trigger, so the parked batch was re-attempted on EVERY
+    // foreground resume — one paid call each time, forever, for a batch whose
+    // outcome cannot change until the user edits the sources or fixes the
+    // credential. These two arms pin "parked means parked" at the loop level;
+    // the state-level arm lives in MemoryMaintenanceModelTest.
+
+    @Test
+    fun authFailure_isNotRetriedOnTheNextCycle() = runBlocking {
+        setup()
+        seedState()
+        var calls = 0
+        val first = runner(
+            call = { _, _, _ ->
+                calls++
+                MemoryMaintenanceRunner.ModelOutcome.Failed("invalid_api_key", "401 unauthorized")
+            },
+        ).runOnce()
+        assertEquals(MemoryMaintenanceModel.STATUS_FAILED, first.status)
+        assertEquals(1, calls)
+
+        // Same sources, same day, one resume later: nothing may be sent.
+        nowMs += 5 * 60_000L
+        val second = runner(
+            call = { _, _, _ -> calls++; MemoryMaintenanceRunner.ModelOutcome.Answer("{}") },
+        ).runOnce()
+        assertEquals(
+            "an auth failure is a configuration problem: re-sending it on every " +
+                "resume is a paid no-op that can never succeed",
+            1,
+            calls,
+        )
+        assertEquals(MemoryMaintenanceModel.STATUS_FAILED, second.status)
+    }
+
+    @Test
+    fun editingAParkedSource_releasesTheBatch() = runBlocking {
+        setup()
+        seedState()
+        var calls = 0
+        runner(
+            call = { _, _, _ ->
+                calls++
+                MemoryMaintenanceRunner.ModelOutcome.Failed("invalid_api_key", "401 unauthorized")
+            },
+        ).runOnce()
+        assertEquals(1, calls)
+
+        // The user fixes the log (the other action the parking message names).
+        writeLog("2026-09-02.md", "2026-09-02", 25, "乙改")
+
+        val outcome = runner(
+            call = { _, _, user ->
+                calls++
+                val names = Regex("SOURCE (\\S+)\\.md").findAll(user).map { it.groupValues[1] + ".md" }.toList()
+                MemoryMaintenanceRunner.ModelOutcome.Answer(answerFor(names))
+            },
+        ).runOnce()
+
+        assertEquals("an edited source must be attemptable again", 2, calls)
+        assertEquals(MemoryMaintenanceModel.STATUS_PUBLISHED, outcome.status)
+    }
+
+    @Test
+    fun exhaustedRetries_stopSendingAndTheStatusStaysHonest() = runBlocking {
+        setup()
+        // No fallback: one model call per attempt, so "attempts" and "calls"
+        // are the same number and the arm measures the retry budget alone.
+        seedState(fallbacks = emptyList())
+        var calls = 0
+        val call: suspend (String, String, String) -> MemoryMaintenanceRunner.ModelOutcome =
+            { _, _, _ -> calls++; MemoryMaintenanceRunner.ModelOutcome.Failed("503", "unavailable") }
+
+        // MAX_ATTEMPTS_PER_BATCH real attempts, each after the armed backoff.
+        repeat(MemoryMaintenancePolicy.MAX_ATTEMPTS_PER_BATCH) {
+            runner(call = call).runOnce()
+            nowMs += 61 * 60_000L  // past the longest backoff step
+        }
+        val spent = calls
+        assertEquals(MemoryMaintenancePolicy.MAX_ATTEMPTS_PER_BATCH, spent)
+
+        // Out of attempts: the batch is parked until the sources change.
+        val parked = runner(call = call).runOnce()
+        assertEquals(
+            "a batch that exhausted its attempts must not keep calling the provider",
+            spent,
+            calls,
+        )
+        assertEquals(MemoryMaintenanceModel.STATUS_FAILED, parked.status)
+    }
 }

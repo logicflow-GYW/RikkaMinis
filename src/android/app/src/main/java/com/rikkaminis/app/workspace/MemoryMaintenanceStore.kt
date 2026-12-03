@@ -45,6 +45,11 @@ object MemoryMaintenanceStore {
         root.put("lastStatus", state.lastStatus)
         root.put("lastError", state.lastError)
         root.put("lastPublishAtMs", state.lastPublishAtMs)
+        if (state.parkedHashes.isNotEmpty()) {
+            val parked = org.json.JSONObject()
+            for ((k, v) in state.parkedHashes) parked.put(k, v)
+            root.put("parkedHashes", parked)
+        }
         val src = org.json.JSONArray()
         for (s in state.sources) {
             src.put(
@@ -124,6 +129,14 @@ object MemoryMaintenanceStore {
                 )
             }
         }
+        val parkedHashes = root.optJSONObject("parkedHashes")?.let { o ->
+            buildMap {
+                o.keys()?.forEach { k ->
+                    val v = o.optString(k)
+                    if (v.isNotBlank()) put(k, v)
+                }
+            }
+        }.orEmpty()
         val state = MemoryMaintenanceModel.State(
             aiEnabled = root.optBoolean("aiEnabled", false),
             primaryEntryId = root.optString("primaryEntryId"),
@@ -139,6 +152,7 @@ object MemoryMaintenanceStore {
             lastStatus = root.optString("lastStatus").ifBlank { MemoryMaintenanceModel.STATUS_NEVER },
             lastError = root.optString("lastError"),
             lastPublishAtMs = root.optLong("lastPublishAtMs"),
+            parkedHashes = parkedHashes,
         )
         return Snapshot(schema = root.optInt("schema", SCHEMA), state = state)
     }
@@ -162,6 +176,20 @@ object MemoryMaintenanceStore {
             state.copy(
                 primaryEntryId = primaryEntryId,
                 fallbackEntryIds = fallbackEntryIds.distinct().filter { it != primaryEntryId },
+                // [fix after CI run 47047997827] A parked batch is parked for
+                // the model that failed. Changing the model (or the consent
+                // switch) is exactly the user action the parking message asks
+                // for, so it must also release the parked snapshot — otherwise
+                // picking a working model would leave the loop sitting on a
+                // batch that can never be attempted again.
+                parkedHashes = if (
+                    state.primaryEntryId == primaryEntryId &&
+                    state.fallbackEntryIds == fallbackEntryIds
+                ) {
+                    state.parkedHashes
+                } else {
+                    emptyMap()
+                },
             )
     }
 
