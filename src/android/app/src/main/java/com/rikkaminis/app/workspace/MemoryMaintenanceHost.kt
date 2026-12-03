@@ -212,6 +212,7 @@ object MemoryMaintenanceHost {
                             result.response.stopReason,
                         ),
                     )
+                }
                 is ProviderExecutionGateway.SendResult.RemoteFailure ->
                     MemoryMaintenanceRunner.ModelOutcome.Failed(result.code, result.message)
                 is ProviderExecutionGateway.SendResult.Unavailable ->
