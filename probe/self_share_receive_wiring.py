@@ -126,12 +126,18 @@ check("D5 refusal is logged", 'refused shared uri (' in recv,
       "a refusal must stay visible in the log")
 check("D6 self-share root table",
       all(s in recv for s in ('SelfShareRoot("global"', 'SelfShareRoot("sessions"',
-                              'SelfShareRoot("media"', 'listOf("shared")')),
-      "the allow-list must stay global/shared + sessions + media")
+                              'SelfShareRoot("media"', 'listOf("shared")',
+                              '"share", "$cache/share"', '"large-messages"')),
+      "the allow-list must stay global/shared + sessions + media + share + large-messages")
 check("D7 no app-internal root in the table",
       not any(s in recv for s in ('SelfShareRoot("rootfs"', 'SelfShareRoot("logs"',
-                                  'SelfShareRoot("updates"', 'SelfShareRoot("databases"')),
-      "app-internal roots must never enter the self-share table")
+                                  'SelfShareRoot("updates"', 'SelfShareRoot("databases"',
+                                  'SelfShareRoot("shared"', 'SelfShareRoot("camera-photos"')),
+      "app-internal / credential roots must never enter the self-share table")
+check("D7b export staging is content-type restricted",
+      'allowedExtensions = setOf("png", "jpg", "jpeg", "webp", "gif")' in recv and
+      'allowedExtensions = setOf("txt", "md")' in recv,
+      "export staging roots must stay narrowed by extension")
 check("D8 receiver never sends automatically",
       not re.search(r"\b(sendMessage|sendToModel|requestSend)\s*\(", recv),
       "the receiver must only stage + hand off")

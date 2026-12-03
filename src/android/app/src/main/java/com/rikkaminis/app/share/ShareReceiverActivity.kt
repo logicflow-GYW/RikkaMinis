@@ -843,22 +843,44 @@ class ShareReceiverActivity : ComponentActivity() {
 
     /**
      * [SHARE-SELF-RECEIVE-1203] The narrow self-share allow-list: FileProvider
-     * root name → host base directory. Only USER-CONTENT roots appear here.
-     * `rootfs/` (the whole Alpine filesystem), `logs/`, `updates/` (APKs),
-     * `rpc-attachments/`, `camera-photos/` and every export-staging dir stay
-     * out, so the channel cannot be used to pull app internals into a draft.
+     * root name → host base directory.
      *
-     * `global` is narrower than the provider declaration on purpose: only the
-     * shared workspace (`minis-global/shared/…`) is shareable, never
-     * `memory/`, `skills/` or any other sibling. The device evidence for this
-     * fix is exactly that shape (`content://…fileprovider/global/shared/…`).
+     * User-content roots: `sessions/` (chat attachments + workspace), `media/`
+     * (MediaStore blobs) and `global/shared/` (the shared workspace — narrower
+     * than the provider declaration on purpose: never `memory/`, `skills/` or
+     * any sibling). The device evidence for this fix is exactly that last
+     * shape (`content://…fileprovider/global/shared/…`).
+     *
+     * Export staging roots are admitted by CONTENT TYPE only: `share/` holds
+     * the app's own share-sheet images alongside skill zips, crash-log zips and
+     * page HTML, so only png/jpg/jpeg/webp/gif pass; `large-messages/` holds a
+     * single oversized reply "Export to file", so only txt/md pass.
+     *
+     * `rootfs/` (the whole Alpine filesystem), `logs/`, `updates/` (APKs),
+     * `rpc-attachments/`, `camera-photos/`, `shared/` (provider exports with
+     * plain-Base64 API keys + transcript zips) stay out entirely, so the
+     * channel cannot be used to pull app internals or credentials into a draft.
      */
     private fun selfShareRoots(): List<SelfShareRoot> {
         val files = filesDir.absolutePath
+        val cache = cacheDir.absolutePath
         return listOf(
             SelfShareRoot("global", "$files/minis-global", listOf("shared")),
             SelfShareRoot("sessions", "$files/minis-sessions"),
             SelfShareRoot("media", "$files/media"),
+            // Images the app itself staged for the share sheet (fullscreen
+            // viewer, clipboard, table snapshot, WebApp screenshot). The same
+            // dir also holds skill-export zips, crash zips and page HTML —
+            // hence the image-only type restriction.
+            SelfShareRoot(
+                "share", "$cache/share",
+                allowedExtensions = setOf("png", "jpg", "jpeg", "webp", "gif"),
+            ),
+            // "Export to file" of a single oversized reply (LargeContentGuard).
+            SelfShareRoot(
+                "large-messages", "$cache/large-messages",
+                allowedExtensions = setOf("txt", "md"),
+            ),
         )
     }
 

@@ -68,6 +68,14 @@ internal data class SelfShareRoot(
      * `memory/` or `skills/`.
      */
     val requiredPrefix: List<String> = emptyList(),
+    /**
+     * Optional content-type restriction for shared **export staging** roots
+     * (lowercase extensions, no dot). `null` = any file under the root (the
+     * user-content roots). The staging dirs mix images, skill zips, crash zips
+     * and page HTML, so they must be narrowed by type to keep the channel
+     * "the app's own share artifacts" rather than "everything in cache".
+     */
+    val allowedExtensions: Set<String>? = null,
 )
 
 /** Why a self-share URI was refused. Each arm is a pinned JVM expectation. */
@@ -94,6 +102,8 @@ internal enum class SelfShareRefusal {
     DeniedSubtree,
     /** Executable / installable payload extension. */
     BlockedExtension,
+    /** The root only shares specific content types and this is not one. */
+    ExtensionNotAllowed,
 }
 
 /** Verdict of [admitSelfShareUri]. */
@@ -196,6 +206,10 @@ internal fun admitSelfShareUri(
     val extension = canonical.substringAfterLast('/').substringAfterLast('.', "").lowercase()
     if (extension.isNotEmpty() && extension in SELF_SHARE_BLOCKED_EXTENSIONS) {
         return SelfShareAdmission.Refused(SelfShareRefusal.BlockedExtension, extension)
+    }
+    val allowed = root.allowedExtensions
+    if (allowed != null && extension !in allowed) {
+        return SelfShareAdmission.Refused(SelfShareRefusal.ExtensionNotAllowed, extension)
     }
     return SelfShareAdmission.Admitted(canonical, root.name)
 }

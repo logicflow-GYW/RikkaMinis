@@ -33,6 +33,14 @@ class SelfShareAdmissionTest {
         SelfShareRoot("global", "$files/minis-global", listOf("shared")),
         SelfShareRoot("sessions", "$files/minis-sessions"),
         SelfShareRoot("media", "$files/media"),
+        SelfShareRoot(
+            "share", "$cache/share",
+            allowedExtensions = setOf("png", "jpg", "jpeg", "webp", "gif"),
+        ),
+        SelfShareRoot(
+            "large-messages", "$cache/large-messages",
+            allowedExtensions = setOf("txt", "md"),
+        ),
     )
 
     private fun denied(): List<String> = listOf(
@@ -314,6 +322,42 @@ class SelfShareAdmissionTest {
         assertEquals(
             SelfShareRefusal.RootNotAllowed,
             refusalOf(admit(path = "/databases/minis.db")),
+        )
+    }
+
+    @Test
+    fun `an image the app staged for the share sheet is admitted`() {
+        for (name in listOf("share_img_1710.png", "clipboard_img_1.png", "table_2.png", "webapp.jpg")) {
+            val verdict = admit(path = "/share/$name")
+            assertEquals(name, "$cache/share/$name", (verdict as SelfShareAdmission.Admitted).canonicalPath)
+        }
+    }
+
+    @Test
+    fun `a single oversized reply exported to file is admitted`() {
+        val verdict = admit(path = "/large-messages/msg-abc-1710.txt")
+        assertEquals("$cache/large-messages/msg-abc-1710.txt", (verdict as SelfShareAdmission.Admitted).canonicalPath)
+    }
+
+    @Test
+    fun `export staging refuses every content type outside its allow-list`() {
+        // cache/share also holds skill zips, crash-log zips and page HTML;
+        // large-messages only ever holds message text.
+        assertEquals(
+            SelfShareRefusal.ExtensionNotAllowed,
+            refusalOf(admit(path = "/share/skill-export-abc.zip")),
+        )
+        assertEquals(
+            SelfShareRefusal.ExtensionNotAllowed,
+            refusalOf(admit(path = "/share/diagnostic.zip")),
+        )
+        assertEquals(
+            SelfShareRefusal.ExtensionNotAllowed,
+            refusalOf(admit(path = "/share/index.html")),
+        )
+        assertEquals(
+            SelfShareRefusal.ExtensionNotAllowed,
+            refusalOf(admit(path = "/large-messages/body.html")),
         )
     }
 
