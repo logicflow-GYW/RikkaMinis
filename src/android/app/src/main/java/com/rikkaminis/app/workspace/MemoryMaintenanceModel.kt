@@ -433,7 +433,13 @@ object MemoryMaintenanceModel {
             callsToday = callsToday,
             callsDay = day,
             pendingSinceMs = 0L,
-            parkedHashes = emptyMap(),
+            // [fix after CI run 47047997827] Only the batches this publish
+            // actually covers are released. A publish can legitimately happen
+            // while OTHER sources are still parked (the user edited one log,
+            // which released just that one); clearing the whole snapshot would
+            // silently un-park the untouched ones and re-send a batch that had
+            // already exhausted its attempts.
+            parkedHashes = state.parkedHashes - claim.sources.toSet(),
             lastStatus = STATUS_PUBLISHED,
             lastError = "",
             lastPublishAtMs = nowMs,

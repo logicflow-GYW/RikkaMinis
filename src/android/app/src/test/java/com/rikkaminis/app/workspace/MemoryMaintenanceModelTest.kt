@@ -293,6 +293,33 @@ class MemoryMaintenanceModelTest {
         assertFalse(MemoryMaintenanceModel.pendingOf(listOf(s1), next).hasWork)
     }
 
+    /**
+     * [fix after CI run 47047997827] A publish releases only what it covered.
+     *
+     * The realistic path: log A is parked (auth failure), the user edits log B,
+     * B publishes. Clearing the WHOLE parked snapshot there would un-park A and
+     * re-send it on the next trigger — a paid call for an outcome that still
+     * cannot change.
+     */
+    @Test
+    fun afterPublish_releasesOnlyTheSourcesItCovered() {
+        val parked = MemoryMaintenanceModel.State(
+            parkedHashes = mapOf(
+                "2026-09-01.md" to "hash-of-A-as-it-was",
+                "2026-09-02.md" to "hash-of-B-as-it-was",
+            ),
+        )
+        val pending = MemoryMaintenanceModel.pendingOf(listOf(s1), parked)
+        val claim = MemoryMaintenanceModel.formClaim(pending, parked, "entry-1", 1_000L)!!
+        val next = MemoryMaintenanceModel.afterPublish(parked, claim, 2_000L, 1, "2026-09-03")
+
+        assertFalse("the covered source is released", "2026-09-01.md" in next.parkedHashes)
+        assertTrue(
+            "an untouched parked source must stay parked",
+            "2026-09-02.md" in next.parkedHashes,
+        )
+    }
+
     @Test
     fun afterFailure_retryable_armsBackoff() {
         val state = MemoryMaintenanceModel.State(consecutiveFailures = 0)
