@@ -119,4 +119,30 @@ class FastioCopyL2sTargetTest {
         assertTrue(Files.isSymbolicLink(face))
         assertEquals("old bytes", String(Files.readAllBytes(face)))
     }
+
+    /**
+     * The cross-device `mv` fallback is the same engine with `force = true`, so
+     * it inherits the guard — but it must also keep the semantics that made the
+     * refusal safe: the source is NOT deleted when the copy reported errors.
+     */
+    @Test
+    fun `a cross-device move that hits a nested managed target keeps both trees`() {
+        val base = Files.createTempDirectory("fastio-mv-l2s-nested")
+        val src = Files.createDirectory(base.resolve("src"))
+        Files.write(src.resolve("a.txt"), "replacement".toByteArray())
+        val dst = Files.createDirectory(base.resolve("dst"))
+        val face = managedFace(dst)
+        val out = MoveOutcome()
+
+        copyDeleteFallback(src, dst, force = true, out = out)
+
+        assertEquals("copy+delete", out.method)
+        assertTrue("the move must report the refusal: ${out.errors}", out.errors.isNotEmpty())
+        assertTrue(
+            "the source must survive a failed move: ${out.errors}",
+            Files.exists(src.resolve("a.txt"), LinkOption.NOFOLLOW_LINKS),
+        )
+        assertTrue("the face must survive as a link", Files.isSymbolicLink(face))
+        assertEquals("old bytes", String(Files.readAllBytes(dst.resolve("a.txt"))))
+    }
 }
