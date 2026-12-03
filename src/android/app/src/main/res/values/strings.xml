@@ -615,7 +615,7 @@
     <string name="memory_maint_status_disabled">AI outbound is off</string>
     <string name="memory_maint_status_backoff">Backing off after a failure (%1$s)</string>
     <string name="memory_maint_status_failed">Last run failed (%1$s)</string>
-    <string name="memory_maint_status_budget">Today's call budget is spent</string>
+    <string name="memory_maint_status_budget">Today\'s call budget is spent</string>
     <string name="perm_title">Permissions</string>
     <string name="perm_reset_all">Reset All</string>
     <string name="perm_reset_confirm_title">Reset All Permissions?</string>
