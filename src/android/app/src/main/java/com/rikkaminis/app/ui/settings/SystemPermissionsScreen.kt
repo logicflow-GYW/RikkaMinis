@@ -145,6 +145,12 @@ fun SystemPermissionsScreen(onBack: () -> Unit) {
                             icon = Icons.Outlined.LockOpen,
                             iconColor = ChatColors.success,
                             title = stringResource(R.string.system_permissions_a11y_restricted_shizuku),
+                            // [ui-redundant-arrows-1204] This row EXECUTES the
+                            // unrestricted-settings repair via Shizuku in place
+                            // — nothing is nested behind it. The "manual"
+                            // fallback row below opens the App-info page and
+                            // keeps its chevron, as does the accessibility row.
+                            showChevron = false,
                             subtitle = when {
                                 unrestricting ->
                                     stringResource(R.string.system_permissions_a11y_restricted_working)

@@ -296,7 +296,12 @@ fun SkillsManagementScreen(
                     SettingsRow(
                         title = skill.name,
                         subtitle = skill.description.takeIf { it.isNotEmpty() }?.let { stripMarkdown(it) },
-                        showChevron = true,
+                        // [ui-redundant-arrows-1204] The row already ends in
+                        // the source badge + enable Switch, so the chevron was
+                        // a third tail mark on a row whose tap opens the detail
+                        // page (the Switch is a separate touch target). The
+                        // skill DETAIL page's file-list arrow is untouched.
+                        showChevron = false,
                         showDivider = index < filteredSkills.size - 1,
                         onClick = { onSkillClick(skill.id) },
                         trailing = {
