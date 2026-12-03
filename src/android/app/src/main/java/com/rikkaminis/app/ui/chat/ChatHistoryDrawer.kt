@@ -555,14 +555,19 @@ private fun DrawerSessionRow(
     val activeSessions by SessionActivityTracker.activeSessions.collectAsState()
     val isActive = session.id in activeSessions
     val badges by SessionBadgeStore.byId.collectAsState()
-    // [T1-badge-render] Restore the PAUSED consumer lost with the stock
-    // SessionListScreen (5faf9411): the badge queue's head decides the icon
-    // overlay. PAUSED wins over the running dot — the two are logically
-    // exclusive (a paused session is not active), and interruption is the
-    // state the user must notice first.
-    val badgePaused =
-        badges[session.id]?.firstOrNull() == SessionBadgeStore.SessionBadgeState.PAUSED
-
+    // [gpt62-chat-state S1] Running > Paused > None.
+    //
+    // The old shape was `if (badgePaused) Pause else if (isActive) dot`, with a
+    // comment claiming the two states are "logically exclusive". They are not:
+    // `isActive` comes from the live tracker and `badgePaused` from a persisted
+    // map that `reconcileInterruptedSessions` writes from a DB tail scan. A
+    // stale PAUSED therefore covered a session that was demonstrably streaming
+    // — and a task that finished still showed paused until the badge was
+    // cleared. Liveness wins because it is measured, not inferred.
+    val indicator = sessionStatusIndicator(
+        isRunning = isActive,
+        isPaused = badges[session.id]?.firstOrNull() == SessionBadgeStore.SessionBadgeState.PAUSED,
+    )
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -584,25 +589,26 @@ private fun DrawerSessionRow(
         // active/paused — idle rows (the vast majority) have zero leading
         // footprint, while active/paused sessions become MORE visible than
         // they were as a corner overlay on the circle.
-        if (badgePaused) {
-            // Semantic badge: interruption must be perceivable without vision,
-            // so it gets a real contentDescription instead of null.
-            Icon(
+        // [gpt62-chat-state S1] The indicator is decided ABOVE (Running >
+        // Paused > None) and rendered HERE, where the old
+        // `if (badgePaused) … else if (isActive)` shape lived. Same slot, same
+        // 8dp/12dp footprint — only the precedence changed, because the two
+        // inputs come from different sources and are not mutually exclusive as
+        // the old comment claimed.
+        when (indicator) {
+            SessionStatusIndicator.PAUSED -> Icon(
                 imageVector = Icons.Filled.Pause,
                 contentDescription = stringResource(R.string.sessionlist_badge_paused),
                 tint = MaterialTheme.colorScheme.tertiary,
                 modifier = Modifier.size(12.dp),
             )
-        } else if (isActive) {
-            Box(
+            SessionStatusIndicator.RUNNING -> Box(
                 modifier = Modifier
                     .size(8.dp)
                     .background(style.color, CircleShape),
             )
+            SessionStatusIndicator.NONE -> Unit
         }
-        // ponytail: 状态标记只在活跃/暂停时条件渲染，空闲行前缘零占用
-        // 天花板: 第三种状态上线后仍只有两个渲染分支
-        // 升级触发: 写侧出现新 SessionBadgeState 值被推入，grep push 即知
 
         Column(modifier = Modifier.weight(1f)) {
             Text(
