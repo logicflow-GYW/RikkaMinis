@@ -91,6 +91,18 @@ object InternalUsageSources {
     const val COMPACT = "compact"
     const val TITLE = "title"
     const val QUICK_TEST = "quick_test"
+
+    /**
+     * [memory-maintenance-batch-1203] Automatic daily-log maintenance.
+     *
+     * Its own source rather than folding into COMPACT: the two spend on
+     * different things (a compaction summary is paid for to continue a
+     * conversation; a maintenance batch is paid for to distill rules), and a
+     * user who sees an unexpected cost must be able to tell which one to turn
+     * off. It is also the only source that can fire without the user sending
+     * a message, so it must be visible on its own row.
+     */
+    const val MEMORY_MAINTENANCE = "memory_maintenance"
 }
 
 /** Per-source rollup shown in the usage page's internal-call section. */

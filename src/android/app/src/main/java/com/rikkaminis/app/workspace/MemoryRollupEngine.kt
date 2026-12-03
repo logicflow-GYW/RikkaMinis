@@ -398,11 +398,21 @@ object MemoryRollupEngine {
 
     // ── Idempotency ──────────────────────────────────────────────────────
 
-    /** Whether the rollup file already contains a section for [dateStr]. */
-    fun hasRollupForDate(rollupFileContent: String, dateStr: String): Boolean {
-        if (rollupFileContent.isBlank()) return false
-        return Regex("""## Rollup ${Regex.escape(dateStr)}(\s|\n|$)""").containsMatchIn(rollupFileContent)
-    }
+    /**
+     * Whether the rollup file already covers [dateStr].
+     *
+     * [memory-maintenance-batch-1203] Coverage is a LEDGER question, not a
+     * heading question. The v2 file records covered dates in a
+     * `<!-- memory-rollup:ledger … -->` block that is never injected into the
+     * prompt, and a legacy file's coverage is recovered from its
+     * `## Rollup <date>` headings — so this delegates to the one parser
+     * ([MemoryRollupDocument.covers]) instead of matching a heading shape
+     * here. A future format change then touches one place, and "already
+     * distilled" cannot silently become "not distilled" (which would re-distil
+     * every old log on the first run after an upgrade).
+     */
+    fun hasRollupForDate(rollupFileContent: String, dateStr: String): Boolean =
+        MemoryRollupDocument.covers(rollupFileContent, dateStr)
 
     // ── Internal ─────────────────────────────────────────────────────────
 

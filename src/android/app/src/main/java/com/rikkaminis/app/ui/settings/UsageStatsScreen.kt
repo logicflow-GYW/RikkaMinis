@@ -366,6 +366,11 @@ private fun internalSourceLabel(source: String): String = when (source) {
     InternalUsageSources.COMPACT -> stringResource(R.string.usage_source_compact)
     InternalUsageSources.TITLE -> stringResource(R.string.usage_source_title)
     InternalUsageSources.QUICK_TEST -> stringResource(R.string.usage_source_quick_test)
+    // [memory-maintenance-batch-1203] Its own row, not folded into compaction:
+    // this is the only source that can spend without the user sending a
+    // message, so "what did maintenance cost me" has to be answerable on its own.
+    InternalUsageSources.MEMORY_MAINTENANCE ->
+        stringResource(R.string.usage_source_memory_maintenance)
     else -> source
 }
 

@@ -201,6 +201,18 @@ class MemoryRepository(private val memoryDir: File) {
     // -- memory_write --
 
     /**
+     * [memory-maintenance-batch-1203] Called after a daily log was appended to.
+     *
+     * The contract is deliberately minimal: this hook only REGISTERS that a
+     * log changed (a cheap local bookkeeping write). It must not call a model
+     * and must not read the whole corpus — the automatic maintenance loop does
+     * that later, when a batch is due. Wired by the app (see MinisApp); null in
+     * tests and in any process without maintenance wiring.
+     */
+    @Volatile
+    var onDailyLogWritten: ((String) -> Unit)? = null
+
+    /**
      * Append a timestamped entry to today's daily log.
      * New entries are prepended (newest first).
      * Returns a success/error message string.
@@ -225,6 +237,11 @@ class MemoryRepository(private val memoryDir: File) {
         return try {
             file.appendText(entry)
             Log.i(TAG, "Memory written to $fileName (${content.length} chars)")
+            // Cheap local registration only — never a model call from a write.
+            // A throw here must not turn a successful write into an error, so
+            // the hook is guarded: the loop's next scan re-observes the file
+            // anyway, this only starts its wait clock sooner.
+            runCatching { onDailyLogWritten?.invoke(fileName) }
             "Memory saved to $fileName (${content.length} chars)"
         } catch (e: Exception) {
             Log.e(TAG, "Failed to write memory", e)
@@ -462,10 +479,21 @@ class MemoryRepository(private val memoryDir: File) {
         if (!rollupFile.exists() || rollupFile.length() == 0L) return null
         val content = try { rollupFile.readText() } catch (_: Exception) { return null }
         if (content.isEmpty()) return null
-        val bytes = content.toByteArray(Charsets.UTF_8)
+        // [memory-maintenance-batch-1203] Inject the RULES BODY, not the file.
+        // The file also carries the coverage ledger (a machine-readable list of
+        // distilled dates) and, in files written before the split, one
+        // `<!-- auto-generated … -->` maintenance comment plus a
+        // `## Rollup <date>` heading per section. All of that is bookkeeping:
+        // it costs prompt bytes on every send and tells the model nothing.
+        // A file that only ever recorded processing history yields null here —
+        // injecting an empty "Memory rollup" header would read as "no rules
+        // exist", which is a different and wrong statement.
+        val rulesBody = com.rikkaminis.app.workspace.MemoryRollupDocument
+            .injectableBody(content) ?: return null
+        val bytes = rulesBody.toByteArray(Charsets.UTF_8)
         // [feat/chat-tuning-panel-b] Cap is user-tunable (KB → bytes here).
         val maxRollupInjectBytes = AgentRuntimeLimitsPrefs.memoryRollupInjectKb() * 1024
-        if (bytes.size <= maxRollupInjectBytes) return content
+        if (bytes.size <= maxRollupInjectBytes) return rulesBody
         // Drop the oldest bytes (keep the tail = newest distilled rules) —
         // after advancing the cut point to a valid UTF-8 boundary so a multi-
         // byte code point split in half never decodes into U+FFFD replacement
