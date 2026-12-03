@@ -592,6 +592,30 @@
     <string name="memory_section_view_less">View less</string>
     <string name="memory_delete_confirm_title">Delete %1$s?</string>
     <string name="memory_delete_confirm_text">This will permanently remove this memory log.</string>
+    <!-- [memory-maintenance-batch-1203] Automatic daily-log maintenance -->
+    <string name="memory_maint_header">Automatic maintenance</string>
+    <string name="memory_maint_footer">Daily logs already on disk are distilled into MEMORY-ROLLUP.md in batches. Nothing is sent anywhere until you turn this on and pick a model. Chat and maintenance never block each other.</string>
+    <string name="memory_maint_ai_title">Send daily logs to a model</string>
+    <string name="memory_maint_ai_subtitle">Off by default. Turning it on consents to this batch of memory content leaving the device for the provider you select below.</string>
+    <string name="memory_maint_primary_title">Maintenance model</string>
+    <string name="memory_maint_primary_none">Not selected</string>
+    <string name="memory_maint_primary_missing">%1$s (no longer available)</string>
+    <string name="memory_maint_primary_subtitle">Used only for memory maintenance — never borrowed from the chat session or the compaction pin.</string>
+    <string name="memory_maint_fallback_title">Fallbacks</string>
+    <string name="memory_maint_fallback_subtitle">Tried in order when the primary reports a rate limit, server error or missing model. Authentication errors are never retried elsewhere.</string>
+    <string name="memory_maint_dialog_title">Pick the maintenance model</string>
+    <string name="memory_maint_dialog_clear">Do not maintain automatically</string>
+    <string name="memory_maint_status_title">Status</string>
+    <string name="memory_maint_status_never">Nothing pending</string>
+    <string name="memory_maint_status_accumulating">Waiting for a full batch (%1$s)</string>
+    <string name="memory_maint_status_running">A batch is running</string>
+    <string name="memory_maint_status_published">Last run published %1$d rule(s)</string>
+    <string name="memory_maint_status_published_plain">Last run published rules</string>
+    <string name="memory_maint_status_waiting">Waiting for a model</string>
+    <string name="memory_maint_status_disabled">AI outbound is off</string>
+    <string name="memory_maint_status_backoff">Backing off after a failure (%1$s)</string>
+    <string name="memory_maint_status_failed">Last run failed (%1$s)</string>
+    <string name="memory_maint_status_budget">Today\'s call budget is spent</string>
     <string name="perm_title">Permissions</string>
     <string name="perm_reset_all">Reset All</string>
     <string name="perm_reset_confirm_title">Reset All Permissions?</string>
@@ -765,6 +789,7 @@
     <string name="usage_source_compact">Compaction summaries</string>
     <string name="usage_source_title">Session titles</string>
     <string name="usage_source_quick_test">Connection probe</string>
+    <string name="usage_source_memory_maintenance">Memory maintenance</string>
     <string name="usage_source_row_title">%1$s · %2$d calls</string>
     <string name="usage_label_total_input">Total Input (incl. Cache)</string>
     <string name="usage_label_output">Output Tokens</string>
@@ -1125,6 +1150,9 @@
 
     <!-- T187 — user-bubble long-press Edit + Exit Edit Mode + Clear Chat dialog -->
     <string name="chat_longpress_edit">Edit</string>
+    <string name="chat_longpress_delete">Delete message</string>
+    <string name="chat_delete_message_title">Delete message</string>
+    <string name="chat_delete_message_body">Delete this message and the reply that follows it? This cannot be undone.</string>
     <string name="chat_edit_exit_button">Exit Edit Mode</string>
     <string name="chat_clear_dialog_body">Remove all messages from this session? Files in workspace, attachments, and offloads are kept.</string>
     <string name="chat_clear_dialog_confirm">Clear</string>

@@ -237,6 +237,7 @@ internal open class InertChatDao : ChatDao {
         emptyList()
     override suspend fun deleteMessages(sessionId: String) {}
     override suspend fun deleteMessagesAfter(sessionId: String, fromSortOrder: Int) {}
+    override suspend fun deleteMessagesByIds(ids: List<String>) {}
     override suspend fun totalMessageCount(): Int = 0
     override suspend fun tokenUsages(sessionId: String): List<String> = emptyList()
     override suspend fun allUsageRecords(): List<UsageRecord> = emptyList()

@@ -89,6 +89,56 @@ class MinisApp : Application(), ImageLoaderFactory {
     val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /**
+     * [memory-maintenance-batch-1203] Last time a maintenance cycle was
+     * started. The foreground hook fires on every resume (including config
+     * changes), so a cycle is started at most once per [MAINTENANCE_MIN_GAP_MS];
+     * the loop's own policy then decides whether it actually does anything.
+     */
+    @Volatile private var lastMaintenanceStartMs = 0L
+
+    private companion object {
+        /**
+         * Minimum gap between maintenance starts. Five minutes is long enough
+         * that a user flipping between apps cannot start a cycle per resume,
+         * and short enough that a foreground session of any length gets one.
+         * The trigger policy — not this gap — decides whether work exists.
+         */
+        const val MAINTENANCE_MIN_GAP_MS = 5L * 60L * 1000L
+    }
+
+    /**
+     * Start one automatic maintenance cycle if the loop could plausibly have
+     * work. Cheap checks only (a prefs read plus a clock comparison) — the
+     * expensive observation happens inside the cycle, on the IO scope, and the
+     * cycle itself is idempotent and serialized by its own lock.
+     */
+    fun runMemoryMaintenanceIfDue() {
+        val now = System.currentTimeMillis()
+        if (now - lastMaintenanceStartMs < MAINTENANCE_MIN_GAP_MS) return
+        lastMaintenanceStartMs = now
+        applicationScope.launch {
+            try {
+                val memoryDir = java.io.File(filesDir, "minis-global/memory")
+                val runner = com.rikkaminis.app.workspace.MemoryMaintenanceHost.runner(
+                    context = this@MinisApp,
+                    memoryDir = memoryDir,
+                    providerRepository = providerRepository,
+                    chatDao = chatRepository.dao,
+                )
+                com.rikkaminis.app.workspace.MemoryMaintenanceHost.syncConfig(runner)
+                runner.runOnce()
+            } catch (t: Throwable) {
+                // A maintenance failure must never surface as an app crash: the
+                // loop records its own state, and this is the last-resort net.
+                com.rikkaminis.app.logging.AppLogger.warning(
+                    "MemoryMaintenance",
+                    "cycle failed: ${t.message}",
+                )
+            }
+        }
+    }
+
+    /**
      * [T-android-downgrade-compat] Outcome of the pre-Room database check in
      * [onCreate]. Probed here and read in MainActivity so the UI can tell a
      * recoverable "your data is newer than this build" state apart from a
@@ -619,6 +669,13 @@ class MinisApp : Application(), ImageLoaderFactory {
         providerRepository = ProviderRepository(this)
         envVarRepository = EnvVarRepository(this)
         memoryRepository = MemoryRepository(java.io.File(filesDir, "minis-global/memory"))
+        // [memory-maintenance-batch-1203] Every daily-log write starts the
+        // loop's wait clock (the cheapest possible registration: it only stamps
+        // "there is pending work since T"). The model call — if any — happens
+        // later, on the maintenance loop's own schedule, never inline here.
+        memoryRepository.onDailyLogWritten = {
+            com.rikkaminis.app.workspace.MemoryMaintenanceHost.noteDailyLogWritten()
+        }
 
         webAppShortcutRepository = WebAppShortcutRepository(database.webAppShortcutDao())
 
@@ -1154,6 +1211,14 @@ class MinisApp : Application(), ImageLoaderFactory {
                 }
             }
             override fun onActivityResumed(activity: Activity) {
+                // [memory-maintenance-batch-1203] Reliable execution
+                // opportunity: every return to the app. The loop's own trigger
+                // policy decides whether anything is due (thresholds, wait
+                // window, backoff, budget), and this call is a cheap no-op when
+                // nothing is. Deliberately NOT a scheduler: the task contract
+                // allows "run at an existing reliable opportunity" and forbids
+                // claiming cold-background precision this batch cannot verify.
+                runMemoryMaintenanceIfDue()
                 // T-android-crash-freq-share: if checkAtLaunch flagged a
                 // recent burst, show the share-logs dialog on the first
                 // Activity that resumes. One-shot — clears the pending

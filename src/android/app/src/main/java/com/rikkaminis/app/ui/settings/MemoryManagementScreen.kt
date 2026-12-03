@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -20,6 +21,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.AlertDialog
@@ -219,6 +221,14 @@ fun MemoryManagementScreen(
             }
             Spacer(modifier = Modifier.height(16.dp))
         }
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        // [memory-maintenance-batch-1203] Automatic maintenance: consent,
+        // model choice and honest status. Placed BELOW the file list so the
+        // page still opens on the thing the user came for (their files), and
+        // the consent switch is not something a stray tap turns on.
+        MemoryMaintenanceSection(memoryRepository = memoryRepository)
 
         Spacer(modifier = Modifier.height(16.dp))
     }
@@ -568,6 +578,322 @@ fun MemoryFileEditScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                 )
+            }
+        }
+    }
+}
+
+// ── [memory-maintenance-batch-1203] Automatic maintenance section ─────────
+
+/**
+ * Consent, model choice and status for the automatic daily-log maintenance
+ * loop.
+ *
+ * Three deliberate shapes:
+ *
+ *  - the AI switch is the CONSENT, so it is off by default and its subtitle
+ *    says what turning it on means (memory content leaves the device for the
+ *    selected provider);
+ *  - the model row never offers "follow the session": a user who has not
+ *    picked a maintenance model gets `Not selected`, and the loop reports
+ *    `waiting-model` instead of quietly borrowing the chat or compaction model;
+ *  - the status row is read from the loop's own state file, so "why is it not
+ *    doing anything" has an answer on screen (accumulating / waiting for a
+ *    model / backing off / budget spent) rather than only in logcat.
+ */
+@Composable
+private fun MemoryMaintenanceSection(memoryRepository: MemoryRepository) {
+    val context = LocalContext.current
+    val app = context.applicationContext as? com.rikkaminis.app.MinisApp
+
+    var aiEnabled by remember {
+        mutableStateOf(com.rikkaminis.app.data.AgentRuntimeLimitsPrefs.memoryMaintenanceAiEnabled())
+    }
+    var primaryId by remember {
+        mutableStateOf(com.rikkaminis.app.data.AgentRuntimeLimitsPrefs.memoryMaintenancePrimaryEntryId())
+    }
+    var fallbackIds by remember {
+        mutableStateOf(com.rikkaminis.app.data.AgentRuntimeLimitsPrefs.memoryMaintenanceFallbackEntryIds())
+    }
+    var showPicker by remember { mutableStateOf(false) }
+    var status by remember { mutableStateOf<com.rikkaminis.app.workspace.MemoryMaintenanceModel.State?>(null) }
+
+    // Re-read when someone else writes these keys (minis-config set, a backup
+    // restore). The listener is bound to a name and registered inside the
+    // effect, the same shape ModelGroupsScreen uses — SharedPreferencesImpl
+    // holds listeners weakly, so an inline lambda would be collected and the
+    // row would keep rendering the value captured at open time.
+    DisposableEffect(context) {
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == null ||
+                key == com.rikkaminis.app.data.AgentRuntimeLimitsPrefs.KEY_MEMORY_MAINT_AI_ENABLED ||
+                key == com.rikkaminis.app.data.AgentRuntimeLimitsPrefs.KEY_MEMORY_MAINT_PRIMARY_ENTRY_ID ||
+                key == com.rikkaminis.app.data.AgentRuntimeLimitsPrefs.KEY_MEMORY_MAINT_FALLBACK_IDS
+            ) {
+                // Prime first, then read: the getters return @Volatile caches
+                // and listener order between this screen and the prefs object's
+                // own self-sync listener is unspecified.
+                com.rikkaminis.app.data.AgentRuntimeLimitsPrefs.prime(context.applicationContext)
+                aiEnabled = com.rikkaminis.app.data.AgentRuntimeLimitsPrefs.memoryMaintenanceAiEnabled()
+                primaryId = com.rikkaminis.app.data.AgentRuntimeLimitsPrefs.memoryMaintenancePrimaryEntryId()
+                fallbackIds = com.rikkaminis.app.data.AgentRuntimeLimitsPrefs.memoryMaintenanceFallbackEntryIds()
+            }
+        }
+        val prefs = context.applicationContext.getSharedPreferences(
+            com.rikkaminis.app.data.AgentRuntimeLimitsPrefs.PREFS,
+            android.content.Context.MODE_PRIVATE,
+        )
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+
+    // Choices come from the live provider config so a model added or removed in
+    // this session is reflected; the loop resolves ids against the same list.
+    val choices = remember(app) {
+        val config = app?.providerRepository?.config?.value
+        config?.modelEntries?.mapNotNull { entry ->
+            val inst = config.instances.firstOrNull { it.id == entry.providerInstanceId }
+                ?: return@mapNotNull null
+            MaintenanceModelChoice(
+                entryId = entry.id,
+                displayName = entry.model.displayName,
+                providerLabel = inst.label.ifEmpty { entry.model.provider },
+            )
+        }.orEmpty()
+    }
+
+    // Status is file-backed; read it off the composition thread and refresh on
+    // entry (the screen is short-lived, so one read is enough).
+    LaunchedEffect(memoryRepository, aiEnabled) {
+        status = withContext(Dispatchers.IO) {
+            val dir = memoryRepository.memoryDirectory()
+            val file = com.rikkaminis.app.workspace.MemoryMaintenanceHost.stateFile(dir)
+            runCatching {
+                com.rikkaminis.app.workspace.MemoryMaintenanceStore
+                    .decode(file.readText()).state
+            }.getOrNull()
+        }
+    }
+
+    val known = choices.map { it.entryId }.toSet()
+    val primaryChoice = choices.firstOrNull { it.entryId == primaryId }
+
+    SettingsSection(
+        header = stringResource(R.string.memory_maint_header),
+        footer = stringResource(R.string.memory_maint_footer),
+    ) {
+        SettingsSwitchRow(
+            title = stringResource(R.string.memory_maint_ai_title),
+            subtitle = stringResource(R.string.memory_maint_ai_subtitle),
+            checked = aiEnabled,
+            onCheckedChange = { on ->
+                aiEnabled = on
+                com.rikkaminis.app.data.AgentRuntimeLimitsPrefs.save(
+                    context, memoryMaintenanceAiEnabled = on,
+                )
+            },
+        )
+        SettingsValueRow(
+            title = stringResource(R.string.memory_maint_primary_title),
+            value = when {
+                primaryId.isBlank() -> stringResource(R.string.memory_maint_primary_none)
+                primaryChoice != null -> primaryChoice.displayName
+                else -> stringResource(R.string.memory_maint_primary_missing, primaryId.take(8))
+            },
+            subtitle = stringResource(R.string.memory_maint_primary_subtitle),
+            onClick = { showPicker = true },
+        )
+        val fallbackLabel = fallbackIds
+            .mapNotNull { id -> choices.firstOrNull { it.entryId == id }?.displayName }
+            .joinToString(" → ")
+        SettingsValueRow(
+            title = stringResource(R.string.memory_maint_fallback_title),
+            value = fallbackLabel.ifEmpty { "—" },
+            subtitle = stringResource(R.string.memory_maint_fallback_subtitle),
+            onClick = { showPicker = true },
+            showDivider = status != null,
+        )
+        status?.let { st ->
+            SettingsValueRow(
+                title = stringResource(R.string.memory_maint_status_title),
+                value = maintenanceStatusLabel(st),
+                onClick = null,
+                showDivider = false,
+            )
+        }
+    }
+
+    if (showPicker) {
+        MaintenanceModelPickerDialog(
+            primaryId = primaryId,
+            fallbackIds = fallbackIds,
+            choices = choices,
+            stalePrimary = primaryId.isNotBlank() && primaryId !in known,
+            onDismiss = { showPicker = false },
+            onPickPrimary = { id ->
+                primaryId = id
+                com.rikkaminis.app.data.AgentRuntimeLimitsPrefs.save(
+                    context, memoryMaintenancePrimaryEntryId = id,
+                )
+                showPicker = false
+            },
+            onToggleFallback = { id ->
+                val next = if (id in fallbackIds) fallbackIds - id else fallbackIds + id
+                fallbackIds = next
+                com.rikkaminis.app.data.AgentRuntimeLimitsPrefs.save(
+                    context, memoryMaintenanceFallbackEntryIds = next,
+                )
+            },
+        )
+    }
+}
+
+/** One pickable model entry for the maintenance picker. */
+internal data class MaintenanceModelChoice(
+    val entryId: String,
+    val displayName: String,
+    val providerLabel: String,
+)
+
+/** Status text for one loop state — every state is visible, none is silent. */
+@Composable
+private fun maintenanceStatusLabel(state: com.rikkaminis.app.workspace.MemoryMaintenanceModel.State): String =
+    when (state.lastStatus) {
+        // The rule count is not persisted (the file owns the text), so the row
+        // reports the fact without inventing a number.
+        com.rikkaminis.app.workspace.MemoryMaintenanceModel.STATUS_PUBLISHED ->
+            stringResource(R.string.memory_maint_status_published_plain)
+        com.rikkaminis.app.workspace.MemoryMaintenanceModel.STATUS_ACCUMULATING ->
+            stringResource(R.string.memory_maint_status_accumulating, state.lastError.ifBlank { "—" })
+        com.rikkaminis.app.workspace.MemoryMaintenanceModel.STATUS_RUNNING ->
+            stringResource(R.string.memory_maint_status_running)
+        com.rikkaminis.app.workspace.MemoryMaintenanceModel.STATUS_WAITING_MODEL ->
+            stringResource(R.string.memory_maint_status_waiting)
+        com.rikkaminis.app.workspace.MemoryMaintenanceModel.STATUS_DISABLED ->
+            stringResource(R.string.memory_maint_status_disabled)
+        com.rikkaminis.app.workspace.MemoryMaintenanceModel.STATUS_BACKOFF ->
+            stringResource(R.string.memory_maint_status_backoff, state.lastError.ifBlank { "—" })
+        com.rikkaminis.app.workspace.MemoryMaintenanceModel.STATUS_BUDGET ->
+            stringResource(R.string.memory_maint_status_budget)
+        com.rikkaminis.app.workspace.MemoryMaintenanceModel.STATUS_FAILED ->
+            stringResource(R.string.memory_maint_status_failed, state.lastError.ifBlank { "—" })
+        else -> stringResource(R.string.memory_maint_status_never)
+    }
+
+/**
+ * Picker for the maintenance primary + fallbacks.
+ *
+ * Primary is a single choice with an explicit "do not maintain automatically"
+ * row (which clears the id rather than picking some default). Fallbacks are
+ * toggles — order is the order they were added, which is what the loop walks.
+ */
+@Composable
+private fun MaintenanceModelPickerDialog(
+    primaryId: String,
+    fallbackIds: List<String>,
+    choices: List<MaintenanceModelChoice>,
+    stalePrimary: Boolean,
+    onDismiss: () -> Unit,
+    onPickPrimary: (String) -> Unit,
+    onToggleFallback: (String) -> Unit,
+) {
+    var query by remember { mutableStateOf("") }
+    val filtered = if (query.isBlank()) {
+        choices
+    } else {
+        choices.filter {
+            it.displayName.contains(query, ignoreCase = true) ||
+                it.providerLabel.contains(query, ignoreCase = true)
+        }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.memory_maint_dialog_title)) },
+        text = {
+            Column {
+                androidx.compose.material3.OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                androidx.compose.foundation.lazy.LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp),
+                ) {
+                    item(key = "clear") {
+                        PickerRow(
+                            title = stringResource(R.string.memory_maint_dialog_clear),
+                            subtitle = null,
+                            trailing = if (primaryId.isBlank()) "✓" else "",
+                            onClick = { onPickPrimary("") },
+                        )
+                    }
+                    if (stalePrimary) {
+                        item(key = "stale") {
+                            PickerRow(
+                                title = stringResource(R.string.memory_maint_primary_missing, primaryId.take(8)),
+                                subtitle = null,
+                                trailing = "✓",
+                                onClick = { onPickPrimary(primaryId) },
+                            )
+                        }
+                    }
+                    items(filtered.size) { index ->
+                        val choice = filtered[index]
+                        PickerRow(
+                            title = choice.displayName,
+                            subtitle = choice.providerLabel,
+                            trailing = when {
+                                choice.entryId == primaryId -> "✓"
+                                choice.entryId in fallbackIds -> "＋"
+                                else -> ""
+                            },
+                            onClick = { onPickPrimary(choice.entryId) },
+                            onLongClick = { onToggleFallback(choice.entryId) },
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("OK") }
+        },
+    )
+}
+
+@Composable
+private fun PickerRow(
+    title: String,
+    subtitle: String?,
+    trailing: String,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            if (subtitle != null) {
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        if (trailing.isNotEmpty()) {
+            Text(trailing, style = MaterialTheme.typography.bodyLarge)
+        }
+        if (onLongClick != null) {
+            IconButton(onClick = onLongClick) {
+                Icon(Icons.Filled.Add, contentDescription = null)
             }
         }
     }

@@ -7,6 +7,7 @@ import androidx.room.MapInfo
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.RawQuery
+import androidx.room.Transaction
 import androidx.sqlite.db.SupportSQLiteQuery
 import kotlinx.coroutines.flow.Flow
 
@@ -164,6 +165,23 @@ interface ChatDao {
     // All 6 production call sites already pass sort_order semantics.
     @Query("DELETE FROM messages WHERE session_id = :sessionId AND sort_order >= :fromSortOrder")
     suspend fun deleteMessagesAfter(sessionId: String, fromSortOrder: Int)
+
+    /**
+     * [T-android-delete-user-message] Delete specific rows by primary key.
+     *
+     * The single-turn delete removes one USER row plus the ASSISTANT rows that
+     * answer it. A `sort_order` range would express the same cut, but the ids
+     * come from the UI list the user actually acted on — keying on them keeps
+     * the statement honest about WHAT was shown as deleted, and a stale id
+     * deletes nothing instead of swallowing a neighbouring row.
+     */
+    @Query("DELETE FROM messages WHERE id IN (:ids)")
+    suspend fun deleteMessagesByIds(ids: List<String>)
+
+    @Transaction
+    suspend fun deleteMessagesByIdsChunked(ids: List<String>) {
+        chunkedIds(ids).forEach { deleteMessagesByIds(it) }
+    }
 
     @Query("SELECT COUNT(*) FROM messages")
     suspend fun totalMessageCount(): Int

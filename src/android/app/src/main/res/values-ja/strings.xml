@@ -765,6 +765,9 @@
 
     <!-- T187 — user-bubble long-press Edit + Exit Edit + Clear Chat dialog -->
     <string name="chat_longpress_edit">編集</string>
+    <string name="chat_longpress_delete">メッセージを削除</string>
+    <string name="chat_delete_message_title">メッセージを削除</string>
+    <string name="chat_delete_message_body">このメッセージとそれに続く返信を削除しますか？この操作は元に戻せません。</string>
     <string name="chat_edit_exit_button">編集モードを終了</string>
     <string name="chat_clear_dialog_body">このセッションのすべてのメッセージを削除しますか？ワークスペースのファイル、添付ファイル、オフロードは保持されます。</string>
     <string name="chat_clear_dialog_confirm">クリア</string>
@@ -1780,4 +1783,28 @@
     <string name="runtime_limits_model_service_accept_desc">端末のモデルサービスが受付を確認するまでの待機上限です。キュー、ネットワーク応答、生成時間は含みません。新しいリクエストのみ対象です。</string>
     <string name="runtime_limits_seconds_value">%1$d 秒</string>
     <string name="model_service_not_accepted">端末のモデルサービスが %1$d 秒以内に受付を確認しませんでした。リクエストを停止しました。手動で再試行してください。</string>
+    <string name="memory_maint_header">自動メンテナンス</string>
+    <string name="memory_maint_footer">保存済みの日次ログをバッチ単位で MEMORY-ROLLUP.md に蒸留します。これをオンにしてモデルを選ぶまで何も送信されません。チャットとメンテナンスは互いにブロックしません。</string>
+    <string name="memory_maint_ai_title">日次ログをモデルへ送信</string>
+    <string name="memory_maint_ai_subtitle">既定はオフです。オンにすると、この記憶内容の一部が以下で選んだプロバイダーへ端末外に送信されることに同意したことになります。</string>
+    <string name="memory_maint_primary_title">メンテナンス用モデル</string>
+    <string name="memory_maint_primary_none">未選択</string>
+    <string name="memory_maint_primary_missing">%1$s（利用できません）</string>
+    <string name="memory_maint_primary_subtitle">記憶のメンテナンス専用です。チャットセッションや圧縮ピンから借用することはありません。</string>
+    <string name="memory_maint_fallback_title">フォールバック</string>
+    <string name="memory_maint_fallback_subtitle">プライマリがレート制限・サーバーエラー・モデル不在を報告したときに順番に試します。認証エラーは他のモデルで再試行しません。</string>
+    <string name="memory_maint_dialog_title">メンテナンス用モデルを選択</string>
+    <string name="memory_maint_dialog_clear">自動メンテナンスしない</string>
+    <string name="memory_maint_status_title">状態</string>
+    <string name="memory_maint_status_never">保留中の項目なし</string>
+    <string name="memory_maint_status_accumulating">バッチが溜まるのを待機中（%1$s）</string>
+    <string name="memory_maint_status_running">バッチ実行中</string>
+    <string name="memory_maint_status_published">前回の実行で %1$d 件のルールを公開しました</string>
+    <string name="memory_maint_status_published_plain">前回の実行でルールを公開しました</string>
+    <string name="memory_maint_status_waiting">モデル待ち</string>
+    <string name="memory_maint_status_disabled">AI の外部送信がオフです</string>
+    <string name="memory_maint_status_backoff">エラー後の待機中（%1$s）</string>
+    <string name="memory_maint_status_failed">前回の実行が失敗しました（%1$s）</string>
+    <string name="memory_maint_status_budget">本日の呼び出し予算を使い切りました</string>
+    <string name="usage_source_memory_maintenance">記憶メンテナンス</string>
 </resources>

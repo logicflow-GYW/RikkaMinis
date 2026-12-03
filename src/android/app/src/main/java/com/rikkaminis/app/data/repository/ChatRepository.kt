@@ -664,6 +664,36 @@ class ChatRepository(
         dao.deleteMessagesAfter(sessionId, fromSortOrder)
 
     /**
+     * [T-android-delete-user-message] Delete specific message rows and keep the
+     * drawer preview honest.
+     *
+     * Distinct from [deleteMessagesAfter], which is a REWIND: this leaves every
+     * row outside [ids] in place, so the turns after the deleted one survive.
+     * The preview therefore has to be recomputed from the NEW tail — the old
+     * value may have described a row that no longer exists (deleting the last
+     * turn of a session), and `sessions.last_message` is what the session list
+     * renders.
+     *
+     * Returns the owning session id, or null when [ids] resolved to nothing
+     * (already deleted / never persisted — e.g. a UI-only bubble).
+     */
+    suspend fun deleteMessageRows(ids: List<String>): String? {
+        if (ids.isEmpty()) return null
+        val sessionId = dao.sessionIdOf(ids.first()) ?: return null
+        dao.deleteMessagesByIdsChunked(ids)
+        refreshTailPreviewAfterDelete(sessionId)
+        return sessionId
+    }
+
+    /** Re-derive the preview without replacing a surviving non-previewable tail with null. */
+    private suspend fun refreshTailPreviewAfterDelete(sessionId: String) {
+        val tail = dao.lastMessageParts(sessionId)
+        val preview = tail?.let { extractTextPreview(it) }
+        if (tail != null && preview == null) return
+        dao.updateLastMessage(sessionId, preview, System.currentTimeMillis())
+    }
+
+    /**
      * Rewrite a single message row's parts_json in place. Used by
      * [com.rikkaminis.app.ui.chat.ChatViewModel.rerunFromToolBlock]'s block-
      * boundary cut to trim the kept assistant row to the parts before the

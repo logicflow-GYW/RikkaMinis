@@ -15,10 +15,14 @@ import kotlinx.coroutines.CancellationException
  * hunt for `insertInternalUsageEvent` scattered across the tree. Adding a fourth
  * call site means adding a fourth `record(...)` line, not a fourth schema write.
  *
- * Call sites today (all three `ProviderExecutionGateway.send` consumers):
+ * Call sites today (all four `ProviderExecutionGateway.send` consumers):
  * - [com.rikkaminis.app.conversation.CompactOrchestration] — compaction summary
  * - ChatPromptAndTools — session title (auto + manual regenerate share this path)
  * - QuickTestSheet — the provider connection probe (TEXT route)
+ * - [com.rikkaminis.app.workspace.MemoryMaintenanceHost] — automatic daily-log
+ *   maintenance. Its own source id because it is the only one that can spend
+ *   without the user sending a message: a user who sees an unexpected cost has
+ *   to be able to tell which feature to turn off.
  *
  * Failure policy: a ledger write must never break the call it is accounting for.
  * A failed insert is logged and swallowed (the tokens are spent either way; the

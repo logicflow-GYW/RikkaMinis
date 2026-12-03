@@ -517,6 +517,11 @@ fun ChatScreen(
     // and the history-drawer footer (replaces the old inline submenu).
     var showExportFormatSheet by remember { mutableStateOf(false) }
     var showClearChatDialog by remember { mutableStateOf(false) }
+    // [T-android-delete-user-message] Two-step delete: the long-press item
+    // only arms this dialog; the row leaves the transcript when the user
+    // confirms. Holds the message id, not the message — the list can re-emit
+    // between the tap and the confirm.
+    var pendingDeleteMessageId by remember { mutableStateOf<String?>(null) }
     // [T-android-enhanced-cache] First-enable confirmation dialog visibility.
     var showEnhancedCacheDialog by remember { mutableStateOf(false) }
 
@@ -1909,6 +1914,7 @@ fun ChatScreen(
     val anyOverlayOpen = showModelPicker || showThinkingLevelSheet ||
         showInputHistorySheet || showSkillsSheet || showMcpsSheet ||
         showTokenUsageSheet || showExportFormatSheet || showClearChatDialog ||
+        pendingDeleteMessageId != null ||
         showEnhancedCacheDialog || showContextExhaustedDialog ||
         showMemorySheet || showBrowserSheet ||
         selectedToolDetailId != null || processMessageId != null || editingSession != null ||
@@ -4258,6 +4264,14 @@ fun ChatScreen(
                                 onWithdraw = if (item.message.isQueued) {
                                     { safeMutate { viewModel.withdrawQueuedMessage(item.message.id) } }
                                 } else null,
+                                // [T-android-delete-user-message] Queued bubbles
+                                // are withdrawn (above), not deleted — they have
+                                // no persisted row yet. Streaming gates it for
+                                // the same reason Retry/Edit do: the live
+                                // assistant row IS the tail being written.
+                                onDelete = if (isStreaming || item.message.isQueued) null else ({
+                                    pendingDeleteMessageId = item.message.id
+                                }),
                                 onPreviewFile = { uri, name ->
                                     // T150: turn the persisted file:// URI back
                                     // into a FileItem and hand off to the host
@@ -4835,6 +4849,24 @@ fun ChatScreen(
                         // the user pasted/dictated inside the 150 ms burst window.
                         viewModel.requestComposerCommand(ComposerCommand.Clear)
                         showClearChatDialog = false
+                    },
+                )
+            }
+            // [T-android-delete-user-message] Deleting a turn is destructive and
+            // irreversible (the rows are gone; the workspace files and
+            // attachments they referenced are NOT touched — same preservation
+            // contract as Clear Chat), so it confirms first.
+            pendingDeleteMessageId?.let { deleteId ->
+                MinisAlertDialog(
+                    onDismissRequest = { pendingDeleteMessageId = null },
+                    title = stringResource(R.string.chat_delete_message_title),
+                    text = stringResource(R.string.chat_delete_message_body),
+                    confirmText = stringResource(R.string.common_delete),
+                    isDestructive = true,
+                    onConfirm = {
+                        val target = deleteId
+                        pendingDeleteMessageId = null
+                        coroutineScope.launch { viewModel.deleteUserTurn(target) }
                     },
                 )
             }
