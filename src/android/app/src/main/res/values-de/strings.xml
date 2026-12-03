@@ -765,6 +765,9 @@
 
     <!-- T187 — user-bubble long-press Edit + Exit Edit + Clear Chat dialog -->
     <string name="chat_longpress_edit">Bearbeiten</string>
+    <string name="chat_longpress_delete">Nachricht löschen</string>
+    <string name="chat_delete_message_title">Nachricht löschen</string>
+    <string name="chat_delete_message_body">Diese Nachricht und die zugehörige Antwort löschen? Das kann nicht rückgängig gemacht werden.</string>
     <string name="chat_edit_exit_button">Bearbeitung beenden</string>
     <string name="chat_clear_dialog_body">Alle Nachrichten dieser Sitzung entfernen? Dateien im Arbeitsbereich, Anhänge und Auslagerungen bleiben erhalten.</string>
     <string name="chat_clear_dialog_confirm">Löschen</string>

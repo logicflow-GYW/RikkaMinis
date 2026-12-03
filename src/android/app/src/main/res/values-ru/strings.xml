@@ -870,6 +870,9 @@
     <string name="add_models_to_group_all_in_group">Все модели уже в этой группе.</string>
     <string name="add_models_to_group_no_match">Подходящие модели не найдены.</string>
     <string name="chat_longpress_edit">Изменить</string>
+    <string name="chat_longpress_delete">Удалить сообщение</string>
+    <string name="chat_delete_message_title">Удалить сообщение</string>
+    <string name="chat_delete_message_body">Удалить это сообщение и ответ на него? Это действие нельзя отменить.</string>
     <string name="chat_edit_exit_button">Выйти из режима редактирования</string>
     <string name="chat_clear_dialog_body">Удалить все сообщения из этой сессии? Файлы в рабочей области, вложения и выгрузки сохранятся.</string>
     <string name="chat_clear_dialog_confirm">Очистить</string>

@@ -765,6 +765,9 @@
 
     <!-- T187 — user-bubble long-press Edit + Exit Edit + Clear Chat dialog -->
     <string name="chat_longpress_edit">編集</string>
+    <string name="chat_longpress_delete">メッセージを削除</string>
+    <string name="chat_delete_message_title">メッセージを削除</string>
+    <string name="chat_delete_message_body">このメッセージとそれに続く返信を削除しますか？この操作は元に戻せません。</string>
     <string name="chat_edit_exit_button">編集モードを終了</string>
     <string name="chat_clear_dialog_body">このセッションのすべてのメッセージを削除しますか？ワークスペースのファイル、添付ファイル、オフロードは保持されます。</string>
     <string name="chat_clear_dialog_confirm">クリア</string>
