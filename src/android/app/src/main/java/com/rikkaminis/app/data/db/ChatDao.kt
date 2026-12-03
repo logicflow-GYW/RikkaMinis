@@ -7,6 +7,7 @@ import androidx.room.MapInfo
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.RawQuery
+import androidx.room.Transaction
 import androidx.sqlite.db.SupportSQLiteQuery
 import kotlinx.coroutines.flow.Flow
 
@@ -176,6 +177,11 @@ interface ChatDao {
      */
     @Query("DELETE FROM messages WHERE id IN (:ids)")
     suspend fun deleteMessagesByIds(ids: List<String>)
+
+    @Transaction
+    suspend fun deleteMessagesByIdsChunked(ids: List<String>) {
+        chunkedIds(ids).forEach { deleteMessagesByIds(it) }
+    }
 
     @Query("SELECT COUNT(*) FROM messages")
     suspend fun totalMessageCount(): Int

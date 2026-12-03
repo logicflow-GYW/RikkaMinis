@@ -2,6 +2,7 @@ package com.rikkaminis.app.data.repository
 
 import com.rikkaminis.app.data.db.ChatDao
 import com.rikkaminis.app.data.db.MessageEntity
+import com.rikkaminis.app.data.db.chunkedIds
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -43,12 +44,48 @@ class ChatDeleteMessageRowsTest {
             ids.forEach { rows.remove(it) }
         }
 
+        override suspend fun deleteMessagesByIdsChunked(ids: List<String>) {
+            chunkedIds(ids).forEach { deleteMessagesByIds(it) }
+        }
+
         override suspend fun lastMessageParts(sessionId: String): String? =
             rows.values.filter { it.sessionId == sessionId }.maxByOrNull { it.sortOrder }?.partsJson
 
         override suspend fun updateLastMessage(id: String, preview: String?, updatedAt: Long) {
             lastMessageWrites.add(id to preview)
         }
+    }
+
+    @Test
+    fun `non-previewable surviving tail does not erase the good drawer preview`() = runTest {
+        val dao = DeleteDao().apply {
+            add("u0", "s1", "user", 0, "older turn")
+            add("a0", "s1", "assistant", 1, "older answer")
+            rows["tail"] = MessageEntity(
+                id = "tail", sessionId = "s1", role = "user",
+                partsJson = """[{"type":"toolResult","value":{"content":"x"}}]""",
+                createdAt = 2, sortOrder = 2,
+            )
+        }
+        val repo = ChatRepository(dao)
+
+        repo.deleteMessageRows(listOf("u0", "a0"))
+
+        assertEquals(setOf("tail"), dao.rows.keys)
+        assertTrue("do not erase the old preview for a live non-previewable tail", dao.lastMessageWrites.isEmpty())
+    }
+
+    @Test
+    fun `large turn ids use bounded SQL delete chunks`() = runTest {
+        val dao = DeleteDao()
+        repeat(1001) { i -> dao.add("id$i", "s1", if (i % 2 == 0) "user" else "assistant", i, "x") }
+        val repo = ChatRepository(dao)
+
+        repo.deleteMessageRows(dao.rows.keys.toList())
+
+        assertEquals(listOf(900, 101), dao.deletedBatches.map { it.size })
+        assertTrue(dao.rows.isEmpty())
+        assertEquals("s1" to null, dao.lastMessageWrites.single())
     }
 
     @Test

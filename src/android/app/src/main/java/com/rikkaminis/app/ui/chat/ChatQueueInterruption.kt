@@ -219,22 +219,22 @@ internal suspend fun ChatViewModel.deleteUserTurn(messageId: String) {
     val keptLastReal = kept.lastOrNull { !it.isQueued }?.id
     val touchedTail = lastReal != null && keptLastReal != lastReal
 
-    // Editing state points at a row that may be leaving. Drop it first so the
-    // next send cannot consume a prefill for a message that no longer exists.
+    chatRepository.deleteMessageRows(doomedIds)
     if (_editingMessageId.value == messageId) cancelEdit()
+    revokeMemoryWritesInDeletedMessages(messages.filter { msg ->
+        val sources = msg.sourceDbIds.ifEmpty { listOf(msg.id) }
+        sources.any { it in doomed }
+    })
 
+    // Publish the rewritten UI only after the transactional DB delete succeeds.
+    // Otherwise a SQLite bind/IO exception leaves the old rows on disk while
+    // the visible transcript and memory-write revocations have already moved.
     _messages.value = kept
     if (_streamingById.value.isNotEmpty()) {
         val keptIds = kept.mapTo(mutableSetOf()) { it.id }
         retainStreamFlushStates(keptIds)
         _streamingById.value = _streamingById.value.filterKeys { it in keptIds }
     }
-    revokeMemoryWritesInDeletedMessages(messages.filter { msg ->
-        val sources = msg.sourceDbIds.ifEmpty { listOf(msg.id) }
-        sources.any { it in doomed }
-    })
-
-    chatRepository.deleteMessageRows(doomedIds)
 
     // Rebuild history from disk — the same contract every other transcript
     // rewrite keeps, so `agentHistory` never describes rows that are gone.
