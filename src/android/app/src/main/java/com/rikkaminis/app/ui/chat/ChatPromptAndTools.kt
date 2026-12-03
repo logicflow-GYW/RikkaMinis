@@ -960,15 +960,42 @@ internal suspend fun ChatViewModel.executeConversationHistoryTool(argsJson: Stri
 
 // [T6-rollup] On-demand memory rollup: distills the previous day's daily
 // log into MEMORY-ROLLUP.md. Uses the same memory dir as the repository.
-internal fun ChatViewModel.executeMemoryRollupTool(): ToolExecutionResult {
+//
+// [memory-maintenance-batch-1203] Now `suspend`: the rollup shares ONE lock
+// and ONE coverage ledger with the automatic maintenance loop, so a manual
+// call and a scheduled batch can never interleave, and the answer must say
+// which of the loop's states it ended in (completed / queued / waiting /
+// failed) instead of a bare success boolean. The memory switch gate is
+// unchanged and still checked FIRST, before anything touches the disk.
+internal suspend fun ChatViewModel.executeMemoryRollupTool(): ToolExecutionResult {
     val repo = memoryRepository ?: return ToolExecutionResult("Error: Memory not available", false)
     // [fix/da1020-memory-gate-provider-fields] Same gate as memory_write
     // (below): a session with /memory off must not let a rollup call write
     // MEMORY-ROLLUP.md. Covers both dispatch sites (main loop + sub-agent
     // loop) — they share this single wrapper.
-    return com.rikkaminis.app.ui.chat.executeMemoryRollupTool(repo, _memoryEnabled.value) { record ->
-        _memoryToolRecords.value = _memoryToolRecords.value + record
-    }
+    // The loop's wiring needs the app singletons (provider repository, state
+    // file location). A ViewModel built without them (tests, previews) simply
+    // passes null and the executor keeps the legacy path — never a silent
+    // second writer, just the pre-existing behaviour.
+    val app = context.applicationContext as? com.rikkaminis.app.MinisApp
+    val maintenance: (suspend () -> com.rikkaminis.app.workspace.MemoryMaintenanceRunner.Outcome)? =
+        app?.let {
+            {
+                val runner = com.rikkaminis.app.workspace.MemoryMaintenanceHost.runner(
+                    context = it,
+                    memoryDir = repo.memoryDirectory(),
+                    providerRepository = it.providerRepository,
+                )
+                com.rikkaminis.app.workspace.MemoryMaintenanceHost.syncConfig(runner)
+                runner.runManual()
+            }
+        }
+    return com.rikkaminis.app.ui.chat.executeMemoryRollupTool(
+        repo,
+        _memoryEnabled.value,
+        { record -> _memoryToolRecords.value = _memoryToolRecords.value + record },
+        maintenance,
+    )
 }
 
 // ─── UI Helpers ──────────────────────────────────────────────────────

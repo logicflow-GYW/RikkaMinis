@@ -1,0 +1,143 @@
+package com.rikkaminis.app.workspace
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * [memory-maintenance-batch-1203] State persistence contract.
+ *
+ * The state file is bookkeeping, not user data, so two rules matter:
+ *
+ *  - a corrupt/absent file must degrade to "re-observe everything" rather than
+ *    block maintenance (the scan is idempotent), and
+ *  - a decoded state must never invent a model the user did not pick, nor
+ *    resurrect a batch whose claim was incomplete.
+ */
+class MemoryMaintenanceStoreTest {
+
+    private val sample = MemoryMaintenanceModel.State(
+        aiEnabled = true,
+        primaryEntryId = "entry-primary",
+        fallbackEntryIds = listOf("entry-b", "entry-c"),
+        sources = listOf(
+            MemoryMaintenanceModel.SourceState("2026-09-01.md", publishedHash = "h1"),
+            MemoryMaintenanceModel.SourceState("2026-09-02.md", publishedHash = null),
+        ),
+        generation = 7L,
+        claim = MemoryMaintenanceModel.Claim(
+            generation = 7L,
+            sources = listOf("2026-09-02.md"),
+            sourceHashes = mapOf("2026-09-02.md" to "h2"),
+            startedAtMs = 1000L,
+            leaseUntilMs = 2000L,
+            attempt = 1,
+            modelEntryId = "entry-primary",
+        ),
+        nextAttemptAtMs = 500L,
+        consecutiveFailures = 2,
+        callsToday = 3,
+        callsDay = "2026-09-03",
+        pendingSinceMs = 900L,
+        lastStatus = MemoryMaintenanceModel.STATUS_RUNNING,
+        lastError = "429",
+        lastPublishAtMs = 800L,
+    )
+
+    @Test
+    fun encodeThenDecode_roundTripsEveryField() {
+        val decoded = MemoryMaintenanceStore.decode(MemoryMaintenanceStore.encode(sample)).state
+        assertEquals(sample.aiEnabled, decoded.aiEnabled)
+        assertEquals(sample.primaryEntryId, decoded.primaryEntryId)
+        assertEquals(sample.fallbackEntryIds, decoded.fallbackEntryIds)
+        assertEquals(sample.generation, decoded.generation)
+        assertEquals(sample.nextAttemptAtMs, decoded.nextAttemptAtMs)
+        assertEquals(sample.consecutiveFailures, decoded.consecutiveFailures)
+        assertEquals(sample.callsToday, decoded.callsToday)
+        assertEquals(sample.callsDay, decoded.callsDay)
+        assertEquals(sample.pendingSinceMs, decoded.pendingSinceMs)
+        assertEquals(sample.lastStatus, decoded.lastStatus)
+        assertEquals(sample.lastError, decoded.lastError)
+        assertEquals(sample.lastPublishAtMs, decoded.lastPublishAtMs)
+        assertEquals(sample.sources.map { it.name }, decoded.sources.map { it.name })
+        assertEquals(sample.sources.map { it.publishedHash }, decoded.sources.map { it.publishedHash })
+        assertEquals(sample.claim, decoded.claim)
+    }
+
+    @Test
+    fun decode_blank_isDefaults() {
+        val s = MemoryMaintenanceStore.decode("").state
+        assertEquals(false, s.aiEnabled)
+        assertTrue(s.sources.isEmpty())
+        assertNull(s.claim)
+        assertEquals(MemoryMaintenanceModel.STATUS_NEVER, s.lastStatus)
+    }
+
+    @Test
+    fun decode_corruptJson_degradesToDefaults() {
+        val s = MemoryMaintenanceStore.decode("{ this is not json").state
+        assertEquals(false, s.aiEnabled)
+        assertNull(s.claim)
+    }
+
+    @Test
+    fun decode_claimWithoutHashes_isDropped() {
+        val raw = """{"schema":1,"claim":{"generation":1,"sources":["2026-09-01.md"],"sourceHashes":{}}}"""
+        assertNull(
+            "a claim that cannot fence its sources must not be adopted",
+            MemoryMaintenanceStore.decode(raw).state.claim,
+        )
+    }
+
+    @Test
+    fun decode_unknownKeys_areIgnored() {
+        val raw = """{"schema":1,"aiEnabled":true,"futureField":{"x":1},"primaryEntryId":"e"}"""
+        val s = MemoryMaintenanceStore.decode(raw).state
+        assertTrue(s.aiEnabled)
+        assertEquals("e", s.primaryEntryId)
+    }
+
+    @Test
+    fun leaseAlive_onlyBeforeExpiry() {
+        val claim = sample.claim!!
+        assertTrue(MemoryMaintenanceStore.leaseAlive(claim, 1500L))
+        assertFalse(MemoryMaintenanceStore.leaseAlive(claim, 2000L))
+        assertFalse(MemoryMaintenanceStore.leaseAlive(null, 0L))
+    }
+
+    // ── model configuration ──────────────────────────────────────────────
+
+    @Test
+    fun modelConfig_removesDuplicateAndSelfFallback() {
+        val state = MemoryMaintenanceStore.ModelConfig("a", listOf("a", "b", "b"))
+            .toState(MemoryMaintenanceModel.State())
+        assertEquals("a", state.primaryEntryId)
+        assertEquals(listOf("b"), state.fallbackEntryIds)
+    }
+
+    @Test
+    fun resolve_reportsStaleIds_insteadOfSubstituting() {
+        val resolution = MemoryMaintenanceStore.resolve(
+            MemoryMaintenanceStore.ModelConfig("gone", listOf("live", "also-gone")),
+            setOf("live", "other"),
+        )
+        assertNull("a stale primary must NOT be replaced by another model", resolution.primary)
+        assertEquals(listOf("live"), resolution.fallbacks)
+        assertEquals(listOf("gone", "also-gone"), resolution.missing)
+    }
+
+    @Test
+    fun resolve_blankPrimary_isWaitingNotBorrowing() {
+        val resolution = MemoryMaintenanceStore.resolve(
+            MemoryMaintenanceStore.ModelConfig("", emptyList()),
+            setOf("session-model"),
+        )
+        assertNull(resolution.primary)
+        assertTrue(resolution.fallbacks.isEmpty())
+        assertNotNull(resolution.missing)
+        assertTrue(resolution.missing.isEmpty())
+    }
+}

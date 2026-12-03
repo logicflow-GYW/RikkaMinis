@@ -198,6 +198,22 @@ object AgentRuntimeLimitsPrefs {
     const val MEMORY_LOOKBACK_DAYS_MAX = 180
     const val MEMORY_LOOKBACK_DAYS_DEFAULT = 30
 
+    // ── [memory-maintenance-batch-1203] Automatic daily-log maintenance ───
+    // The maintenance loop has its OWN model choice. It deliberately does not
+    // follow the session chain and does not borrow the compaction pin: memory
+    // content leaving the device is a separate consent from "which model
+    // answers my chat", and a user who pinned a cheap compaction model did not
+    // thereby agree to send their logs there.
+    const val KEY_MEMORY_MAINT_AI_ENABLED = "memoryMaintenanceAiEnabled"
+    const val MEMORY_MAINT_AI_ENABLED_DEFAULT = false
+    const val KEY_MEMORY_MAINT_PRIMARY_ENTRY_ID = "memoryMaintenancePrimaryEntryId"
+    const val MEMORY_MAINT_PRIMARY_DEFAULT = ""
+    // Comma-joined stable entry ids, in the user's chosen order. One string
+    // pref rather than a new ConfigField type: the list is at most a handful of
+    // ids and the backup remap path already handles Str lists.
+    const val KEY_MEMORY_MAINT_FALLBACK_IDS = "memoryMaintenanceFallbackEntryIds"
+    const val MEMORY_MAINT_FALLBACK_DEFAULT = ""
+
     // ── Group 6: media & tool budgets ────────────────────────────────────
     // [feat/chat-tuning-panel-b] Previously hard-coded in ImageBudget /
     // BrowserUseManager / PersistentShell; the literals become the DEFAULTs.
@@ -329,6 +345,9 @@ object AgentRuntimeLimitsPrefs {
     @Volatile private var cachedMemoryRollupKb = MEMORY_ROLLUP_KB_DEFAULT
     @Volatile private var cachedMemorySearchLines = MEMORY_SEARCH_LINES_DEFAULT
     @Volatile private var cachedMemoryLookbackDays = MEMORY_LOOKBACK_DAYS_DEFAULT
+    @Volatile private var cachedMemoryMaintAiEnabled = MEMORY_MAINT_AI_ENABLED_DEFAULT
+    @Volatile private var cachedMemoryMaintPrimary = MEMORY_MAINT_PRIMARY_DEFAULT
+    @Volatile private var cachedMemoryMaintFallbacks = MEMORY_MAINT_FALLBACK_DEFAULT
     @Volatile private var cachedImagePerImageMb = IMAGE_PER_IMAGE_MB_DEFAULT
     @Volatile private var cachedImageTotalMb = IMAGE_TOTAL_MB_DEFAULT
     @Volatile private var cachedImageRequestMb = IMAGE_REQUEST_MB_DEFAULT
@@ -446,6 +465,11 @@ object AgentRuntimeLimitsPrefs {
             .coerceIn(MEMORY_SEARCH_LINES_MIN, MEMORY_SEARCH_LINES_MAX)
         cachedMemoryLookbackDays = p.getInt(KEY_MEMORY_LOOKBACK_DAYS, MEMORY_LOOKBACK_DAYS_DEFAULT)
             .coerceIn(MEMORY_LOOKBACK_DAYS_MIN, MEMORY_LOOKBACK_DAYS_MAX)
+        cachedMemoryMaintAiEnabled = p.getBoolean(KEY_MEMORY_MAINT_AI_ENABLED, MEMORY_MAINT_AI_ENABLED_DEFAULT)
+        cachedMemoryMaintPrimary = p.getString(KEY_MEMORY_MAINT_PRIMARY_ENTRY_ID, MEMORY_MAINT_PRIMARY_DEFAULT)
+            ?.trim().orEmpty()
+        cachedMemoryMaintFallbacks = p.getString(KEY_MEMORY_MAINT_FALLBACK_IDS, MEMORY_MAINT_FALLBACK_DEFAULT)
+            ?.trim().orEmpty()
         cachedImagePerImageMb = p.getInt(KEY_IMAGE_MAX_PER_IMAGE_MB, IMAGE_PER_IMAGE_MB_DEFAULT)
             .coerceIn(IMAGE_PER_IMAGE_MB_MIN, IMAGE_PER_IMAGE_MB_MAX)
         cachedImageTotalMb = p.getInt(KEY_IMAGE_MAX_TOTAL_MB, IMAGE_TOTAL_MB_DEFAULT)
@@ -527,6 +551,16 @@ object AgentRuntimeLimitsPrefs {
     fun memorySearchLines(): Int = cachedMemorySearchLines
     /** How far back memory search looks, in days. */
     fun memoryLookbackDays(): Int = cachedMemoryLookbackDays
+
+    /** Whether the user allowed memory content to leave the device for maintenance. */
+    fun memoryMaintenanceAiEnabled(): Boolean = cachedMemoryMaintAiEnabled
+
+    /** Model entry id the maintenance loop must use; "" = not configured. */
+    fun memoryMaintenancePrimaryEntryId(): String = cachedMemoryMaintPrimary
+
+    /** Fallback model entry ids, in the user's chosen order. */
+    fun memoryMaintenanceFallbackEntryIds(): List<String> =
+        cachedMemoryMaintFallbacks.split(',').map { it.trim() }.filter { it.isNotEmpty() }
 
     // ── Group 6: media & tool budgets [feat/chat-tuning-panel-b] ─────────
     /** Per-image byte ceiling before elision, in MB. */
@@ -612,6 +646,9 @@ object AgentRuntimeLimitsPrefs {
         memoryRollupInjectKb: Int? = null,
         memorySearchLines: Int? = null,
         memoryLookbackDays: Int? = null,
+        memoryMaintenanceAiEnabled: Boolean? = null,
+        memoryMaintenancePrimaryEntryId: String? = null,
+        memoryMaintenanceFallbackEntryIds: List<String>? = null,
         imageMaxPerImageMb: Int? = null,
         imageMaxTotalMb: Int? = null,
         imageMaxRequestMb: Int? = null,
@@ -719,6 +756,21 @@ object AgentRuntimeLimitsPrefs {
         memoryLookbackDays?.let {
             cachedMemoryLookbackDays = it.coerceIn(MEMORY_LOOKBACK_DAYS_MIN, MEMORY_LOOKBACK_DAYS_MAX)
             e.putInt(KEY_MEMORY_LOOKBACK_DAYS, cachedMemoryLookbackDays)
+        }
+        memoryMaintenanceAiEnabled?.let {
+            cachedMemoryMaintAiEnabled = it
+            e.putBoolean(KEY_MEMORY_MAINT_AI_ENABLED, cachedMemoryMaintAiEnabled)
+        }
+        memoryMaintenancePrimaryEntryId?.let {
+            cachedMemoryMaintPrimary = it.trim()
+            e.putString(KEY_MEMORY_MAINT_PRIMARY_ENTRY_ID, cachedMemoryMaintPrimary)
+        }
+        memoryMaintenanceFallbackEntryIds?.let {
+            cachedMemoryMaintFallbacks = it.map { id -> id.trim() }
+                .filter { id -> id.isNotEmpty() }
+                .distinct()
+                .joinToString(",")
+            e.putString(KEY_MEMORY_MAINT_FALLBACK_IDS, cachedMemoryMaintFallbacks)
         }
         imageMaxPerImageMb?.let {
             cachedImagePerImageMb = it.coerceIn(IMAGE_PER_IMAGE_MB_MIN, IMAGE_PER_IMAGE_MB_MAX)

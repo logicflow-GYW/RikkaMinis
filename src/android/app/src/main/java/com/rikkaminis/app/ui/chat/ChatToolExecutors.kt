@@ -309,6 +309,43 @@ internal fun executeMemoryGetTool(
 }
 
 /**
+ * [memory-maintenance-batch-1203] Human answer for one maintenance outcome.
+ *
+ * The loop's status vocabulary is what makes "it did nothing" honest: a manual
+ * call can legitimately answer "already running", "no model selected" or "no
+ * undistilled log", and collapsing all three into "done" is how the old tool
+ * made a starved rollup look healthy.
+ */
+private fun describeMaintenanceOutcome(
+    outcome: com.rikkaminis.app.workspace.MemoryMaintenanceRunner.Outcome,
+): String {
+    val s = com.rikkaminis.app.workspace.MemoryMaintenanceModel
+    return when (outcome.status) {
+        s.STATUS_PUBLISHED ->
+            "Memory rollup completed: ${outcome.publishedRules} rule(s) distilled and published"
+        s.STATUS_RUNNING ->
+            "Memory rollup queued: an automatic batch is already running — " +
+                (outcome.detail.ifBlank { "nothing was started twice" })
+        s.STATUS_WAITING_MODEL ->
+            "Memory rollup waiting for a model: ${outcome.detail}"
+        s.STATUS_DISABLED ->
+            "Memory rollup skipped: AI outbound is turned off in Settings → Memory"
+        s.STATUS_NEVER ->
+            "Memory rollup skipped: ${outcome.detail.ifBlank { "no undistilled daily log" }}"
+        s.STATUS_BACKOFF ->
+            "Memory rollup deferred: a previous attempt failed and is backing off (${outcome.detail})"
+        s.STATUS_BUDGET ->
+            "Memory rollup deferred: today's model-call budget is spent"
+        s.STATUS_ACCUMULATING ->
+            "Memory rollup deferred: pending change is still accumulating (${outcome.detail})"
+        s.STATUS_FAILED ->
+            "Memory rollup failed: ${outcome.detail.ifBlank { "unknown error" }} " +
+                "(previous rules are unchanged)"
+        else -> "Memory rollup: ${outcome.status} ${outcome.detail}".trim()
+    }
+}
+
+/**
  * [T6-rollup] On-demand memory rollup: distills the previous day's daily
  * log into MEMORY-ROLLUP.md. Uses the same memory dir as the repository.
  *
@@ -318,13 +355,40 @@ internal fun executeMemoryGetTool(
  * in AgentTools.makeAgentTools drops the tool, but a tool_use block that
  * still arrives — mid-turn toggle, replayed block — would otherwise write).
  */
-internal fun executeMemoryRollupTool(
+internal suspend fun executeMemoryRollupTool(
     repo: com.rikkaminis.app.data.repository.MemoryRepository,
     memoryEnabled: Boolean,
     recordSink: (MemoryToolRecord) -> Unit,
+    // [memory-maintenance-batch-1203] The automatic maintenance loop, when the
+    // app has one wired (it needs a Context and the provider repository, which
+    // this pure-ish executor deliberately does not take). Supplied by the
+    // ChatViewModel wrapper; null keeps the legacy behaviour for callers that
+    // have no app wiring (unit tests).
+    maintenance: (suspend () -> com.rikkaminis.app.workspace.MemoryMaintenanceRunner.Outcome)? = null,
 ): ToolExecutionResult {
     memoryToolDisabledMessage(memoryEnabled)?.let {
         return ToolExecutionResult(it, false, toolTitle = MEMORY_DISABLED_TOOL_TITLE)
+    }
+    // [memory-maintenance-batch-1203] When the loop is wired, the manual tool
+    // goes THROUGH it: same lock, same coverage ledger, same status
+    // vocabulary. The legacy runner would otherwise write a section the loop's
+    // ledger does not know about (and vice versa), which is exactly the
+    // "distilled twice / never distilled" pair the split exists to prevent.
+    if (maintenance != null) {
+        val outcome = maintenance()
+        val message = describeMaintenanceOutcome(outcome)
+        recordSink(MemoryToolRecord(
+            title = "memory_rollup",
+            isWrite = false,
+            preview = message.take(100),
+            output = message,
+            toolName = MEMORY_TOOL_ROLLUP,
+        ))
+        return ToolExecutionResult(
+            message,
+            outcome.status != com.rikkaminis.app.workspace.MemoryMaintenanceModel.STATUS_FAILED,
+            toolTitle = "memory_rollup",
+        )
     }
     val memoryDir = repo.memoryDirectory()
     val result = com.rikkaminis.app.tools.MemoryRollupTool.execute(memoryDir)
