@@ -164,9 +164,8 @@ class MemoryRepository(private val memoryDir: File) {
     fun largestDailyLogBytes(): Long = dailyLogRollupMetrics().largestBytes
 
     private fun dailyLogSizes(): List<Pair<String, Long>> {
-        // Frozen legacy candidate hint only: date coverage is not proof that a
-        // current source hash is completely processed. B's versionDecision API
-        // is integrated by the G1/D owner; do not manufacture exact hashes here.
+        // Read-only incomplete-source statistics, NOT permission to run a batch.
+        // Partial/unknown remain incomplete even if an old heading names the date.
         // [dv28-A3] That predicate now also owns the content dimension ("does
         // the log still hold anything distillable"), which used to live only in
         // the executor — so a 60 KB log made entirely of in-flight notes was
@@ -182,13 +181,20 @@ class MemoryRepository(private val memoryDir: File) {
             .orEmpty()
         return memoryDir.listFiles()
             ?.filter { it.isFile }
-            ?.filter {
-                com.rikkaminis.app.workspace.MemoryRollupEngine.isRollupCandidate(
-                    it.name,
-                    it.length(),
-                    todayStr,
-                    rollupContent,
-                ) { runCatching { it.readText() }.getOrNull() }
+            ?.filter { file ->
+                // The old date-only candidate predicate silently hid a newer
+                // hash and could call partial complete. Exact B decisions win.
+                if (!com.rikkaminis.app.workspace.MemoryRollupEngine.isPastDailyLog(
+                        file.name, file.length(), todayStr)) return@filter false
+                val bytes = runCatching { file.readBytes() }.getOrNull() ?: return@filter false
+                val decision = com.rikkaminis.app.workspace.MemoryRollupDocument.versionDecision(
+                    rollupContent, file.name,
+                    com.rikkaminis.app.workspace.MemoryMaintenanceModel.hashOf(bytes),
+                )
+                !decision.complete && decision.disposition != "legacy_covered" &&
+                    com.rikkaminis.app.workspace.MemoryRollupEngine.distillableEntries(
+                        com.rikkaminis.app.workspace.MemoryRollupEngine.extractEntries(String(bytes, Charsets.UTF_8)),
+                    ).isNotEmpty()
             }
             ?.map { it.name to it.length() }
             ?.sortedByDescending { it.second }

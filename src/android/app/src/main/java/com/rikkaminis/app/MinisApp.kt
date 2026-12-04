@@ -88,54 +88,9 @@ class MinisApp : Application(), ImageLoaderFactory {
      */
     val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    /**
-     * [memory-maintenance-batch-1203] Last time a maintenance cycle was
-     * started. The foreground hook fires on every resume (including config
-     * changes), so a cycle is started at most once per [MAINTENANCE_MIN_GAP_MS];
-     * the loop's own policy then decides whether it actually does anything.
-     */
-    @Volatile private var lastMaintenanceStartMs = 0L
-
-    private companion object {
-        /**
-         * Minimum gap between maintenance starts. Five minutes is long enough
-         * that a user flipping between apps cannot start a cycle per resume,
-         * and short enough that a foreground session of any length gets one.
-         * The trigger policy — not this gap — decides whether work exists.
-         */
-        const val MAINTENANCE_MIN_GAP_MS = 5L * 60L * 1000L
-    }
-
-    /**
-     * Start one automatic maintenance cycle if the loop could plausibly have
-     * work. Cheap checks only (a prefs read plus a clock comparison) — the
-     * expensive observation happens inside the cycle, on the IO scope, and the
-     * cycle itself is idempotent and serialized by its own lock.
-     */
+    /** All execution opportunities merge into the already installed main-process owner. */
     fun runMemoryMaintenanceIfDue() {
-        val now = System.currentTimeMillis()
-        if (now - lastMaintenanceStartMs < MAINTENANCE_MIN_GAP_MS) return
-        lastMaintenanceStartMs = now
-        applicationScope.launch {
-            try {
-                val memoryDir = java.io.File(filesDir, "minis-global/memory")
-                val runner = com.rikkaminis.app.workspace.MemoryMaintenanceHost.runner(
-                    context = this@MinisApp,
-                    memoryDir = memoryDir,
-                    providerRepository = providerRepository,
-                    chatDao = chatRepository.dao,
-                )
-                com.rikkaminis.app.workspace.MemoryMaintenanceHost.syncConfig(runner)
-                runner.runOnce()
-            } catch (t: Throwable) {
-                // A maintenance failure must never surface as an app crash: the
-                // loop records its own state, and this is the last-resort net.
-                com.rikkaminis.app.logging.AppLogger.warning(
-                    "MemoryMaintenance",
-                    "cycle failed: ${t.message}",
-                )
-            }
-        }
+        com.rikkaminis.app.workspace.MemoryMaintenanceHost.setForeground(isAppForeground())
     }
 
     /**
@@ -676,6 +631,10 @@ class MinisApp : Application(), ImageLoaderFactory {
         memoryRepository.onDailyLogWritten = {
             com.rikkaminis.app.workspace.MemoryMaintenanceHost.noteDailyLogWritten()
         }
+        // Worker/reporter branches above have already returned. One app-owned runner only.
+        com.rikkaminis.app.workspace.MemoryMaintenanceHost.install(
+            this, applicationScope, memoryRepository, providerRepository, chatRepository.dao,
+        )
 
         webAppShortcutRepository = WebAppShortcutRepository(database.webAppShortcutDao())
 
@@ -1229,13 +1188,7 @@ class MinisApp : Application(), ImageLoaderFactory {
                 }
             }
             override fun onActivityResumed(activity: Activity) {
-                // [memory-maintenance-batch-1203] Reliable execution
-                // opportunity: every return to the app. The loop's own trigger
-                // policy decides whether anything is due (thresholds, wait
-                // window, backoff, budget), and this call is a cheap no-op when
-                // nothing is. Deliberately NOT a scheduler: the task contract
-                // allows "run at an existing reliable opportunity" and forbids
-                // claiming cold-background precision this batch cannot verify.
+                // A real due timer continues while foregrounded; resume merely merges an opportunity.
                 runMemoryMaintenanceIfDue()
                 // T-android-crash-freq-share: if checkAtLaunch flagged a
                 // recent burst, show the share-logs dialog on the first
@@ -1258,6 +1211,7 @@ class MinisApp : Application(), ImageLoaderFactory {
                 foregroundActivityCount = (foregroundActivityCount - 1).coerceAtLeast(0)
                 if (foregroundActivityCount == 0) {
                     _isAppForegroundFlow.value = false
+                    com.rikkaminis.app.workspace.MemoryMaintenanceHost.setForeground(false)
                     // T-MIUI-FGS-race: app is now fully invisible — stop
                     // initiating new FG-service starts so a background
                     // kill can't race a startForeground deadline.
@@ -1326,7 +1280,11 @@ class MinisApp : Application(), ImageLoaderFactory {
             override fun onReceive(ctx: Context, intent: Intent) {
                 val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO)
                 when (intent.action) {
+                    Intent.ACTION_TIME_CHANGED, Intent.ACTION_DATE_CHANGED -> {
+                        com.rikkaminis.app.workspace.MemoryMaintenanceHost.signal()
+                    }
                     Intent.ACTION_TIMEZONE_CHANGED -> scope.launch {
+                        com.rikkaminis.app.workspace.MemoryMaintenanceHost.signal()
                         try {
                             ExecutionCoordinator.broadcastTimezoneChange()
                         } catch (t: Throwable) {
@@ -1347,6 +1305,8 @@ class MinisApp : Application(), ImageLoaderFactory {
             sandboxSystemReceiver,
             IntentFilter().apply {
                 addAction(Intent.ACTION_TIMEZONE_CHANGED)
+                addAction(Intent.ACTION_TIME_CHANGED)
+                addAction(Intent.ACTION_DATE_CHANGED)
                 addAction(android.net.Proxy.PROXY_CHANGE_ACTION)
             },
         )

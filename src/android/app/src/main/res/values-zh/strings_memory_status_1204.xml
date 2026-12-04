@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="memory_status_unknown">未知／存储无法核实</string>
+    <string name="memory_status_partial">部分检查，未完整覆盖</string>
+    <string name="memory_status_checked">已检查，无可复用规则</string>
+    <string name="memory_status_blocked">已阻塞，未发送</string>
+    <string name="memory_status_sources">待处理 %1$s · 部分 %2$s · 阻塞 %3$s</string>
+    <string name="memory_status_phase">阶段 %1$s · 存储 %2$s</string>
+    <string name="memory_status_checked_time">检查 %1$s · 发布 %2$s</string>
+    <string name="memory_status_due_time">到期 %1$s · 重试 %2$s</string>
+    <string name="memory_status_budget">剩余调用 %1$s · 重置 %2$s</string>
+    <string name="memory_status_route">主模型 %1$s · 备用 %2$s · 实际 %3$s</string>
+    <string name="memory_status_hot">热规则 %1$s/%2$s · %3$s B · 未注入 %4$s</string>
+    <string name="memory_status_reason">原因 %1$s · 解除条件 %2$s</string>
+    <string name="memory_status_semantic_unknown">语义索引：新鲜度未知（与蒸馏分开）</string>
+    <string name="memory_status_foreground_only">仅承诺前台机会，不保证冷后台或 Doze 准点</string>
+</resources>
