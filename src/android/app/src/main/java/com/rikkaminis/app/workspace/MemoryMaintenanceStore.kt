@@ -216,7 +216,12 @@ object MemoryMaintenanceStore {
             },
             consentRevision = root.optLong("consentRevision"), routeRevision = root.optLong("routeRevision"),
             phase = root.optString("phase").ifBlank { if (claim != null) "outcome_unknown" else "idle" },
-            storageHealth = "valid", lastActualEntryId = root.optString("lastActualEntryId"),
+            // Persisted, not recomputed: "corrupt" is a statement about the
+            // ROLLUP document, which the state file cannot re-derive. Writing a
+            // constant here silently healed the flag on the next read and
+            // reopened the spend gate the corrupt cycle had closed (F-B1).
+            storageHealth = root.optString("storageHealth").ifBlank { "valid" },
+            lastActualEntryId = root.optString("lastActualEntryId"),
             lastCheckedAtMs = root.optLong("lastCheckedAtMs"),
         )
         if (root.has("claim") && claim == null) return Snapshot(schema = schema, health = Health.CORRUPT, reason = "invalid in-flight claim")

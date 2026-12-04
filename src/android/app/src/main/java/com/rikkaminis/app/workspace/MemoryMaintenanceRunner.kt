@@ -294,6 +294,18 @@ class MemoryMaintenanceRunner(
             return storageBlocked(state, "daily logs unreadable; nothing sent")
         }
         state = MemoryMaintenanceModel.applyDocument(state, observations, raw)
+        // F-B1: an unreadable version ledger is a HARD stop for this cycle. The
+        // model layer already marked every observed source blocked; this arm is
+        // the belt to that braces — the decision to spend must not depend on a
+        // per-source mapping staying complete as the code evolves. Nothing is
+        // sent, the document is not rewritten, and budget/park/claim are kept.
+        if (state.storageHealth == "corrupt") {
+            saveState(state.copy(phase = "blocked", lastStatus = MemoryMaintenanceModel.DISPOSITION_BLOCKED))
+            return Outcome(
+                MemoryMaintenanceModel.DISPOSITION_BLOCKED,
+                MemoryMaintenanceModel.LEDGER_UNREADABLE_REASON,
+            )
+        }
         // A paid answer is resumable only while it still describes the CURRENT
         // bytes. A stale receipt is retired here (never re-bought, its bytes
         // marked blocked) and the cycle continues, so an edited log is new work
@@ -346,7 +358,6 @@ class MemoryMaintenanceRunner(
             saveState(state.copy(lastStatus = MemoryMaintenanceModel.STATUS_DISABLED, phase = "idle"))
             return Outcome(MemoryMaintenanceModel.STATUS_DISABLED, "AI maintenance is off; enable it in Settings → Memory; a tool call cannot authorise outbound logs")
         }
-        state = MemoryMaintenanceModel.applyDocument(state, observations, raw)
         if (manual) {
             // Only known route failures are manually releasable. An unknown paid
             // call or an invalid paid answer is NOT a request for another bill.
