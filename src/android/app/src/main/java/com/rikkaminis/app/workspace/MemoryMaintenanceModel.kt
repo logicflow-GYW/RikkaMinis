@@ -107,6 +107,10 @@ object MemoryMaintenanceModel {
     const val DISPOSITION_BLOCKED = "blocked"
     const val DISPOSITION_UNKNOWN = "outcome_unknown"
 
+    /** One reason string so the UI, the state file and the tests agree. */
+    const val LEDGER_UNREADABLE_REASON =
+        "rollup version ledger is unreadable — coverage cannot be proven; nothing was sent"
+
     data class Parked(
         val sourceName: String,
         val sourceHash: String,
@@ -200,13 +204,28 @@ object MemoryMaintenanceModel {
         // date lines must not be promoted either: "unknown" is the only honest
         // answer and it never authorises a send.
         if (!p.versionsHealthy) {
-            val blocked = observations.filter { state.sourceFor(it.name)?.versionHash != it.hash }
+            // FAIL CLOSED, and fail closed for EVERY observed source — including
+            // one the state file has never seen. Mapping only the sources that
+            // are already in `state` left a fresh log with `sourceFor == null`,
+            // and `needsAutomaticSend` reads null as "never sent" => the damaged
+            // document authorised a brand-new paid call (F-B1).
+            //
+            // Nothing about the document is trusted here: a previously recorded
+            // `publishedHash` came from that same ledger, so it cannot prove
+            // coverage either. Budget, claim and parked state are left untouched.
+            val merged = state.sources.associateBy { it.name }.toMutableMap()
+            for (o in observations) {
+                merged[o.name] = (merged[o.name] ?: SourceState(o.name)).copy(
+                    observedHash = o.hash,
+                    disposition = DISPOSITION_BLOCKED,
+                    reasons = listOf(LEDGER_UNREADABLE_REASON),
+                )
+            }
             return state.copy(
                 storageHealth = "corrupt",
-                sources = state.sources.map { s ->
-                    if (s.name in blocked.map { b -> b.name }) s.copy(disposition = DISPOSITION_BLOCKED,
-                        reasons = listOf("rollup version ledger is unreadable")) else s
-                },
+                sources = merged.values.sortedBy { it.name },
+                lastStatus = DISPOSITION_BLOCKED,
+                lastError = LEDGER_UNREADABLE_REASON,
             )
         }
         val exactNames = p.commits.flatMap { it.sourceHashes.keys }.toSet()
@@ -230,6 +249,14 @@ object MemoryMaintenanceModel {
     }
 
     fun needsAutomaticSend(observation: SourceObservation, state: State): Boolean {
+        // A blocked/unknown disposition for THESE bytes is a decision not to
+        // send, whichever reason produced it (damaged ledger, unprovable
+        // coverage). Without this arm a blocked entry fell through to the
+        // publishedHash comparison and looked like new work.
+        val blocked = state.sourceFor(observation.name)
+        if (blocked != null && blocked.observedHash == observation.hash &&
+            blocked.disposition in setOf(DISPOSITION_BLOCKED, DISPOSITION_UNKNOWN)
+        ) return false
         val s = state.sourceFor(observation.name)
         if (state.parkedHashes[observation.name] == observation.hash) return false
         if (s == null) return true

@@ -254,6 +254,63 @@ class MemoryMaintenanceRecoveryTest {
         assertTrue(MemoryMaintenanceModel.validate(date, listOf(first.copy(text = "2026-09-01"), second)) is MemoryMaintenanceModel.Validation.Rejected)
     }
 
+    /**
+     * F-B1 (controller preflight witness, reproduced here so it cannot regress).
+     *
+     * A COMPLETE but invalid versions block means the coverage ledger is
+     * unreadable. A fresh, never-recorded daily log then looks like "never
+     * sent" to a null-tolerant pending decision, so the loop used to buy a
+     * brand-new model call from a damaged document. Fail closed: no call, no
+     * rewrite of the damaged document, no budget/park reset, readable reason.
+     */
+    @Test fun corruptVersionLedgerNeverAuthorisesANewModelCall() = runBlocking {
+        for (manual in listOf(false, true)) {
+            val base = tmp.newFolder(); val mem = File(base, "memory").apply { mkdirs() }
+            log(mem); val state = File(base, "state.json"); seed(state)
+            val doc = File(mem, MemoryRollupEngine.ROLLUP_FILE)
+            doc.writeText("<!-- memory-rollup:versions-v1\nnot-json\n-->\n\n- Old evidence.\n")
+            val before = doc.readText()
+            // Seed a spend budget and a parked batch: the blocked cycle must
+            // preserve BOTH (the requirement is "do not erase budget/park",
+            // not "do not write a disposition").
+            state.writeText(MemoryMaintenanceStore.encode(MemoryMaintenanceModel.State(
+                aiEnabled = true, primaryEntryId = "p", callsDay = "2026-09-03", callsToday = 7,
+                parkedHashes = mapOf("2026-08-01.md" to "oldhash"),
+                parked = listOf(MemoryMaintenanceModel.Parked("2026-08-01.md", "oldhash", "auth")),
+            )))
+            val calls = intArrayOf(0)
+            val r = runner(mem, state, calls)
+            val outcome = if (manual) r.runManual() else r.runOnce()
+            assertEquals("manual=$manual: unreadable coverage must not admit a billed send", 0, calls[0])
+            assertEquals("manual=$manual: the damaged document is not rewritten", before, doc.readText())
+            val after = r.loadState()
+            assertEquals("manual=$manual: the spend budget is preserved", 7, after.callsToday)
+            assertEquals("manual=$manual: an unrelated parked batch is preserved",
+                mapOf("2026-08-01.md" to "oldhash"), after.parkedHashes)
+            assertEquals(MemoryMaintenanceModel.DISPOSITION_BLOCKED, outcome.status)
+            assertTrue("manual=$manual: reason must be readable: ${outcome.detail}",
+                outcome.detail.contains("unreadable"))
+            // The read-only surface reports it as blocked/unknown, never as work.
+            val snap = r.snapshot()
+            assertEquals("corrupt", snap.storageHealth)
+            assertEquals(0, snap.pendingCount)
+            assertEquals(1, snap.blockedCount)
+        }
+    }
+
+    @Test fun corruptLedgerBlockIsNotHealedByTheNextGoodCycle() = runBlocking {
+        // A damaged ledger must not be "repaired" by appending to it: the rules
+        // in it are still there, and rewriting would destroy evidence. Once the
+        // file is fixed by the user/backup, the loop works again.
+        val mem = tmp.newFolder("memory"); log(mem); val state = File(tmp.root, "state.json"); seed(state)
+        val doc = File(mem, MemoryRollupEngine.ROLLUP_FILE)
+        doc.writeText("<!-- memory-rollup:versions-v1\n{\"attemptId\":\"x\"}\n-->\n\n- Old evidence.\n")
+        val calls = intArrayOf(0)
+        runner(mem, state, calls).runOnce()
+        assertEquals(0, calls[0])
+        assertEquals(1, File(mem, MemoryRollupEngine.ROLLUP_FILE).readText().lines().count { it == "- Old evidence." })
+    }
+
     @Test fun readOnlySnapshotDoesNotWriteOrCallProvider() {
         val mem = tmp.newFolder("memory"); log(mem); val state = File(tmp.root, "state.json"); seed(state)
         val before = state.readBytes(); val calls = intArrayOf(0)
