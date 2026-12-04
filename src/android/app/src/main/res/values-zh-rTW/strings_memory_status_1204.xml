@@ -9,7 +9,6 @@
     <string name="memory_status_checked_time">檢查 %1$s · 發佈 %2$s</string>
     <string name="memory_status_due_time">到期 %1$s · 重試 %2$s</string>
     <string name="memory_status_budget">剩餘呼叫 %1$s · 重設 %2$s</string>
-    <string name="memory_status_route">主模型 %1$s · 備用 %2$s · 實際 %3$s</string>
     <string name="memory_status_hot">熱規則 %1$s/%2$s · %3$s B · 未注入 %4$s</string>
     <string name="memory_status_reason">原因 %1$s · 解除條件 %2$s</string>
     <string name="memory_status_semantic_unknown">語義索引：新鮮度未知（與蒸餾分開）</string>

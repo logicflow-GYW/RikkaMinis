@@ -1,0 +1,34 @@
+<resources>
+    <string name="maint_diag_idle">待機中</string>
+    <string name="maint_diag_calling">モデルにリクエスト中</string>
+    <string name="maint_diag_publish_pending">ローカル保存を待機中</string>
+    <string name="maint_diag_yielded">次の機会まで一時停止</string>
+    <string name="maint_diag_blocked">ブロック中・対処が必要</string>
+    <string name="maint_diag_valid">読み取り可能</string>
+    <string name="maint_diag_missing">未作成</string>
+    <string name="maint_diag_storage">メンテナンス記録を読めません</string>
+    <string name="maint_diag_write_failed">ローカル保存に失敗</string>
+    <string name="maint_diag_outcome">リクエスト結果を確認できません</string>
+    <string name="maint_diag_source_changed">元の内容が変更されました</string>
+    <string name="maint_diag_size">内容がサイズ上限を超えています</string>
+    <string name="maint_diag_credentials">認証情報または権限を確認</string>
+    <string name="maint_diag_rate_limit">プロバイダーのレート制限</string>
+    <string name="maint_diag_server">プロバイダーのサービスエラー</string>
+    <string name="maint_diag_receipt">ローカルのリクエスト記録を利用できません</string>
+    <string name="maint_diag_source_unreadable">日次ログを読めません</string>
+    <string name="maint_diag_invalid_output">モデルの出力を利用できません</string>
+    <string name="maint_diag_config_changed">同意またはモデル選択が変更されました</string>
+    <string name="maint_diag_concurrent">メンテナンス内容が同時に変更されました</string>
+    <string name="maint_diag_unknown">詳細を取得できません</string>
+    <string name="maint_release_storage">ストレージを修復してアプリに戻る</string>
+    <string name="maint_release_local">前面でローカル保存を再試行・モデルへの再送信なし</string>
+    <string name="maint_release_review">先に確認・自動で有料リクエストを繰り返しません</string>
+    <string name="maint_release_edit">元の内容を編集するかローカル処理ルールを確認</string>
+    <string name="maint_release_enable">日次ログの送信を明示的に許可</string>
+    <string name="maint_release_select">利用可能なメンテナンスモデルを選択</string>
+    <string name="maint_release_repair">原因を修正するか元の内容を編集</string>
+    <string name="maint_release_foreground">次の期限到来後の前面実行機会を待つ</string>
+    <string name="maint_detail_primary">主モデル：\n%1$s</string>
+    <string name="maint_detail_fallbacks">設定済み予備モデル（順番）：\n%1$s</string>
+    <string name="maint_detail_actual">最後に試したモデル：\n%1$s</string>
+</resources>

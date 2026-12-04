@@ -1,0 +1,34 @@
+<resources>
+    <string name="maint_diag_idle">Ожидание</string>
+    <string name="maint_diag_calling">Запрос к модели</string>
+    <string name="maint_diag_publish_pending">Ожидание локального сохранения</string>
+    <string name="maint_diag_yielded">Пауза до следующей возможности</string>
+    <string name="maint_diag_blocked">Заблокировано; требуется действие</string>
+    <string name="maint_diag_valid">Доступно для чтения</string>
+    <string name="maint_diag_missing">Ещё не создано</string>
+    <string name="maint_diag_storage">Записи обслуживания не читаются</string>
+    <string name="maint_diag_write_failed">Ошибка локального сохранения</string>
+    <string name="maint_diag_outcome">Результат запроса неизвестен</string>
+    <string name="maint_diag_source_changed">Исходное содержимое изменилось</string>
+    <string name="maint_diag_size">Содержимое превышает лимит размера</string>
+    <string name="maint_diag_credentials">Проверьте учётные данные или права</string>
+    <string name="maint_diag_rate_limit">Лимит запросов провайдера</string>
+    <string name="maint_diag_server">Ошибка сервиса провайдера</string>
+    <string name="maint_diag_receipt">Локальные записи запросов недоступны</string>
+    <string name="maint_diag_source_unreadable">Дневной журнал не читается</string>
+    <string name="maint_diag_invalid_output">Ответ модели нельзя использовать</string>
+    <string name="maint_diag_config_changed">Согласие или выбор модели изменились</string>
+    <string name="maint_diag_concurrent">Содержимое обслуживания изменено одновременно</string>
+    <string name="maint_diag_unknown">Подробности недоступны</string>
+    <string name="maint_release_storage">Исправьте хранилище и вернитесь в приложение</string>
+    <string name="maint_release_local">Повторить локальное сохранение на переднем плане; без нового запроса к модели</string>
+    <string name="maint_release_review">Сначала проверка; без автоматической повторной оплаты</string>
+    <string name="maint_release_edit">Измените источник или проверьте локальные правила обработки</string>
+    <string name="maint_release_enable">Явно разрешите отправку дневных журналов</string>
+    <string name="maint_release_select">Выберите доступную модель обслуживания</string>
+    <string name="maint_release_repair">Устраните причину или измените источник</string>
+    <string name="maint_release_foreground">Дождитесь следующей возможности в открытом приложении</string>
+    <string name="maint_detail_primary">Основная модель:\n%1$s</string>
+    <string name="maint_detail_fallbacks">Настроенный резерв (по порядку):\n%1$s</string>
+    <string name="maint_detail_actual">Последняя использованная модель:\n%1$s</string>
+</resources>

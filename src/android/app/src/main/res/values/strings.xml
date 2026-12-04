@@ -599,12 +599,9 @@
     <string name="memory_maint_ai_subtitle">Off by default. Turning it on consents to this batch of memory content leaving the device for the provider you select below.</string>
     <string name="memory_maint_primary_title">Maintenance model</string>
     <string name="memory_maint_primary_none">Not selected</string>
-    <string name="memory_maint_primary_missing">%1$s (no longer available)</string>
     <string name="memory_maint_primary_subtitle">Used only for memory maintenance — never borrowed from the chat session or the compaction pin.</string>
     <string name="memory_maint_dialog_title">Pick the maintenance model</string>
-    <string name="memory_maint_dialog_clear">Do not maintain automatically</string>
-    <string name="memory_maint_dialog_use_chat_model">Use the chat model (%1$s)</string>
-    <string name="memory_maint_dialog_search">Search models</string>
+    <string name="memory_maint_dialog_clear">No maintenance model selected</string>
     <string name="memory_maint_dialog_clear_subtitle">No model selected — nothing is sent</string>
     <string name="memory_maint_status_title">Status</string>
     <string name="memory_maint_status_never">Nothing pending</string>
@@ -1695,7 +1692,6 @@
     <string name="runtime_limits_compact_model_desc">Model tried first when auto-compaction runs; the rest of the chain follows the session.</string>
     <string name="runtime_limits_compact_model_follow">Follow session</string>
     <string name="runtime_limits_compact_model_follow_desc">Use the session’s own model chain</string>
-    <string name="runtime_limits_compact_model_stale">unavailable</string>
     <string name="runtime_limits_compact_model_dialog_title">Choose compaction model</string>
     <string name="runtime_limits_memory_inject">Memory: injection lines</string>
     <string name="runtime_limits_memory_inject_desc">Max daily-log lines injected into the system prompt. Default 200.</string>

@@ -1508,7 +1508,6 @@
     <string name="runtime_limits_compact_model_desc">Модель, которая пробуется первой при автосжатии; остальная цепочка следует за сессией.</string>
     <string name="runtime_limits_compact_model_follow">Как в сессии</string>
     <string name="runtime_limits_compact_model_follow_desc">Использовать собственную цепочку моделей сессии</string>
-    <string name="runtime_limits_compact_model_stale">недоступна</string>
     <string name="runtime_limits_compact_model_dialog_title">Выбрать модель сжатия</string>
     <string name="runtime_limits_memory_inject">Память: строк инъекции</string>
     <string name="runtime_limits_memory_inject_desc">Максимум строк дневного лога в системном промпте. По умолчанию 200.</string>
@@ -1744,12 +1743,9 @@
     <string name="memory_maint_ai_subtitle">По умолчанию выключено. Включение означает согласие на то, что эта часть содержимого памяти покинет устройство и уйдёт выбранному ниже провайдеру.</string>
     <string name="memory_maint_primary_title">Модель обслуживания</string>
     <string name="memory_maint_primary_none">Не выбрано</string>
-    <string name="memory_maint_primary_missing">%1$s (больше недоступно)</string>
     <string name="memory_maint_primary_subtitle">Только для обслуживания памяти — никогда не заимствуется из сеанса чата или пина сжатия.</string>
     <string name="memory_maint_dialog_title">Выбор модели обслуживания</string>
-    <string name="memory_maint_dialog_clear">Не обслуживать автоматически</string>
-    <string name="memory_maint_dialog_use_chat_model">Использовать модель чата (%1$s)</string>
-    <string name="memory_maint_dialog_search">Поиск моделей</string>
+    <string name="memory_maint_dialog_clear">Модель обслуживания не выбрана</string>
     <string name="memory_maint_dialog_clear_subtitle">Модель не выбрана — ничего не отправляется</string>
     <string name="memory_maint_status_title">Состояние</string>
     <string name="memory_maint_status_never">Ничего не ожидает</string>

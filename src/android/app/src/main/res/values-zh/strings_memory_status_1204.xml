@@ -9,7 +9,6 @@
     <string name="memory_status_checked_time">检查 %1$s · 发布 %2$s</string>
     <string name="memory_status_due_time">到期 %1$s · 重试 %2$s</string>
     <string name="memory_status_budget">剩余调用 %1$s · 重置 %2$s</string>
-    <string name="memory_status_route">主模型 %1$s · 备用 %2$s · 实际 %3$s</string>
     <string name="memory_status_hot">热规则 %1$s/%2$s · %3$s B · 未注入 %4$s</string>
     <string name="memory_status_reason">原因 %1$s · 解除条件 %2$s</string>
     <string name="memory_status_semantic_unknown">语义索引：新鲜度未知（与蒸馏分开）</string>

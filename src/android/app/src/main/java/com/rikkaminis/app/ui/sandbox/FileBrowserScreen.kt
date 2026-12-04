@@ -434,15 +434,8 @@ private fun FileItemRow(
             }
         }
 
-        // Chevron for directories
-        if (item.isDirectory) {
-            Icon(
-                Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                contentDescription = null,
-                modifier = Modifier.size(20.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
+        // Directory navigation belongs to the whole row. A second, inert
+        // chevron beside the overflow menu only duplicates that affordance.
     }
 
     // [T-android-file-context-copy-abs-path] File context menu, anchored to

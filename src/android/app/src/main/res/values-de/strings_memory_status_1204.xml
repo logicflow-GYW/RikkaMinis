@@ -9,7 +9,6 @@
     <string name="memory_status_checked_time">Geprüft %1$s · veröffentlicht %2$s</string>
     <string name="memory_status_due_time">Fällig %1$s · Wiederholung %2$s</string>
     <string name="memory_status_budget">Verbleibende Aufrufe %1$s · Rücksetzung %2$s</string>
-    <string name="memory_status_route">Primär %1$s · Ersatz %2$s · tatsächlich %3$s</string>
     <string name="memory_status_hot">Aktive Regeln %1$s/%2$s · %3$s B · ausgelassen %4$s</string>
     <string name="memory_status_reason">Grund %1$s · Freigabe %2$s</string>
     <string name="memory_status_semantic_unknown">Semantischer Index: Aktualität unbekannt (getrennt von Verdichtung)</string>

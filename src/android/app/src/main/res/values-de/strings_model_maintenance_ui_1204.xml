@@ -1,0 +1,34 @@
+<resources>
+    <string name="maint_diag_idle">Wartet</string>
+    <string name="maint_diag_calling">Modellanfrage läuft</string>
+    <string name="maint_diag_publish_pending">Wartet auf lokales Speichern</string>
+    <string name="maint_diag_yielded">Bis zur nächsten Gelegenheit pausiert</string>
+    <string name="maint_diag_blocked">Blockiert; Aktion erforderlich</string>
+    <string name="maint_diag_valid">Lesbar</string>
+    <string name="maint_diag_missing">Noch nicht erstellt</string>
+    <string name="maint_diag_storage">Wartungsdaten sind nicht lesbar</string>
+    <string name="maint_diag_write_failed">Lokales Speichern fehlgeschlagen</string>
+    <string name="maint_diag_outcome">Anfrageergebnis unbekannt</string>
+    <string name="maint_diag_source_changed">Quellinhalt geändert</string>
+    <string name="maint_diag_size">Inhalt überschreitet die Größenbegrenzung</string>
+    <string name="maint_diag_credentials">Zugangsdaten oder Berechtigungen prüfen</string>
+    <string name="maint_diag_rate_limit">Anbieter begrenzt Anfragen</string>
+    <string name="maint_diag_server">Anbieterdienst fehlerhaft</string>
+    <string name="maint_diag_receipt">Lokale Anfragedaten nicht verfügbar</string>
+    <string name="maint_diag_source_unreadable">Tagesprotokoll nicht lesbar</string>
+    <string name="maint_diag_invalid_output">Modellausgabe nicht verwendbar</string>
+    <string name="maint_diag_config_changed">Zustimmung oder Modellauswahl geändert</string>
+    <string name="maint_diag_concurrent">Wartungsinhalt gleichzeitig geändert</string>
+    <string name="maint_diag_unknown">Keine Details verfügbar</string>
+    <string name="maint_release_storage">Speicher reparieren, dann zur App zurückkehren</string>
+    <string name="maint_release_local">Lokal im Vordergrund erneut speichern; keine neue Modellanfrage</string>
+    <string name="maint_release_review">Zuerst prüfen; keine automatische erneute Bezahlung</string>
+    <string name="maint_release_edit">Quelle bearbeiten oder lokale Verarbeitungsregeln prüfen</string>
+    <string name="maint_release_enable">Versand der Tagesprotokolle ausdrücklich erlauben</string>
+    <string name="maint_release_select">Verfügbares Wartungsmodell auswählen</string>
+    <string name="maint_release_repair">Ursache beheben oder Quelle bearbeiten</string>
+    <string name="maint_release_foreground">Auf die nächste fällige Gelegenheit im Vordergrund warten</string>
+    <string name="maint_detail_primary">Primärmodell:\n%1$s</string>
+    <string name="maint_detail_fallbacks">Konfigurierte Ersatzmodelle (Reihenfolge):\n%1$s</string>
+    <string name="maint_detail_actual">Zuletzt versuchtes Modell:\n%1$s</string>
+</resources>
