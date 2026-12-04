@@ -517,6 +517,9 @@ class BrowserTabPool(private val context: Context) : ComponentCallbacks2 {
     // -- Session --
 
     fun setSession(sessionId: String) {
+        check(com.rikkaminis.app.ui.chat.ChatViewModelStore.historyGate.admit(sessionId, "browser_owner")) {
+            "Session is being deleted or was deleted"
+        }
         // [dv23-B4 B-04] A full session bind takes ownership of that session's
         // persisted tabs again, so the borrow latch must be cleared before the
         // first save (the previous owner of this boolean may have been a
@@ -579,6 +582,9 @@ class BrowserTabPool(private val context: Context) : ComponentCallbacks2 {
      * coupling but change the pool's identity and lifetime (out of scope).
      */
     fun bindSessionContextOnly(sessionId: String) {
+        check(com.rikkaminis.app.ui.chat.ChatViewModelStore.historyGate.admit(sessionId, "browser_owner")) {
+            "Session is being deleted or was deleted"
+        }
         val decision = BrowserSessionBinding.decideRebind(this.sessionId, sessionId)
         if (!decision.rebind) return
         this.sessionId = sessionId
@@ -1026,6 +1032,9 @@ class BrowserTabPool(private val context: Context) : ComponentCallbacks2 {
         input: BrowserActionInput,
         singleTab: Boolean = false,
     ): BrowserActionResult {
+        check(com.rikkaminis.app.ui.chat.ChatViewModelStore.historyGate.admit(input.sessionId ?: sessionId, "browser_owner")) {
+            "Session is being deleted or was deleted"
+        }
         // [browser-rss P4] 打点定位：每个 action 执行前后各读一次主进程 VmRSS，
         // 把增量归因到具体 action（navigate/screenshot/click/…）。WebView 渲染
         // 进程是主进程 native/mmap 之外的另一大内存来源，但这条 browser 路径

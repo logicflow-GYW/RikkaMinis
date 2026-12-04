@@ -4,6 +4,7 @@ import android.util.Log
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 import com.rikkaminis.app.diagnostics.SessionIdAliases
+import com.rikkaminis.app.data.SessionHistoryGate
 import com.rikkaminis.app.logging.AppLogger
 
 /**
@@ -18,6 +19,20 @@ import com.rikkaminis.app.logging.AppLogger
 object ChatViewModelStore {
 
     private const val TAG = "ChatVMStore"
+
+    val historyGate = SessionHistoryGate(this)
+
+    @Synchronized
+    fun acquireHistoryDeletion(sessionId: String): AutoCloseable? {
+        val key = resolveKey(sessionId)
+        return historyGate.acquire(key, key in stores || key == activeSessionId || key.startsWith("__new__"))
+    }
+
+    @Synchronized
+    fun historyProtection(sessionId: String): String? {
+        val key = resolveKey(sessionId)
+        return if (key in stores || key == activeSessionId) "resident_or_foreground" else historyGate.reason(key)
+    }
 
     /**
      * One ViewModelStore per canonical sessionId. Each store contains at most
@@ -71,6 +86,7 @@ object ChatViewModelStore {
     @Synchronized
     fun ownerFor(sessionId: String): ViewModelStoreOwner {
         val key = resolveKey(sessionId)
+        check(historyGate.admit(key, "vm_owner")) { "Session is being deleted or was deleted" }
         val store = stores.getOrPut(key) {
             AppLogger.info(TAG, "allocate store for $key (total=${stores.size + 1})")
             ViewModelStore()
@@ -150,6 +166,7 @@ object ChatViewModelStore {
 
     @Synchronized
     fun setActiveSession(sessionId: String?) {
+        if (sessionId != null && !historyGate.available(resolveKey(sessionId))) return
         activeSessionIdInternal = sessionId
     }
 

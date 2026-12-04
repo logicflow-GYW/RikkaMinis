@@ -60,7 +60,7 @@ class SessionsOffloadHandler(
         // stays a value option: declaring IT boolean would eat its `<sec>`.
         val args = OffloadArgs(
             request.argv.drop(1),
-            booleanFlags = setOf("full", "async", "wait", "help", "h"),
+            booleanFlags = setOf("full", "async", "wait", "help", "h", "dry-run"),
         )
         if (args.hasFlag("h", "help")) {
             return NativeOffloadResult(0, OffloadOutput.formatBody(HELP_TEXT, args) + "\n")
@@ -76,7 +76,7 @@ class SessionsOffloadHandler(
         // 2026-01-01`) is the same failure one spelling over: OffloadArgs files
         // it as a BOOLEAN flag, the bound then reads as "no filter" and the
         // whole history comes back.
-        sessionsOptionProblem(sub, args)?.let { problem ->
+        (sessionsOptionProblem(sub, args) ?: sessionHistoryArgumentsProblem(sub, request.argv.drop(1), args))?.let { problem ->
             val err = errorEnvelope(sub, "INVALID_ARGS", problem)
             return NativeOffloadResult(
                 EXIT_INVALID_ARGS,
@@ -85,6 +85,8 @@ class SessionsOffloadHandler(
         }
         return try {
             when (sub) {
+                "candidates" -> emit("candidates", runBlocking { SessionHistoryAccess(context, repo).candidates(args, request) }, args)
+                "delete" -> cmdHistoryDelete(args, request)
                 "list" -> cmdList(args)
                 "search" -> cmdSearch(args)
                 "messages" -> cmdMessages(args)
@@ -144,6 +146,26 @@ class SessionsOffloadHandler(
                 OffloadOutput.formatBody(err.toString(2), args) + "\n",
             )
         }
+    }
+
+    private fun cmdHistoryDelete(args: OffloadArgs, request: NativeOffloadRequest): NativeOffloadResult {
+        val ids = com.rikkaminis.app.data.SessionHistoryPolicy.ids(args.get("ids")!!)
+        val call = com.rikkaminis.app.sandbox.NativeOffloadServer.currentCallContext()
+        val results = runBlocking { SessionHistoryAccess(context, repo).delete(ids, args.hasFlag("dry-run"), request) {
+            call?.isCancelled == true
+        } }
+        val ok = results.all { it.status in setOf("deleted", "already_absent", "eligible") }
+        val data = JSONObject().put("requested", ids.size).put("dry_run", args.hasFlag("dry-run"))
+            .put("results", JSONArray().apply { results.forEach { result ->
+                put(JSONObject().put("session_id", result.id).put("status", result.status)
+                    .put("reason", result.reason ?: JSONObject.NULL).put("db_deleted", result.dbDeleted)
+                    .put("files", result.files).put("session_cleanup", result.sessionCleanup))
+            } })
+        for (status in listOf("deleted", "already_absent", "eligible", "skipped", "partial", "failed"))
+            data.put(status, results.count { it.status == status })
+        if (!ok) data.put("error", "PARTIAL").put("message", "Some targets were protected or incomplete; inspect each result")
+        val envelope = JSONObject().put("ok", ok).put("tool", "minis-sessions-cli").put("action", "delete").put("data", data)
+        return NativeOffloadResult(if (ok) 0 else 1, OffloadOutput.formatBody(envelope.toString(2), args) + "\n")
     }
 
     private fun cmdList(args: OffloadArgs): NativeOffloadResult {
@@ -553,7 +575,7 @@ class SessionsOffloadHandler(
          * message still lists an older, shorter set (`send` was dispatchable
          * while the text said "list, search, messages").
          */
-        private val SUBCOMMANDS = listOf("list", "search", "messages", "send")
+        private val SUBCOMMANDS = listOf("list", "search", "messages", "send") + listOf("candidates", "delete")
 
         private const val HELP_TEXT = """minis-sessions-cli - Query historical chat sessions and messages
 
@@ -561,6 +583,15 @@ USAGE:
   minis-sessions-cli <command> [options]
 
 COMMANDS:
+  candidates  Cold, unpinned history metadata; oldest first, keyset pages (default/max 100)
+  delete      Delete whole sessions + exclusive files by --ids <full_uuid,...> (max 100)
+              Default available; no permission switch or confirmation. --dry-run checks only.
+              Strict rolling 168h touch lock; pinned/current/busy/unknown/shortcut targets protected.
+              Older than 7 days is a candidate, NOT an expiry policy. Never bypass protection.
+              --cursor <position> is candidates-only; not authorization or a frozen snapshot.
+              Results: deleted/already_absent/skipped/partial/failed; inspect db_deleted/files/session_cleanup.
+              exit 0 complete, 1 protected/partial/failed, 2 invalid args (zero deletion).
+              Message-attached usage disappears with messages; internal usage ledger is retained.
   list      List recent sessions (default: 50, max: 100)
   search    Search message content across sessions (requires --keywords)
   messages  Read messages from a specific session (requires --id)

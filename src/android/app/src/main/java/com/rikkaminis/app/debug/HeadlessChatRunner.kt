@@ -63,6 +63,9 @@ internal object HeadlessChatRunner {
 
     @Synchronized
     private fun providerFor(context: Context, sessionId: String): ViewModelProvider {
+        check(ChatViewModelStore.historyGate.admit(sessionId, "headless_owner")) {
+            "Session is being deleted or was deleted"
+        }
         val cached = providers[sessionId]
         if (cached != null) return cached
         val app = app(context)

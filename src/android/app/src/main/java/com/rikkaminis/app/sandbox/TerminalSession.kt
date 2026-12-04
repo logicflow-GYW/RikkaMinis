@@ -163,6 +163,7 @@ class TerminalSession(private val context: Context) {
      * executable with the same args the legacy [buildInteractiveCommand] built.
      */
     fun start(sessionId: String? = null, initialCols: Int = DEFAULT_COLS, initialRows: Int = DEFAULT_ROWS) {
+        if (!com.rikkaminis.app.ui.chat.ChatViewModelStore.historyGate.admit(sessionId, "pty_owner")) return
         // [meta1028 D3-F02] A RUNNING PTY whose rootfs was deleted and
         // re-extracted underneath it (`RootfsManager.reset()` → hook →
         // `bootGate.invalidate()`) has to be torn down, not kept: its whole

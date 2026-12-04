@@ -363,6 +363,9 @@ object ExecutionCoordinator {
         /** `(line, isPartial)` — see PersistentShell.CommandCallback.lineCallback. */
         lineCallback: ((String, Boolean) -> Unit)? = null
     ): CommandResult {
+        check(com.rikkaminis.app.ui.chat.ChatViewModelStore.historyGate.admit(sessionId, "shell_owner")) {
+            "Session is being deleted or was deleted"
+        }
         // [native-rss-tool-guard] Process-memory hard gate BEFORE any shell work.
         // Debug.getNativeHeapAllocatedSize() is blind to mmap/thread-stack/mapped
         // tmpfile growth — the exact shape of the 2026-08-19 crash (RSS 5.8–6.0GB

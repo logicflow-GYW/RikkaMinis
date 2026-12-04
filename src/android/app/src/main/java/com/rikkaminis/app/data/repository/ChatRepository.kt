@@ -42,7 +42,17 @@ class ChatRepository(
     // already gone; failing the delete now would double-delete or surface a
     // spurious error for work that is already done).
     val onSessionDeleted: ((String) -> Unit)? = null,
+    val onHistorySessionDeleted: ((String) -> Map<String, Boolean>)? = null,
 ) {
+
+    suspend fun historyMetadata(id: String? = null): List<com.rikkaminis.app.data.SessionHistoryMetadata> =
+        dao.historyMetadata(com.rikkaminis.app.data.db.SessionHistorySql.query(id)).map { it.metadata() }
+
+    suspend fun deleteColdHistory(id: String, invocationTime: Long): String? =
+        dao.deleteColdHistory(id, invocationTime)
+
+    fun cleanupHistorySession(id: String): Map<String, Boolean> =
+        onHistorySessionDeleted?.invoke(id) ?: mapOf("cleanup_hook_unavailable" to false)
 
     fun observeSessions(): Flow<List<ChatSessionEntity>> = dao.observeSessions()
 

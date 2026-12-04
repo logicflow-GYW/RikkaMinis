@@ -21,6 +21,11 @@ class WebAppShortcutRepository(private val dao: WebAppShortcutDao) {
         iconCachePath: String?,
         sourceSessionId: String?,
     ): WebAppShortcutEntity {
+        if (pathScope == SCOPE_SESSION_ATTACHMENT) {
+            check(!scopeContext.isNullOrBlank() && com.rikkaminis.app.ui.chat.ChatViewModelStore.historyGate.admit(scopeContext, "shortcut_owner")) {
+                "Session is being deleted or was deleted"
+            }
+        }
         val entity = WebAppShortcutEntity(
             id = UUID.randomUUID().toString(),
             htmlPath = htmlPath,

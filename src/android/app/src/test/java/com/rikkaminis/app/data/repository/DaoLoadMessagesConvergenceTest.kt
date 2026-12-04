@@ -102,6 +102,8 @@ class DaoLoadMessagesConvergenceTest {
         override fun observeSessions(): Flow<List<ChatSessionEntity>> = emptyFlow()
         override fun observeSessionsSorted(): Flow<List<ChatSessionEntity>> = emptyFlow()
         override suspend fun listSessions(): List<ChatSessionEntity> = emptyList()
+        override suspend fun historyMetadata(query: androidx.sqlite.db.SupportSQLiteQuery): List<com.rikkaminis.app.data.db.SessionHistoryRow> = emptyList()
+
         override suspend fun getSession(id: String): ChatSessionEntity? = null
         override suspend fun getMessage(id: String): MessageEntity? = null
         override suspend fun sessionIdOf(id: String): String? = null
