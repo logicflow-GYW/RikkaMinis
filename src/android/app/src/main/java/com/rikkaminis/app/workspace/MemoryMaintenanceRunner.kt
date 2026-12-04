@@ -85,6 +85,14 @@ class MemoryMaintenanceRunner(
          * make a log that legitimately fits look oversized.
          */
         private const val PROMPT_ENVELOPE_BYTES = 4096
+
+        /**
+         * [parked-reason-1204] Shown when a parked batch itself carries no
+         * reason (a state file written by an older build). Never blank:
+         * "failed (—)" is the display this fixes.
+         */
+        private const val PARKED_WITHOUT_REASON =
+            "a batch is parked because its source could not be sent; edit that daily log to retry"
     }
 
     /** Outcome of one model call, as the runner needs to see it. */
@@ -381,14 +389,37 @@ class MemoryMaintenanceRunner(
             val current = observations.mapNotNull { o -> state.sourceFor(o.name)?.takeIf {
                 it.versionHash == o.hash || it.observedHash == o.hash || it.publishedHash == o.hash
             } }
+            // [parked-reason-1204] A successful publish clears `lastError` but
+            // deliberately keeps OTHER parked batches (afterPublish only
+            // releases the sources it claimed). Deriving the status from
+            // `parkedHashes` alone then wrote STATUS_FAILED with an EMPTY
+            // reason on every later idle cycle, and the screen said "last run
+            // failed (—)": a failure the user cannot act on, for a batch that
+            // failed before the publish that cleared the text.
+            val parkedHit = state.parked.filter { p ->
+                p.reason.isNotBlank() && observations.any { it.name == p.sourceName && it.hash == p.sourceHash }
+            }
             val status = when {
                 current.any { it.disposition == MemoryMaintenanceModel.DISPOSITION_PARTIAL } -> MemoryMaintenanceModel.DISPOSITION_PARTIAL
                 state.parkedHashes.any { (n, h) -> observations.any { it.name == n && it.hash == h } } -> MemoryMaintenanceModel.STATUS_FAILED
                 current.any { it.disposition == MemoryMaintenanceModel.DISPOSITION_CHECKED } -> MemoryMaintenanceModel.DISPOSITION_CHECKED
                 else -> MemoryMaintenanceModel.STATUS_NEVER
             }
-            saveState(state.copy(lastStatus = status, phase = "idle"))
-            return Outcome(status, if (status == MemoryMaintenanceModel.STATUS_NEVER) "no undistilled daily log" else state.lastError)
+            // Only the failed arm rewrites lastError: the other statuses must
+            // not turn this diagnostic text into their own reason.
+            val detail = when (status) {
+                MemoryMaintenanceModel.STATUS_FAILED -> state.lastError.ifBlank {
+                    parkedHit.firstOrNull()?.reason?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: PARKED_WITHOUT_REASON
+                }
+                MemoryMaintenanceModel.STATUS_NEVER -> "no undistilled daily log"
+                else -> state.lastError
+            }
+            saveState(state.copy(
+                lastStatus = status, phase = "idle",
+                lastError = if (status == MemoryMaintenanceModel.STATUS_FAILED) detail else state.lastError,
+            ))
+            return Outcome(status, detail)
         }
         if (trigger != MemoryMaintenancePolicy.Trigger.DUE) {
             val status = statusOf(trigger)

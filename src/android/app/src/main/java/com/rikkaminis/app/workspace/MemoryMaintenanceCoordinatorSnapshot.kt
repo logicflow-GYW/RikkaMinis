@@ -71,6 +71,11 @@ data class MemoryMaintenanceCoordinatorSnapshot(
                 reason.startsWith("the model selection changed") -> "route_changed"
             reason.startsWith("the model this batch used was removed") -> "model_unavailable"
             reason.startsWith("generation moved") -> "concurrent_write"
+            // [parked-reason-1204] Legacy park texts written by builds that did
+            // not yet carry the whitelist. Without these the very reasons the
+            // new display now surfaces would still be masked as withheld.
+            reason.startsWith("not sent:") || reason.startsWith("batch prompt is") -> "source_over_budget"
+            reason.startsWith("a batch is parked") -> "parked_source_unsendable"
             reason.startsWith("model configuration") || reason.startsWith("route") -> "route_changed"
             else -> "details_withheld"
         }
