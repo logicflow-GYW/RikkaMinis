@@ -188,7 +188,7 @@ internal fun ChatViewModel.retryLast() {
                             // we're in the finally block of the agent loop and
                             // the stream has already flushed its last delta.
                             publishOverlayReplyExcerpt(activeSessionId)
-                            SessionActivityTracker.setInactive(activeSessionId)
+                            SessionActivityTracker.setInactive(activeSessionId, _canResume.value)
                         }
                         SessionConcurrencyManager.releaseSlot(activeSessionId)
                         AppLogger.info(ChatViewModel.TAG_STREAM, "retryLast streamJob FINALLY exit")

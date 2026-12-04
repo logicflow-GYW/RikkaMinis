@@ -307,9 +307,9 @@ internal fun ChatViewModel.switchModelAndRerun(label: String) {
     flushAllStreamingDeltas()
     ExecutionCoordinator.stopCurrentCommand(activeSessionId)
     SessionActivityTracker.clearToolRunning(com.rikkaminis.app.service.ToolOutcome.Cancelled)
-    SessionActivityTracker.setInactive(activeSessionId)
+    SessionActivityTracker.setInactive(activeSessionId, _canResume.value)
     if (isDraft && realSessionId.isNotEmpty() && activeSessionId != sessionId) {
-        SessionActivityTracker.setInactive(sessionId)
+        SessionActivityTracker.setInactive(sessionId, _canResume.value)
         ExecutionCoordinator.stopCurrentCommand(sessionId)
     }
 

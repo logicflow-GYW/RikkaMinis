@@ -4697,7 +4697,7 @@ class ChatViewModel(
                                     // we're in the finally block of the agent loop and
                                     // the stream has already flushed its last delta.
                                     publishOverlayReplyExcerpt(activeSessionId)
-                                    SessionActivityTracker.setInactive(activeSessionId)
+                                    SessionActivityTracker.setInactive(activeSessionId, _canResume.value)
                                 }
                             }
                             SessionConcurrencyManager.releaseSlot(activeSessionId)
@@ -4863,9 +4863,9 @@ class ChatViewModel(
             // state (⊘) instead of carrying over the prior tool's outcome.
             publishOverlayReplyExcerpt(activeSessionId)
             SessionActivityTracker.clearToolRunning(com.rikkaminis.app.service.ToolOutcome.Cancelled)
-            SessionActivityTracker.setInactive(activeSessionId)
+            SessionActivityTracker.setInactive(activeSessionId, _canResume.value)
             if (isDraft && realSessionId.isNotEmpty() && activeSessionId != sessionId) {
-                SessionActivityTracker.setInactive(sessionId)
+                SessionActivityTracker.setInactive(sessionId, _canResume.value)
             }
             // Stop whichever shell the agent loop is actually dispatching against.
             // Before `ensureSession()` that is the draft id; after, the real id.
@@ -5103,7 +5103,7 @@ class ChatViewModel(
                                     // we're in the finally block of the agent loop and
                                     // the stream has already flushed its last delta.
                                     publishOverlayReplyExcerpt(activeSessionId)
-                                    SessionActivityTracker.setInactive(activeSessionId)
+                                    SessionActivityTracker.setInactive(activeSessionId, _canResume.value)
                                 }
                             }
                             SessionConcurrencyManager.releaseSlot(activeSessionId)

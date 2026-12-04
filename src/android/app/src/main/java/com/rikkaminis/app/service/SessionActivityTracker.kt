@@ -548,7 +548,7 @@ object SessionActivityTracker {
      * sessions remain active *and* the user is no longer present in any
      * chat.
      */
-    fun setInactive(sessionId: String) {
+    fun setInactive(sessionId: String, canResumeAtEnd: Boolean) {
         // [fix/audit0917-b8] Claim the transition atomically. The old body read
         // `wasActive` and then removed the id in two separate steps, so two
         // concurrent setInactive(sameId) calls could both observe true and
@@ -564,10 +564,15 @@ object SessionActivityTracker {
         // [gpt62-chat-state S3] A run just ENDED. Any badge derivation that read
         // the tail before this point may still believe this session is
         // interrupted (it can also have read a tail that a final persist has
-        // since extended). Bumping invalidates that derivation, which is the
-        // difference between "the completed task usually shows clean" and "the
-        // completed task cannot come back as paused".
-        SessionBadgeRevision.bump()
+        // since extended). Bumping invalidates that derivation.
+        //
+        // [gpt62-badge-atomic-1204] Publish the FINAL canResume answer under the
+        // same lock. A bare bump closed only the check-then-write window; the
+        // `false → false` completion had no later emission to clear a stale
+        // PAUSED that a pre-bump reconcile had just written. Passing the same
+        // value the UI will use makes completion and interruption settle the
+        // badge in one transaction.
+        SessionBadgeStore.publishPausedFromCanResume(sessionId, canResumeAtEnd)
         val wasError = pendingErrorFlag.consume(sessionId)
         AppLogger.info(TAG, "Session deactivated: $sessionId (total: ${_activeSessions.value.size})")
 
