@@ -172,7 +172,13 @@ object MemoryMaintenanceStore {
                     consentRevision = o.optLong("consentRevision"), routeRevision = o.optLong("routeRevision"),
                     attemptedEntryIds = o.optJSONArray("attemptedEntryIds")?.let { a ->
                         (0 until a.length()).map { a.optString(it) }
-                    }.orEmpty(),
+                    } ?: if (schema == 1) {
+                        // Schema 1 persisted a claim BEFORE both debit and send,
+                        // but never recorded which phase it reached. Absence of
+                        // the new field cannot prove "not called", even after
+                        // the lease expires or the daily counter rolls over.
+                        listOf(o.optString("modelEntryId").ifBlank { "legacy_unknown" })
+                    } else emptyList(),
                     primaryEntryId = o.optString("primaryEntryId"),
                     fallbackEntryIds = o.optJSONArray("fallbackEntryIds")?.let { a ->
                         (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() }

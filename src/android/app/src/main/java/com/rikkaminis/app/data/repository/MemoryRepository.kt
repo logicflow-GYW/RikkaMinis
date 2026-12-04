@@ -72,6 +72,8 @@ class MemoryRepository(private val memoryDir: File) {
         // back into the next LLM call. Counted as UTF-8 bytes (matches
         // what the provider sees over the wire).
         private const val MAX_OUTPUT_BYTES = 30 * 1024  // 30 KB
+        // The whole-rule selector must also pay for its final match/omission line.
+        private const val ROLLUP_SEARCH_STATUS_BYTES = 128
 
         // Canonical daily-log entry marker — the same boundaries writeMemory
         // (`<!-- ts -->\ncontent\n\n`, appendText) and
@@ -345,7 +347,7 @@ class MemoryRepository(private val memoryDir: File) {
                     MemoryRuleSearch.searchEntries(
                         MemoryRuleProjection.parse(content), keywordList,
                         (entryLineBudget - 1).coerceAtLeast(0),
-                        (MAX_OUTPUT_BYTES - totalBytes - 256).coerceAtLeast(0),
+                        (MAX_OUTPUT_BYTES - totalBytes - 256 - ROLLUP_SEARCH_STATUS_BYTES).coerceAtLeast(0),
                     )
                 } catch (_: Exception) {
                     // Corrupt/unsupported metadata is unknown, not an empty rule set.
@@ -362,7 +364,7 @@ class MemoryRepository(private val memoryDir: File) {
             } else if (keywordList.isEmpty()) {
                 // Return file preview
                 val lines = content.lines()
-                val take = minOf(lines.size, budget)
+                val take = minOf(lines.size, (entryLineBudget - 1).coerceAtLeast(0))
                 // [E2-F07] Keep the TAIL, not the head. writeMemory appends
                 // ([P1-append]), so line 0 is the OLDEST entry of the day: taking
                 // the head under the 500-line dump cap meant memory_get with no
@@ -438,12 +440,20 @@ class MemoryRepository(private val memoryDir: File) {
                 val bounded = if (MemoryRuleProjection.bytes(entry) <= remaining && entry.lines().size <= remainingLines) entry
                     else if (label == ROLLUP_FILE) null
                     else {
-                        // Ordinary log windows may end at a LINE, never a UTF-8 byte.
-                        var size = 0
-                        entry.lines().take(remainingLines).takeWhile { line ->
+                        // Preserve the file header and the NEWEST selected log
+                        // lines. A second head clip here used to undo the tail
+                        // selection above and drop exactly the newest matches.
+                        val lines = entry.lines()
+                        val header = lines.first()
+                        val newest = label != GLOBAL_FILE
+                        var size = MemoryRuleProjection.bytes(header)
+                        val candidates = lines.drop(1).let { if (newest) it.asReversed() else it }
+                        val kept = candidates.take((remainingLines - 1).coerceAtLeast(0)).takeWhile { line ->
                             val cost = MemoryRuleProjection.bytes(line) + 1
                             (size.toLong() + cost <= remaining).also { if (it) size += cost }
-                        }.joinToString("\n").ifEmpty { null }
+                        }
+                        if (size > remaining || remainingLines == 0) null else
+                            (listOf(header) + if (newest) kept.asReversed() else kept).joinToString("\n")
                     }
                 if (bounded != null) {
                     results.add(bounded)

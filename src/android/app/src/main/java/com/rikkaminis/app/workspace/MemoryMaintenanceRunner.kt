@@ -331,10 +331,13 @@ class MemoryMaintenanceRunner(
                         it != null && it.disposition == MemoryMaintenanceModel.DISPOSITION_INVALID &&
                             r.policyVersion == MemoryMaintenanceModel.POLICY_VERSION
                     }
-                    if (alreadyTerminal || (revalidatable && !manual)) {
+                    if (alreadyTerminal) {
                         receipts.finish(r)
                         continue
                     }
+                    // Leave an invalid paid answer OPEN for explicit local review
+                    // or a new validator policy; an ordinary signal is not disposal.
+                    if (revalidatable && !manual) continue
                     return@run r
                 }
                 val old = r.claim.sourceHashes
@@ -450,6 +453,10 @@ class MemoryMaintenanceRunner(
         for (entry in MemoryMaintenanceModel.attemptOrder(state)) {
             if (calls >= MemoryMaintenancePolicy.MAX_ATTEMPTS_PER_BATCH || state.callsToday >= MemoryMaintenancePolicy.MAX_CALLS_PER_DAY) break
             if (entry in claim.attemptedEntryIds) continue
+            // A deleted fallback is not an attempted request. Skip it and keep
+            // the preceding definitive failure's normal backoff/attempt policy;
+            // rejecting its admission must not restart a paid primary on every signal.
+            if (entry !in availableEntryIds()) continue
             // [F-FINAL-01] Admission is re-checked for EVERY model call, not once
             // per cycle. A request already in flight may finish, but a NEW
             // destination must be authorised at the moment it is used: turning
@@ -501,7 +508,10 @@ class MemoryMaintenanceRunner(
             }
             when (outcome) {
                 is ModelOutcome.Answer -> {
-                    try { persistAnswer(outcome) } catch (_: Exception) {
+                    // The host may already have saved the answer before its
+                    // cancellable usage await. Do not turn a redundant write
+                    // failure into outcome_unknown and discard that durable copy.
+                    if (received == null) try { persistAnswer(outcome) } catch (_: Exception) {
                         return markUnknown(loadState(), claim, "answer received but private receipt write failed", calls)
                     }
                     return resumeReceipt(received!!, calls)

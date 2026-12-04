@@ -228,8 +228,16 @@ object MemoryMaintenanceModel {
                 lastError = LEDGER_UNREADABLE_REASON,
             )
         }
+        // Only a newly verified healthy document releases the block owned by
+        // that document. Unrelated unknown outcomes, parked bytes and budgets
+        // are not reset; their reasons have independent lifecycles.
+        val recovered = if (state.storageHealth == "corrupt" &&
+            state.lastError == LEDGER_UNREADABLE_REASON
+        ) state.copy(storageHealth = "valid", lastError = "", sources = state.sources.filterNot {
+            it.disposition == DISPOSITION_BLOCKED && it.reasons == listOf(LEDGER_UNREADABLE_REASON)
+        }) else state
         val exactNames = p.commits.flatMap { it.sourceHashes.keys }.toSet()
-        var next = applyDocumentCoverage(state, observations, p.ledgerDates.toSet() - exactNames.map { it.removeSuffix(".md") }.toSet())
+        var next = applyDocumentCoverage(recovered, observations, p.ledgerDates.toSet() - exactNames.map { it.removeSuffix(".md") }.toSet())
         val sources = next.sources.associateBy { it.name }.toMutableMap()
         for (o in observations) {
             val decision = MemoryRollupDocument.versionDecision(raw, o.name, o.hash)
@@ -862,7 +870,7 @@ object MemoryMaintenanceModel {
         /** 429 / quota — the provider is throttling; another model may work. */
         RATE_LIMIT,
 
-        /** 5xx / connection reset / provider unavailable. */
+        /** An explicit provider 5xx/server error, not an ambiguous transport loss. */
         SERVER,
 
         /** The entry no longer resolves (model deleted, provider removed). */
@@ -911,14 +919,17 @@ object MemoryMaintenanceModel {
         return when {
             has("cancel", "abort") -> FailKind.CANCELLED
             has("missing_api_key", "invalid_api_key", "unauthorized", "401", "403",
-                "auth", "permission") -> FailKind.AUTH
+                "auth", "permission", "provider_disabled") -> FailKind.AUTH
             has("model_not_found", "model_missing", "no_such_model", "model not found") ->
                 FailKind.MODEL_MISSING
             has("429", "rate_limit", "rate limit", "quota", "too many requests") ->
                 FailKind.RATE_LIMIT
             has("timeout", "timed out", "deadline") -> FailKind.TIMEOUT
-            has("500", "502", "503", "504", "server_error", "unavailable",
-                "connection", "reset", "eof") -> FailKind.SERVER
+            // Worker JSON is an envelope, not proof that the provider rejected
+            // a call. Connection loss / unreadable IPC results may follow billing.
+            c == "unavailable" -> FailKind.OTHER
+            has("500", "502", "503", "504", "529", "server_error") -> FailKind.SERVER
+            has("connection", "reset", "eof", "unavailable") -> FailKind.OTHER
             has("json", "schema", "truncat", "no_rules", "invalid",
                 "ceiling", "output_ceiling") -> FailKind.BAD_OUTPUT
             else -> FailKind.OTHER
