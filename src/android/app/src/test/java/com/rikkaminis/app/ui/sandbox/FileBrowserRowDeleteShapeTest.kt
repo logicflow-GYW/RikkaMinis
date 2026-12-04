@@ -23,9 +23,9 @@ import java.io.File
  * `ui/settings`; a source-shape arm that names this exact file is what makes
  * the next round unable to miss it silently.
  *
- * Scope is deliberately narrow: it asserts the DECISION, not formatting. The
- * directory chevron and the breadcrumb separator are navigation affordances
- * and are pinned as KEPT, so a later sweep cannot remove them by accident.
+ * Scope is deliberately narrow: it asserts the DECISION, not formatting.
+ * The directory row has no decorative chevron; directory navigation remains
+ * on the whole row, and the breadcrumb separator remains functional.
  *
  * Mutation-checked (each arm reddens the expected set and nothing else):
  *   - reverting to the bare trash IconButton  -> the shape + menu arms
@@ -142,15 +142,16 @@ class FileBrowserRowDeleteShapeTest {
     }
 
     @Test
-    fun `navigation affordances are kept, not cleaned away`() {
+    fun `directory decoration is removed but navigation stays wired`() {
         val code = code()
         // The breadcrumb separator is a syntax symbol, not a row decoration:
         // without it the path segments run together and stop being readable as
         // separate clickable levels.
         val crumb = composableBody(code, "private fun BreadcrumbBar(")
         assertTrue("breadcrumb must keep its separator arrow", crumb.contains(chevron))
-        // The directory chevron is a "this opens" hint on a dense list; keeping
-        // it was a deliberate decision, so pin it against a later sweep.
-        assertTrue("directory chevron must remain on the row", fileItemRow().contains(chevron))
+        assertFalse("directory row must not duplicate navigation with a decorative arrow", fileItemRow().contains(chevron))
+        val screenBody = composableBody(code, "fun FileBrowserScreen(")
+        assertTrue("directories must still navigate on row tap", screenBody.contains("viewModel.navigateTo(item)"))
+        assertTrue("row must retain its click handler", fileItemRow().contains("onClick = onClick"))
     }
 }

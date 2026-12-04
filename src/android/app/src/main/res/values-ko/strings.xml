@@ -1554,7 +1554,6 @@
     <string name="runtime_limits_compact_model_desc">자동 압축 시 가장 먼저 시도할 모델입니다. 나머지 체인은 세션을 따릅니다.</string>
     <string name="runtime_limits_compact_model_follow">세션 따르기</string>
     <string name="runtime_limits_compact_model_follow_desc">세션 자체 모델 체인 사용</string>
-    <string name="runtime_limits_compact_model_stale">사용 불가</string>
     <string name="runtime_limits_compact_model_dialog_title">압축 모델 선택</string>
     <string name="runtime_limits_memory_inject">메모리: 주입 줄 수</string>
     <string name="runtime_limits_memory_inject_desc">시스템 프롬프트에 주입되는 최신 로그의 최대 줄 수. 기본 200.</string>
@@ -1790,12 +1789,9 @@
     <string name="memory_maint_ai_subtitle">기본값은 꺼짐입니다. 켜면 이 기억 내용 일부가 아래에서 선택한 제공업체로 기기를 떠나는 데 동의하는 것입니다.</string>
     <string name="memory_maint_primary_title">유지 관리 모델</string>
     <string name="memory_maint_primary_none">선택 안 함</string>
-    <string name="memory_maint_primary_missing">%1$s (더 이상 사용할 수 없음)</string>
     <string name="memory_maint_primary_subtitle">기억 유지 관리 전용이며 채팅 세션 또는 압축 고정 모델에서 빌려오지 않습니다.</string>
     <string name="memory_maint_dialog_title">유지 관리 모델 선택</string>
-    <string name="memory_maint_dialog_clear">자동으로 유지 관리하지 않음</string>
-    <string name="memory_maint_dialog_use_chat_model">채팅 모델 사용(%1$s)</string>
-    <string name="memory_maint_dialog_search">모델 검색</string>
+    <string name="memory_maint_dialog_clear">유지 관리 모델 선택 안 함</string>
     <string name="memory_maint_dialog_clear_subtitle">모델을 선택하지 않으면 아무것도 전송되지 않습니다</string>
     <string name="memory_maint_status_title">상태</string>
     <string name="memory_maint_status_never">대기 중인 항목 없음</string>

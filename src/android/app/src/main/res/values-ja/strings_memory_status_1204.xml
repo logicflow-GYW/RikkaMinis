@@ -9,7 +9,6 @@
     <string name="memory_status_checked_time">確認 %1$s · 公開 %2$s</string>
     <string name="memory_status_due_time">期限 %1$s · 再試行 %2$s</string>
     <string name="memory_status_budget">残りの呼出し %1$s · リセット %2$s</string>
-    <string name="memory_status_route">主モデル %1$s · 予備 %2$s · 実際 %3$s</string>
     <string name="memory_status_hot">注入ルール %1$s/%2$s · %3$s B · 未注入 %4$s</string>
     <string name="memory_status_reason">理由 %1$s · 解除条件 %2$s</string>
     <string name="memory_status_semantic_unknown">意味索引：鮮度不明（蒸留とは別）</string>

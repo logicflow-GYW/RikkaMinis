@@ -9,7 +9,6 @@
     <string name="memory_status_checked_time">Проверка %1$s · публикация %2$s</string>
     <string name="memory_status_due_time">Срок %1$s · повтор %2$s</string>
     <string name="memory_status_budget">Осталось вызовов %1$s · сброс %2$s</string>
-    <string name="memory_status_route">Основная %1$s · резерв %2$s · фактически %3$s</string>
     <string name="memory_status_hot">Правила %1$s/%2$s · %3$s Б · пропущено %4$s</string>
     <string name="memory_status_reason">Причина %1$s · условие %2$s</string>
     <string name="memory_status_semantic_unknown">Семантический индекс: актуальность неизвестна (отдельно от дистилляции)</string>

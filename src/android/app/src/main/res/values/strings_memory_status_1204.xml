@@ -9,7 +9,6 @@
     <string name="memory_status_checked_time">Checked %1$s · published %2$s</string>
     <string name="memory_status_due_time">Due %1$s · retry %2$s</string>
     <string name="memory_status_budget">Calls left %1$s · reset %2$s</string>
-    <string name="memory_status_route">Primary %1$s · fallbacks %2$s · actual %3$s</string>
     <string name="memory_status_hot">Hot rules %1$s/%2$s · %3$s B · omitted %4$s</string>
     <string name="memory_status_reason">Reason %1$s · release %2$s</string>
     <string name="memory_status_semantic_unknown">Semantic index: freshness unknown (separate from distillation)</string>

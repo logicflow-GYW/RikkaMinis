@@ -1,0 +1,34 @@
+<resources>
+    <string name="maint_diag_idle">等待处理</string>
+    <string name="maint_diag_calling">正在请求模型</string>
+    <string name="maint_diag_publish_pending">等待保存到本地</string>
+    <string name="maint_diag_yielded">已暂停，等待下次机会</string>
+    <string name="maint_diag_blocked">已阻塞，需要处理</string>
+    <string name="maint_diag_valid">可正常读取</string>
+    <string name="maint_diag_missing">尚未创建</string>
+    <string name="maint_diag_storage">维护记录无法读取</string>
+    <string name="maint_diag_write_failed">本地保存失败</string>
+    <string name="maint_diag_outcome">请求结果无法确认</string>
+    <string name="maint_diag_source_changed">源内容已变化</string>
+    <string name="maint_diag_size">内容超过大小限制</string>
+    <string name="maint_diag_credentials">请检查凭据或权限</string>
+    <string name="maint_diag_rate_limit">服务商限流</string>
+    <string name="maint_diag_server">服务商服务异常</string>
+    <string name="maint_diag_receipt">本地请求记录不可用</string>
+    <string name="maint_diag_source_unreadable">日报无法读取</string>
+    <string name="maint_diag_invalid_output">模型输出无法使用</string>
+    <string name="maint_diag_config_changed">授权或模型选择已变化</string>
+    <string name="maint_diag_concurrent">维护内容被同时修改</string>
+    <string name="maint_diag_unknown">暂无可用详情</string>
+    <string name="maint_release_storage">修复存储后回到应用前台</string>
+    <string name="maint_release_local">前台重试本地保存，不重新请求模型</string>
+    <string name="maint_release_review">需先核实，不自动重复付费请求</string>
+    <string name="maint_release_edit">编辑源内容或检查本地处理规则</string>
+    <string name="maint_release_enable">明确开启日报外发授权</string>
+    <string name="maint_release_select">选择可用的维护模型</string>
+    <string name="maint_release_repair">修复原因或编辑源内容</string>
+    <string name="maint_release_foreground">等待下一次到期的前台处理机会</string>
+    <string name="maint_detail_primary">主模型：\n%1$s</string>
+    <string name="maint_detail_fallbacks">已配置备用（按顺序）：\n%1$s</string>
+    <string name="maint_detail_actual">最近尝试的模型：\n%1$s</string>
+</resources>

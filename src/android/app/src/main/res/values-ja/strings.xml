@@ -1554,7 +1554,6 @@
     <string name="runtime_limits_compact_model_desc">自動圧縮時に最初に試すモデル。残りのチェーンはセッションに従います。</string>
     <string name="runtime_limits_compact_model_follow">セッションに従う</string>
     <string name="runtime_limits_compact_model_follow_desc">セッション自身のモデルチェーンを使用</string>
-    <string name="runtime_limits_compact_model_stale">無効</string>
     <string name="runtime_limits_compact_model_dialog_title">圧縮モデルを選択</string>
     <string name="runtime_limits_memory_inject">メモリ：注入行数</string>
     <string name="runtime_limits_memory_inject_desc">システムプロンプトに注入する最新ログの最大行数。既定 200。</string>
@@ -1789,12 +1788,9 @@
     <string name="memory_maint_ai_subtitle">既定はオフです。オンにすると、この記憶内容の一部が以下で選んだプロバイダーへ端末外に送信されることに同意したことになります。</string>
     <string name="memory_maint_primary_title">メンテナンス用モデル</string>
     <string name="memory_maint_primary_none">未選択</string>
-    <string name="memory_maint_primary_missing">%1$s（利用できません）</string>
     <string name="memory_maint_primary_subtitle">記憶のメンテナンス専用です。チャットセッションや圧縮ピンから借用することはありません。</string>
     <string name="memory_maint_dialog_title">メンテナンス用モデルを選択</string>
-    <string name="memory_maint_dialog_clear">自動メンテナンスしない</string>
-    <string name="memory_maint_dialog_use_chat_model">チャットのモデルを使う（%1$s）</string>
-    <string name="memory_maint_dialog_search">モデルを検索</string>
+    <string name="memory_maint_dialog_clear">メンテナンス用モデル未選択</string>
     <string name="memory_maint_dialog_clear_subtitle">モデル未選択のときは何も送信されません</string>
     <string name="memory_maint_status_title">状態</string>
     <string name="memory_maint_status_never">保留中の項目なし</string>

@@ -1555,7 +1555,6 @@
     <string name="runtime_limits_compact_model_desc">Modell, das bei automatischer Kompaktierung zuerst versucht wird; der Rest folgt der Sitzung.</string>
     <string name="runtime_limits_compact_model_follow">Sitzung folgen</string>
     <string name="runtime_limits_compact_model_follow_desc">Eigene Modellkette der Sitzung verwenden</string>
-    <string name="runtime_limits_compact_model_stale">nicht verfügbar</string>
     <string name="runtime_limits_compact_model_dialog_title">Kompaktionsmodell wählen</string>
     <string name="runtime_limits_memory_inject">Speicher: injizierte Zeilen</string>
     <string name="runtime_limits_memory_inject_desc">Maximale Tageslog-Zeilen im System-Prompt. Standard 200.</string>
@@ -1791,12 +1790,9 @@
     <string name="memory_maint_ai_subtitle">Standardmäßig aus. Einschalten bedeutet: dieser Teil der Speicherinhalte verlässt das Gerät zum unten gewählten Anbieter.</string>
     <string name="memory_maint_primary_title">Wartungsmodell</string>
     <string name="memory_maint_primary_none">Nicht ausgewählt</string>
-    <string name="memory_maint_primary_missing">%1$s (nicht mehr verfügbar)</string>
     <string name="memory_maint_primary_subtitle">Nur für die Speicherwartung – nie aus der Chat-Sitzung oder der Kompaktierungs-Pin geliehen.</string>
     <string name="memory_maint_dialog_title">Wartungsmodell wählen</string>
-    <string name="memory_maint_dialog_clear">Nicht automatisch warten</string>
-    <string name="memory_maint_dialog_use_chat_model">Chat-Modell verwenden (%1$s)</string>
-    <string name="memory_maint_dialog_search">Modelle suchen</string>
+    <string name="memory_maint_dialog_clear">Kein Wartungsmodell ausgewählt</string>
     <string name="memory_maint_dialog_clear_subtitle">Kein Modell gewählt – es wird nichts gesendet</string>
     <string name="memory_maint_status_title">Status</string>
     <string name="memory_maint_status_never">Nichts ausstehend</string>

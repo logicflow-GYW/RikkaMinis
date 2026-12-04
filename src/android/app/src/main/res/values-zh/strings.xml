@@ -1582,7 +1582,6 @@
     <string name="runtime_limits_compact_model_desc">自动压缩时优先尝试的模型，其余候选照旧跟随会话。</string>
     <string name="runtime_limits_compact_model_follow">跟随会话</string>
     <string name="runtime_limits_compact_model_follow_desc">使用会话自身的模型链</string>
-    <string name="runtime_limits_compact_model_stale">已失效</string>
     <string name="runtime_limits_compact_model_dialog_title">选择压缩模型</string>
     <string name="runtime_limits_memory_inject">记忆：注入行数</string>
     <string name="runtime_limits_memory_inject_desc">注入系统提示词的最新日志行数上限。默认 200。</string>
@@ -1813,12 +1812,9 @@
     <string name="memory_maint_ai_subtitle">默认关闭。开启即表示同意这批记忆内容离开设备、发送到下方所选的服务商。</string>
     <string name="memory_maint_primary_title">维护模型</string>
     <string name="memory_maint_primary_none">未选择</string>
-    <string name="memory_maint_primary_missing">%1$s（已不可用）</string>
     <string name="memory_maint_primary_subtitle">仅用于记忆维护，绝不会借用当前会话或压缩模型。</string>
     <string name="memory_maint_dialog_title">选择维护模型</string>
-    <string name="memory_maint_dialog_clear">不自动维护</string>
-    <string name="memory_maint_dialog_use_chat_model">使用聊天模型（%1$s）</string>
-    <string name="memory_maint_dialog_search">搜索模型</string>
+    <string name="memory_maint_dialog_clear">未选择维护模型</string>
     <string name="memory_maint_dialog_clear_subtitle">未选择模型时不发送任何内容</string>
     <string name="memory_maint_status_title">状态</string>
     <string name="memory_maint_status_never">没有待处理内容</string>

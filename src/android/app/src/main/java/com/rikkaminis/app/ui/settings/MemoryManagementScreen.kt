@@ -5,6 +5,12 @@ import androidx.activity.compose.BackHandler
 import com.rikkaminis.app.R
 import com.rikkaminis.app.ui.components.MinisMenu
 import com.rikkaminis.app.ui.components.MinisTextButton
+import com.rikkaminis.app.ui.components.SettingsModelChoice
+import com.rikkaminis.app.ui.components.SettingsModelPickerDialog
+import com.rikkaminis.app.ui.components.SettingsModelPickerRow
+import com.rikkaminis.app.ui.components.settingsModelIdentity
+import com.rikkaminis.app.ui.settings.maintenanceDiagnosticTextRes
+import com.rikkaminis.app.ui.settings.maintenanceReleaseTextRes
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -15,7 +21,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -37,6 +42,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -648,6 +654,13 @@ private fun MemoryMaintenanceSection(memoryRepository: MemoryRepository) {
         mutableStateOf(com.rikkaminis.app.data.AgentRuntimeLimitsPrefs.memoryMaintenancePrimaryEntryId())
     }
     var showPicker by remember { mutableStateOf(false) }
+    // Local disclosure only: reopening this screen starts collapsed; it never
+    // schedules maintenance, mutates consent or consumes a provider call.
+    var statusExpanded by remember { mutableStateOf(false) }
+    var fallbackIds by remember {
+        mutableStateOf(com.rikkaminis.app.data.AgentRuntimeLimitsPrefs.memoryMaintenanceFallbackEntryIds())
+    }
+    val config = app?.providerRepository?.config?.collectAsState()?.value
     val status by com.rikkaminis.app.workspace.MemoryMaintenanceHost.snapshots().collectAsStateWithLifecycle()
 
     // Re-read when someone else writes these keys (minis-config set, a backup
@@ -659,7 +672,8 @@ private fun MemoryMaintenanceSection(memoryRepository: MemoryRepository) {
         val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             if (key == null ||
                 key == com.rikkaminis.app.data.AgentRuntimeLimitsPrefs.KEY_MEMORY_MAINT_AI_ENABLED ||
-                key == com.rikkaminis.app.data.AgentRuntimeLimitsPrefs.KEY_MEMORY_MAINT_PRIMARY_ENTRY_ID
+                key == com.rikkaminis.app.data.AgentRuntimeLimitsPrefs.KEY_MEMORY_MAINT_PRIMARY_ENTRY_ID ||
+                key == com.rikkaminis.app.data.AgentRuntimeLimitsPrefs.KEY_MEMORY_MAINT_FALLBACK_IDS
             ) {
                 // Prime first, then read: the getters return @Volatile caches
                 // and listener order between this screen and the prefs object's
@@ -667,6 +681,7 @@ private fun MemoryMaintenanceSection(memoryRepository: MemoryRepository) {
                 com.rikkaminis.app.data.AgentRuntimeLimitsPrefs.prime(context.applicationContext)
                 aiEnabled = com.rikkaminis.app.data.AgentRuntimeLimitsPrefs.memoryMaintenanceAiEnabled()
                 primaryId = com.rikkaminis.app.data.AgentRuntimeLimitsPrefs.memoryMaintenancePrimaryEntryId()
+                fallbackIds = com.rikkaminis.app.data.AgentRuntimeLimitsPrefs.memoryMaintenanceFallbackEntryIds()
             }
         }
         val prefs = context.applicationContext.getSharedPreferences(
@@ -677,47 +692,18 @@ private fun MemoryMaintenanceSection(memoryRepository: MemoryRepository) {
         onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
 
-    // Choices come from the live provider config so a model added or removed in
-    // this session is reflected; the loop resolves ids against the same list.
-    val choices = remember(app) {
-        val config = app?.providerRepository?.config?.value
+    // Both settings pickers derive identities from the live configuration.
+    val choices = remember(config) {
         config?.modelEntries?.mapNotNull { entry ->
             val inst = config.instances.firstOrNull { it.id == entry.providerInstanceId }
                 ?: return@mapNotNull null
-            MaintenanceModelChoice(
+            SettingsModelChoice(
                 entryId = entry.id,
                 displayName = entry.model.displayName,
                 providerLabel = inst.label.ifEmpty { entry.model.provider },
+                modelId = entry.model.id,
             )
         }.orEmpty()
-    }
-
-    val known = choices.map { it.entryId }.toSet()
-    val primaryChoice = choices.firstOrNull { it.entryId == primaryId }
-
-    // [maintenance-ux-1203] One-tap default: the model the user is already
-    // chatting with. Most users have exactly one configured provider, so this
-    // turns "pick a maintenance model" into one tap instead of a scroll through
-    // a list. It is only a SUGGESTION inside the dialog — the choice is still
-    // stored explicitly, because the consent model requires the user to name
-    // the destination.
-    val suggested = remember(app) {
-        val repo = app?.providerRepository
-        if (repo == null) {
-            null
-        } else {
-            repo.lastUsedVisibleEntry()?.let { entry ->
-                val label = repo.config.value.instances
-                    .firstOrNull { it.id == entry.providerInstanceId }
-                    ?.label?.ifEmpty { entry.model.provider }
-                    ?: entry.model.provider
-                MaintenanceModelChoice(
-                    entryId = entry.id,
-                    displayName = entry.model.displayName,
-                    providerLabel = label,
-                )
-            }
-        }
     }
 
     SettingsSection(
@@ -735,59 +721,44 @@ private fun MemoryMaintenanceSection(memoryRepository: MemoryRepository) {
                 )
             },
         )
-        SettingsValueRow(
+        SettingsModelPickerRow(
             title = stringResource(R.string.memory_maint_primary_title),
-            value = when {
-                primaryId.isBlank() -> stringResource(R.string.memory_maint_primary_none)
-                primaryChoice != null -> primaryChoice.displayName
-                else -> stringResource(R.string.memory_maint_primary_missing, primaryId.take(8))
-            },
-            subtitle = stringResource(R.string.memory_maint_primary_subtitle),
+            description = stringResource(R.string.memory_maint_primary_subtitle),
+            selectionLabel = settingsModelIdentity(
+                primaryId, choices,
+                stringResource(R.string.memory_maint_primary_none),
+                stringResource(R.string.model_group_model_unavailable),
+            ),
             onClick = { showPicker = true },
-            showDivider = true,
-            // [gpt62-memory-1204 / ADD-memory-ui] This row opens a DIALOG; it
-            // does not navigate to a child screen. The chevron said otherwise
-            // and promised a page that does not exist. Row tap and the shown
-            // value are untouched.
-            showChevron = false,
         )
-        // [maintenance-ux-1203] The fallback row is gone on purpose.
-        //
-        // The old UI put primary and fallbacks in ONE list where a tap meant
-        // "primary", a long-press meant "toggle fallback", and a `+` icon
-        // appeared on some rows only — three gestures, no labels, and the
-        // dialog closed on the primary pick so adding a fallback needed a
-        // second trip. Users reported it as unusable, and the payoff is small:
-        // a transferable failure already retries the same batch after backoff,
-        // so a fallback model only saves one wait.
-        //
-        // The stored fallback ids are deliberately NOT cleared — a user who
-        // configured them keeps that behaviour, and the runner still walks
-        // them. Only the editing surface is gone.
-        SettingsValueRow(
+        // Existing ordered fallbacks remain active and read-only here.
+        SettingsRow(
             title = stringResource(R.string.memory_maint_status_title),
-            value = maintenanceStatusLabel(status),
-            onClick = null,
+            subtitle = maintenanceStatusLabel(status),
+            onClick = { statusExpanded = !statusExpanded },
+            modifier = Modifier.settingsExpansionState(statusExpanded),
+            trailing = { SettingsExpansionIndicator(statusExpanded) },
             showDivider = false,
         )
-        // SettingsRow subtitles are capped at three lines. This existing status
-        // area needs the full diagnostics, not ten lines silently ellipsized.
-        Text(
-            text = maintenanceStatusDetails(status),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
-        )
+        if (statusExpanded) {
+            Text(
+                text = maintenanceStatusDetails(status, choices, fallbackIds),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+            )
+        }
     }
 
     if (showPicker) {
-        MaintenanceModelPickerDialog(
-            primaryId = primaryId,
+        SettingsModelPickerDialog(
+            title = stringResource(R.string.memory_maint_dialog_title),
+            selectedEntryId = primaryId,
             choices = choices,
-            suggested = suggested?.takeIf { it.entryId != primaryId },
-            stalePrimary = primaryId.isNotBlank() && primaryId !in known,
+            clearTitle = stringResource(R.string.memory_maint_dialog_clear),
+            clearDescription = stringResource(R.string.memory_maint_dialog_clear_subtitle),
             onDismiss = { showPicker = false },
-            onPickPrimary = { id ->
+            onPick = { id ->
                 primaryId = id
                 com.rikkaminis.app.data.AgentRuntimeLimitsPrefs.save(
                     context, memoryMaintenancePrimaryEntryId = id,
@@ -798,187 +769,67 @@ private fun MemoryMaintenanceSection(memoryRepository: MemoryRepository) {
     }
 }
 
-/** One pickable model entry for the maintenance picker. */
-internal data class MaintenanceModelChoice(
-    val entryId: String,
-    val displayName: String,
-    val providerLabel: String,
-)
-
 /** Status, storage health and per-source disposition remain separate. */
 @Composable
 private fun maintenanceStatusLabel(state: com.rikkaminis.app.workspace.MemoryMaintenanceCoordinatorSnapshot): String =
     when {
         state.maintenance.storageHealth !in setOf("valid", "missing", "write_failed") ->
-            stringResource(R.string.memory_status_unknown)
+            stringResource(R.string.memory_status_unknown) + " · " + maintenanceReasonText(state.maintenance.lastError)
         state.status == "partial" -> stringResource(R.string.memory_status_partial)
         state.status == "checked_no_rules" -> stringResource(R.string.memory_status_checked)
-        state.status == "blocked" -> stringResource(R.string.memory_status_blocked)
+        state.status == "blocked" -> stringResource(R.string.memory_status_blocked) + " · " + maintenanceReasonText(state.maintenance.lastError)
         state.status == "published" -> stringResource(R.string.memory_maint_status_published_plain)
         state.status == "accumulating" -> stringResource(R.string.memory_maint_status_accumulating, "—")
         state.status == "running" -> stringResource(R.string.memory_maint_status_running)
         state.status == "waiting-model" -> stringResource(R.string.memory_maint_status_waiting)
         state.status == "disabled" -> stringResource(R.string.memory_maint_status_disabled)
-        state.status == "backoff" -> stringResource(R.string.memory_maint_status_backoff, state.maintenance.lastError ?: "—")
+        state.status == "backoff" -> stringResource(R.string.memory_maint_status_backoff, maintenanceReasonText(state.maintenance.lastError))
         state.status == "budget-exhausted" -> stringResource(R.string.memory_maint_status_budget)
-        state.status == "failed" -> stringResource(R.string.memory_maint_status_failed, state.maintenance.lastError ?: "—")
+        state.status == "failed" -> stringResource(R.string.memory_maint_status_failed, maintenanceReasonText(state.maintenance.lastError))
         state.status == "never" -> stringResource(R.string.memory_maint_status_never)
         else -> stringResource(R.string.memory_status_unknown)
     }
 
 @Composable
-private fun maintenanceStatusDetails(s: com.rikkaminis.app.workspace.MemoryMaintenanceCoordinatorSnapshot): String {
+private fun maintenanceReasonText(code: String?): String =
+    if (code.isNullOrBlank()) stringResource(R.string.maint_diag_unknown)
+    else stringResource(maintenanceDiagnosticTextRes(code))
+
+@Composable
+private fun maintenanceStatusDetails(
+    s: com.rikkaminis.app.workspace.MemoryMaintenanceCoordinatorSnapshot,
+    choices: List<SettingsModelChoice>,
+    fallbackIds: List<String>,
+): String {
     val m = s.maintenance
     fun n(value: Any?): String = value?.toString() ?: "?"
     fun at(value: Long?): String = value?.let {
         java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.getDefault()).format(java.util.Date(it))
     } ?: "—"
+    val none = stringResource(R.string.memory_maint_primary_none)
+    val unavailable = stringResource(R.string.model_group_model_unavailable)
+    val primary = settingsModelIdentity(m.primaryEntryId, choices, none, unavailable)
+    val actual = if (m.actualEntryId.isNullOrBlank()) "—"
+        else settingsModelIdentity(m.actualEntryId, choices, none, unavailable)
+    val fallbackLines = fallbackIds.mapIndexed { index, id ->
+        "${index + 1}. ${settingsModelIdentity(id, choices, none, unavailable)}"
+    }.joinToString("\n").ifBlank { "—" }
     return listOf(
         stringResource(R.string.memory_status_sources, n(m.pendingCount), n(m.partialCount), n(m.blockedCount)),
-        stringResource(R.string.memory_status_phase, m.phase, m.storageHealth),
+        stringResource(R.string.memory_status_phase,
+            stringResource(maintenanceDiagnosticTextRes(m.phase)),
+            stringResource(maintenanceDiagnosticTextRes(m.storageHealth))),
         stringResource(R.string.memory_status_checked_time, at(m.lastCheckedAtMs), at(m.lastPublishAtMs)),
         stringResource(R.string.memory_status_due_time, at(m.nextDueAtMs), at(m.retryAtMs)),
         stringResource(R.string.memory_status_budget, n(s.effectiveCallsRemaining), at(s.budgetResetAtMs)),
-        stringResource(R.string.memory_status_route, m.primaryEntryId?.ifBlank { "—" } ?: "?",
-            n(m.fallbackCount), m.actualEntryId?.ifBlank { "—" } ?: "?"),
+        stringResource(R.string.maint_detail_primary, primary),
+        stringResource(R.string.maint_detail_fallbacks, fallbackLines),
+        stringResource(R.string.maint_detail_actual, actual),
         stringResource(R.string.memory_status_hot, n(s.hot?.count), n(s.hot?.total), n(s.hot?.bytes), n(s.hot?.omitted)),
-        stringResource(R.string.memory_status_reason, m.lastError ?: "—", s.releaseCondition),
+        stringResource(R.string.memory_status_reason,
+            if (m.lastError.isNullOrBlank()) "—" else maintenanceReasonText(m.lastError),
+            stringResource(maintenanceReleaseTextRes(s.releaseCondition))),
         stringResource(R.string.memory_status_semantic_unknown),
         stringResource(R.string.memory_status_foreground_only),
     ).joinToString("\n")
-}
-
-/**
- * Picker for the maintenance primary + fallbacks.
- *
- * Primary is a single choice with an explicit "do not maintain automatically"
- * row (which clears the id rather than picking some default).
- *
- * [maintenance-ux-1203] One list, one gesture: tap = choose. The previous
- * version overloaded a row with tap (primary) / long-press (fallback) / a `+`
- * icon that appeared on some rows only, and it closed on the primary pick so
- * adding a fallback needed a second trip. Fallback editing is gone (the stored
- * ids still apply); what replaced it is a one-tap suggestion at the top — the
- * model the user is already chatting with — so the common case is one tap.
- */
-@Composable
-private fun MaintenanceModelPickerDialog(
-    primaryId: String,
-    choices: List<MaintenanceModelChoice>,
-    suggested: MaintenanceModelChoice?,
-    stalePrimary: Boolean,
-    onDismiss: () -> Unit,
-    onPickPrimary: (String) -> Unit,
-) {
-    var query by remember { mutableStateOf("") }
-    val filtered = if (query.isBlank()) {
-        choices
-    } else {
-        choices.filter {
-            it.displayName.contains(query, ignoreCase = true) ||
-                it.providerLabel.contains(query, ignoreCase = true)
-        }
-    }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.memory_maint_dialog_title)) },
-        text = {
-            Column {
-                androidx.compose.material3.OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    singleLine = true,
-                    placeholder = { Text(stringResource(R.string.memory_maint_dialog_search)) },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                androidx.compose.foundation.lazy.LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 420.dp),
-                ) {
-                    if (suggested != null && query.isBlank()) {
-                        item(key = "suggested") {
-                            PickerRow(
-                                title = stringResource(
-                                    R.string.memory_maint_dialog_use_chat_model,
-                                    suggested.displayName,
-                                ),
-                                subtitle = suggested.providerLabel,
-                                trailing = "",
-                                onClick = { onPickPrimary(suggested.entryId) },
-                            )
-                        }
-                    }
-                    item(key = "clear") {
-                        PickerRow(
-                            title = stringResource(R.string.memory_maint_dialog_clear),
-                            subtitle = stringResource(R.string.memory_maint_dialog_clear_subtitle),
-                            trailing = if (primaryId.isBlank()) "✓" else "",
-                            onClick = { onPickPrimary("") },
-                        )
-                    }
-                    if (stalePrimary) {
-                        item(key = "stale") {
-                            PickerRow(
-                                title = stringResource(R.string.memory_maint_primary_missing, primaryId.take(8)),
-                                subtitle = null,
-                                trailing = "✓",
-                                onClick = { onPickPrimary(primaryId) },
-                            )
-                        }
-                    }
-                    items(filtered.size) { index ->
-                        val choice = filtered[index]
-                        PickerRow(
-                            title = choice.displayName,
-                            subtitle = choice.providerLabel,
-                            trailing = if (choice.entryId == primaryId) "✓" else "",
-                            onClick = { onPickPrimary(choice.entryId) },
-                        )
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) }
-        },
-    )
-}
-
-/**
- * One row of the maintenance picker.
- *
- * Single tap = choose this model. That is the whole interaction: the previous
- * version overloaded the same row with a tap (primary), a long-press (toggle
- * fallback) and a `+` icon that only appeared on some rows, so a user could not
- * tell what a tap would do until they tried it.
- */
-@Composable
-private fun PickerRow(
-    title: String,
-    subtitle: String?,
-    trailing: String,
-    onClick: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
-            if (subtitle != null) {
-                Text(
-                    subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-        if (trailing.isNotEmpty()) {
-            Text(trailing, style = MaterialTheme.typography.bodyLarge)
-        }
-    }
 }

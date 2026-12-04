@@ -1,0 +1,34 @@
+<resources>
+    <string name="maint_diag_idle">Waiting</string>
+    <string name="maint_diag_calling">Request in progress</string>
+    <string name="maint_diag_publish_pending">Waiting to save locally</string>
+    <string name="maint_diag_yielded">Paused until the next opportunity</string>
+    <string name="maint_diag_blocked">Blocked; action needed</string>
+    <string name="maint_diag_valid">Readable</string>
+    <string name="maint_diag_missing">Not created yet</string>
+    <string name="maint_diag_storage">Maintenance records cannot be read</string>
+    <string name="maint_diag_write_failed">Local save failed</string>
+    <string name="maint_diag_outcome">Request outcome unknown</string>
+    <string name="maint_diag_source_changed">Source content changed</string>
+    <string name="maint_diag_size">Content exceeds the size limit</string>
+    <string name="maint_diag_credentials">Check credentials or permissions</string>
+    <string name="maint_diag_rate_limit">Provider rate limit</string>
+    <string name="maint_diag_server">Provider service error</string>
+    <string name="maint_diag_receipt">Local request records unavailable</string>
+    <string name="maint_diag_source_unreadable">Daily log cannot be read</string>
+    <string name="maint_diag_invalid_output">Model output could not be used</string>
+    <string name="maint_diag_config_changed">Consent or model selection changed</string>
+    <string name="maint_diag_concurrent">Maintenance content changed concurrently</string>
+    <string name="maint_diag_unknown">Details unavailable</string>
+    <string name="maint_release_storage">Repair storage, then return to the app</string>
+    <string name="maint_release_local">Retry locally in the foreground; no new model request</string>
+    <string name="maint_release_review">Review first; no automatic repeat purchase</string>
+    <string name="maint_release_edit">Edit the source or review local processing rules</string>
+    <string name="maint_release_enable">Explicitly allow sending daily logs</string>
+    <string name="maint_release_select">Select an available maintenance model</string>
+    <string name="maint_release_repair">Fix the cause or edit the source</string>
+    <string name="maint_release_foreground">Wait for the next due foreground opportunity</string>
+    <string name="maint_detail_primary">Primary model:\n%1$s</string>
+    <string name="maint_detail_fallbacks">Configured fallbacks (in order):\n%1$s</string>
+    <string name="maint_detail_actual">Last attempted model:\n%1$s</string>
+</resources>
