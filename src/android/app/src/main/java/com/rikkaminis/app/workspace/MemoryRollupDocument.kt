@@ -111,6 +111,7 @@ object MemoryRollupDocument {
      */
     fun versionDecision(raw: String, sourceName: String, sourceHash: String): VersionDecision {
         val parsed = parse(raw)
+        if (!parsed.versionsHealthy) return VersionDecision("unknown")
         val versions = parsed.commits.filter { sourceName in it.sourceHashes }
         val exact = versions.lastOrNull { it.sourceHashes[sourceName] == sourceHash }
         if (exact != null) return VersionDecision(
@@ -130,6 +131,16 @@ object MemoryRollupDocument {
         val ledgerDates: List<String>,
         val body: String,
         val commits: List<VersionCommit> = emptyList(),
+        /**
+         * False when the version block exists but could not be decoded.
+         *
+         * [parse] is also on the PROMPT path ([MemoryRollupEngine.isRollupCandidate]),
+         * so it must never throw: a chat turn must not fail because the ledger
+         * is damaged. Instead the caller learns the ledger is unusable, which
+         * [versionDecision] turns into "unknown, do not send" — the honest
+         * answer, and the one that cannot buy a paid request.
+         */
+        val versionsHealthy: Boolean = true,
     )
 
     // ── Parsing ──────────────────────────────────────────────────────────
@@ -148,6 +159,7 @@ object MemoryRollupDocument {
         if (raw.isBlank()) return Parsed(emptyList(), "")
         val dates = LinkedHashSet<String>()
         val commits = ArrayList<VersionCommit>()
+        var healthy = true
         val body = StringBuilder()
         val lines = raw.split('\n')
         var idx = 0
@@ -159,9 +171,16 @@ object MemoryRollupDocument {
                 while (idx < lines.size && lines[idx].trim() != COMMENT_CLOSE) {
                     json.append(lines[idx++]).append('\n')
                 }
-                require(idx < lines.size) { "unterminated version ledger" }
-                val array = org.json.JSONArray(json.toString())
-                for (i in 0 until array.length()) commits.add(decodeCommit(array.getJSONObject(i)))
+                if (idx >= lines.size) {
+                    // An unterminated block is damage, not a rule: report it and
+                    // keep whatever coverage the rest of the file still proves.
+                    return Parsed(dates.toList(), body.toString().removeSuffix("\n"), commits, false)
+                }
+                val decoded = runCatching {
+                    val array = org.json.JSONArray(json.toString())
+                    (0 until array.length()).map { decodeCommit(array.getJSONObject(it)) }
+                }
+                if (decoded.isSuccess) commits.addAll(decoded.getOrThrow()) else healthy = false
                 idx++
                 continue
             }
@@ -186,7 +205,7 @@ object MemoryRollupDocument {
             idx++
         }
         // `split` leaves a trailing "" for a file ending in a newline.
-        return Parsed(dates.toList(), body.toString().removeSuffix("\n"), commits)
+        return Parsed(dates.toList(), body.toString().removeSuffix("\n"), commits, healthy)
     }
 
     private fun decodeCommit(o: org.json.JSONObject): VersionCommit {

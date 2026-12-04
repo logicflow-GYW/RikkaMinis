@@ -196,6 +196,19 @@ object MemoryMaintenanceModel {
     /** The same exact-version decision is used by automatic and manual paths. */
     fun applyDocument(state: State, observations: List<SourceObservation>, raw: String): State {
         val p = MemoryRollupDocument.parse(raw)
+        // A damaged version ledger cannot prove completion of anything, and its
+        // date lines must not be promoted either: "unknown" is the only honest
+        // answer and it never authorises a send.
+        if (!p.versionsHealthy) {
+            val blocked = observations.filter { state.sourceFor(it.name)?.versionHash != it.hash }
+            return state.copy(
+                storageHealth = "corrupt",
+                sources = state.sources.map { s ->
+                    if (s.name in blocked.map { b -> b.name }) s.copy(disposition = DISPOSITION_BLOCKED,
+                        reasons = listOf("rollup version ledger is unreadable")) else s
+                },
+            )
+        }
         val exactNames = p.commits.flatMap { it.sourceHashes.keys }.toSet()
         var next = applyDocumentCoverage(state, observations, p.ledgerDates.toSet() - exactNames.map { it.removeSuffix(".md") }.toSet())
         val sources = next.sources.associateBy { it.name }.toMutableMap()

@@ -207,6 +207,21 @@ class MemoryMaintenancePublishFailureTest {
             "an open receipt is kept for the local retry: ${after.lastError}",
             after.phase == "publish_pending",
         )
+
+        // The other half of the contract: once the disk works again the SAME
+        // paid answer must be published locally — "stops buying" alone would
+        // also be satisfied by never publishing at all.
+        val healed = MemoryMaintenanceRunner(dir, state, { _, _, _ ->
+            calls[0]++
+            answer
+        }, { clock }, { setOf("primary") })
+        healed.runOnce()
+        assertEquals("the healed cycle publishes without a second call", 1, calls[0])
+        assertTrue(
+            "the retained answer must reach the document: ${healed.loadState().lastError}",
+            rollup.readText().contains("规则已落地"),
+        )
+        assertNull(healed.loadState().claim)
     }
 
     @Test

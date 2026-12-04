@@ -42,8 +42,14 @@ class MemoryRollupVersionTest {
         val next = MemoryRollupDocument.withCoverage(raw, "2026-12-02")
         assertEquals("partial", MemoryRollupDocument.versionDecision(next, "2026-12-01.md", "hash-a").disposition)
     }
-    @Test fun `malformed version ledger fails closed`() {
-        try { MemoryRollupDocument.parse("<!-- memory-rollup:versions-v1\n[]"); fail("must refuse") }
-        catch (_: IllegalArgumentException) { }
+    @Test fun `malformed version ledger is reported not thrown`() {
+        // parse() also runs on the prompt path; throwing there would break a
+        // chat turn because a ledger got damaged.
+        val truncated = MemoryRollupDocument.parse("<!-- memory-rollup:versions-v1\n[]")
+        assertFalse(truncated.versionsHealthy)
+        val broken = MemoryRollupDocument.parse("<!-- memory-rollup:versions-v1\n{not json}\n-->")
+        assertFalse(broken.versionsHealthy)
+        assertEquals("unknown", MemoryRollupDocument.versionDecision("<!-- memory-rollup:versions-v1\n{not json}\n-->", "2026-12-01.md", "h").disposition)
+        assertTrue(MemoryRollupDocument.parse(legacy).versionsHealthy)
     }
 }

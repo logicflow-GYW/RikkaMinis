@@ -278,8 +278,11 @@ class MemoryMaintenanceRunner(
         var state = MemoryMaintenanceModel.rollDay(loadState(), day())
         val raw = documentText()
         val document = MemoryRollupDocument.parse(raw)
-        // The document is the commit point. Reconcile before any new debit.
-        val committed = state.claim?.let { c -> document.commits.firstOrNull { it.attemptId == c.attemptId } }
+        // The document is the commit point, so reconciliation is driven by the
+        // DOCUMENT, not by a surviving claim: a process that died after the
+        // file write and before the state write leaves no claim, and keying on
+        // one would strand a committed batch as "unknown" forever.
+        val committed = document.commits.lastOrNull { it.generation > state.generation }
         if (committed != null) {
             state = MemoryMaintenanceModel.afterCommit(state, committed)
             saveState(state)

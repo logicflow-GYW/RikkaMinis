@@ -62,6 +62,23 @@ class MemoryMaintenanceRecoveryTest {
         assertFalse(MemoryRollupEngine.isRollupCandidate(name, File(mem, name).length(), "2026-09-03", file.readText()) { File(mem, name).readText() })
     }
 
+    @Test fun partialNeverAdvancesTheLegacyDateLedger() {
+        // Date-only readers (backups, the older manual picker, a downgraded
+        // build) ask "is this date done?". A partial answer must not answer
+        // yes, so the date may only appear for a COMPLETE disposition.
+        val partial = MemoryRollupDocument.VersionCommit("a1", 1, 1L, mapOf(name to "h1"), "partial", 1, 1)
+        val complete = partial.copy(attemptId = "a2", disposition = "published")
+        val empty = partial.copy(attemptId = "a3", disposition = "checked_no_rules")
+        val base = "## Rollup 2026-08-01\n\n- Old rule.\n"
+        val afterPartial = MemoryRollupDocument.withCommit(base, partial, "- New rule.\n")
+        assertFalse("partial must not claim the date", MemoryRollupDocument.coveredDates(afterPartial).contains("2026-09-01"))
+        assertEquals(listOf("2026-08-01"), MemoryRollupDocument.parse(afterPartial).ledgerDates)
+        assertEquals("partial must still be recorded exactly",
+            "partial", MemoryRollupDocument.versionDecision(afterPartial, name, "h1").disposition)
+        assertTrue(MemoryRollupDocument.coveredDates(MemoryRollupDocument.withCommit(base, complete, "- x\n")).contains("2026-09-01"))
+        assertTrue(MemoryRollupDocument.coveredDates(MemoryRollupDocument.withCommit(base, empty, "")).contains("2026-09-01"))
+    }
+
     @Test fun G1b_twoPublishFailuresRecoverWithOnePaidCall() = runBlocking {
         val mem = tmp.newFolder("memory"); log(mem); val state = File(tmp.root, "state.json"); seed(state)
         val old = "## Rollup 2026-08-01\n\n- Old rule.\n"
@@ -157,6 +174,21 @@ class MemoryMaintenanceRecoveryTest {
             assertFalse("switching away/back must fence", File(mem, "MEMORY-ROLLUP.md").exists())
             assertEquals(1, runner(mem, state, calls).loadState().callsToday)
         }
+    }
+
+    @Test fun liveConfigurationRevisionAloneFencesALateAnswer() = runBlocking {
+        // The persisted state still says "enabled, revision 0" (it only learns
+        // about a change at the next sync). The LIVE configuration is what the
+        // user actually chose, so it alone must stop the publish.
+        val mem = tmp.newFolder("memory"); log(mem); val state = File(tmp.root, "state.json"); seed(state)
+        val calls = intArrayOf(0)
+        val r = runner(mem, state, calls, config = { MemoryMaintenanceModel.Configuration(true, "p", emptyList(), 5, 0) },
+            callback = { _, _, _, _ -> calls[0]++; MemoryMaintenanceRunner.ModelOutcome.Answer(answer()) })
+        val outcome = r.runOnce()
+        assertEquals(MemoryMaintenanceModel.STATUS_FAILED, outcome.status)
+        assertTrue("the reason must name the fence: ${outcome.detail}", outcome.detail.contains("revision"))
+        assertFalse("a fenced answer must not publish", File(mem, "MEMORY-ROLLUP.md").exists())
+        assertEquals(1, r.loadState().callsToday)
     }
 
     @Test fun editedSourceSameRuleIsNotAppendedTwiceAndBothHashesRemain() = runBlocking {
