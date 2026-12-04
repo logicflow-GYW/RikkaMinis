@@ -1777,8 +1777,17 @@ def selftest(root):
     arm("w4-A compact arm numeric-false test", on_cfg(check_remap_defaults),
         cfg=compact_as("if (1 == 2) entryIdMap else emptyMap()"))
     # A-4: … and `!true` is the same "never" as `false`.
+    # [gpt62-memory-1204] DEAD TOOTH, fixed. The arm was written as
+    # `if (!true) emptyMap() else entryIdMap`, which folds to `entryIdMap` —
+    # i.e. the COMPLIANT value, so the criterion correctly stayed green and the
+    # arm failed with "criterion did not fire". The intent (mirror of A-3: the
+    # branch holding the map must be the one that never runs) needs the map in
+    # the `!true` branch. Reproduced on the untouched baseline b8002044 before
+    # touching it: `python3 scripts/scan/backup_remap_rollup_check.py --selftest`
+    # failed with the same message, so this is a pre-existing fixture defect,
+    # not a regression from this branch.
     arm("w4-A compact arm double-negated literal", on_cfg(check_remap_defaults),
-        cfg=compact_as("if (!true) emptyMap() else entryIdMap"))
+        cfg=compact_as("if (!true) entryIdMap else emptyMap()"))
     # A-5: a chain that turns the map into null keeps every character.
     arm("w4-A compact arm takeIf-dropped", on_cfg(check_remap_defaults),
         cfg=compact_as("entryIdMap.takeIf { false } ?: emptyMap()"))

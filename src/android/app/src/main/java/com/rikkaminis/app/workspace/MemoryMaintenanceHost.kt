@@ -40,19 +40,21 @@ object MemoryMaintenanceHost {
      *
      * The write hook does NOT touch the state file: the loop owns that file and
      * writes it from its own coroutine, so a second writer here would be a
-     * lost-update race on exactly the field that gates the next batch. A
-     * volatile timestamp is enough — [syncConfig] folds it in before the next
-     * cycle, and the cycle's own scan would have started the clock anyway
-     * (this only starts it sooner, so a log written minutes before a resume is
-     * not counted as "just arrived").
+     * lost-update race on exactly the field that gates the next batch. The
+     * signal is one-shot and CONSUMED once the loop has persisted it — see
+     * [MemoryMaintenanceModel.PendingSignal] and [syncConfig] for why a signal
+     * that is never consumed turns into an instant send on the next small
+     * edit.
      */
-    @Volatile
-    private var pendingSignalledAtMs = 0L
+    private val pendingSignal = MemoryMaintenanceModel.PendingSignal()
 
     /** Called from the daily-log write path. Cheap, non-blocking, no I/O. */
     fun noteDailyLogWritten() {
-        if (pendingSignalledAtMs == 0L) pendingSignalledAtMs = System.currentTimeMillis()
+        pendingSignal.note()
     }
+
+    /** Test/诊断 hook: the unconsumed signal, 0 when there is none. */
+    fun pendingSignalForTest(): Long = pendingSignal.peek()
 
     /** File the loop's bookkeeping lives in (next to the memory directory). */
     fun stateFile(memoryDir: File): File =
@@ -84,12 +86,26 @@ object MemoryMaintenanceHost {
         config: MemoryMaintenanceStore.ModelConfig = modelConfig(),
     ) {
         val state = runner.loadState()
-        var synced = config.toState(state).copy(aiEnabled = enabled)
-        val signalled = pendingSignalledAtMs
-        if (signalled != 0L && synced.pendingSinceMs == 0L) {
-            synced = synced.copy(pendingSinceMs = signalled)
+        val synced = MemoryMaintenanceModel.adoptPendingSignal(
+            config.toState(state).copy(aiEnabled = enabled),
+            // [gpt62-memory-1204 / M-04] CONSUME, don't just read. The old
+            // code copied the timestamp in whenever `pendingSinceMs` was 0 and
+            // never cleared it, so after one successful publish every later
+            // small edit inherited that ancient timestamp and skipped the
+            // 24-hour wait. Taking it here means the next edit starts its own
+            // clock; restoring it on a failed write means a persistence error
+            // cannot silently lose the signal either.
+            pendingSignal.take(),
+        )
+        if (synced == state) return
+        try {
+            runner.saveState(synced)
+        } catch (t: Throwable) {
+            if (synced.pendingSinceMs != state.pendingSinceMs) {
+                pendingSignal.restore(synced.pendingSinceMs)
+            }
+            throw t
         }
-        if (synced != state) runner.saveState(synced)
     }
 
     /**
@@ -116,6 +132,15 @@ object MemoryMaintenanceHost {
             modelCall = { entryId, systemPrompt, userPrompt ->
                 callModel(appContext, providerRepository, entryId, systemPrompt, userPrompt, chatDao)
             },
+            // [gpt62-memory-1204 / M-06] The publish fence's consent source is
+            // the user's PREFERENCE, not the state file. The state file is only
+            // refreshed at cycle start, so a switch flipped while a request is
+            // in flight would otherwise reach the fence minutes later — and
+            // the answer would publish after the user said stop. The getter is
+            // a @Volatile cache kept in sync by the prefs listener that
+            // `AgentRuntimeLimitsPrefs.prime` installs at app start, so this is
+            // a cheap read of live user intent, not an I/O on the publish path.
+            liveConsentEnabled = { AgentRuntimeLimitsPrefs.memoryMaintenanceAiEnabled() },
         )
     }
 

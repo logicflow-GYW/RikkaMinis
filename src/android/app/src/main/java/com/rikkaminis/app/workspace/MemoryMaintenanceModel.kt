@@ -199,6 +199,88 @@ object MemoryMaintenanceModel {
     }
 
     /**
+     * Fold a one-shot "a daily log was just written" signal into [state].
+     *
+     * [gpt62-memory-1204 / M-04] The signal is a timestamp of the FIRST write
+     * since the clock was last started, and it used to be adopted forever: the
+     * host kept it in memory, `syncConfig` copied it into `pendingSinceMs`
+     * whenever that field was 0, and nothing ever cleared it. A successful
+     * publish clears `pendingSinceMs` (see [afterPublish]) — so the NEXT small
+     * change, however recent, was stamped with that ancient timestamp, the
+     * 24-hour max-wait looked long satisfied, and the batch went out
+     * immediately instead of accumulating. The user's "wait until it is worth
+     * a call" contract was silently replaced by "send on the first small edit
+     * after any publish".
+     *
+     * The rule is therefore: adopt only when the batch clock is not already
+     * running, and let the CALLER consume (clear) the signal once it is
+     * persisted. A signal arriving after the consumption starts a fresh clock
+     * at its own time — that is the case that used to be broken.
+     */
+    fun adoptPendingSignal(state: State, signalAtMs: Long): State =
+        if (signalAtMs != 0L && state.pendingSinceMs == 0L) {
+            state.copy(pendingSinceMs = signalAtMs)
+        } else {
+            state
+        }
+
+    /**
+     * The in-process, one-shot "daily log written" signal.
+     *
+     * Deliberately NOT part of the state file: the loop owns that file and
+     * writes it from its own coroutine, so a second writer on the write path
+     * would be a lost-update race on exactly the field that gates the next
+     * batch. It is one-shot by design — [note] keeps the EARLIEST timestamp of
+     * a burst (that is when the batch window started), and [take] clears it
+     * atomically so a concurrent [note] can never be erased by the
+     * consumption: either it lands before the take (and is the value taken) or
+     * after it (and starts a new value).
+     *
+     * Pure Kotlin (no Android type) so the consume/restore contract is pinned
+     * on the JVM with the real production class.
+     */
+    class PendingSignal(private val clock: () -> Long = { System.currentTimeMillis() }) {
+        private val lock = Any()
+        private var atMs = 0L
+
+        /** Register that a daily log was written. Cheap, non-blocking, no I/O. */
+        fun note() {
+            synchronized(lock) {
+                if (atMs == 0L) atMs = clock()
+            }
+        }
+
+        /**
+         * Consume the signal: returns the timestamp (0 when there is none) and
+         * clears it, in one atomic step.
+         */
+        fun take(): Long = synchronized(lock) {
+            val v = atMs
+            atMs = 0L
+            v
+        }
+
+        /**
+         * Put a taken timestamp back after the state write that was supposed to
+         * persist it failed.
+         *
+         * Only when the slot is still empty: `note()` fills it only when it is
+         * empty, so a value present now necessarily arrived AFTER the take and
+         * is newer. Restoring over it would move the batch clock backwards and
+         * make the fresh write look older than it is.
+         */
+        fun restore(ms: Long) {
+            if (ms == 0L) return
+            synchronized(lock) {
+                if (atMs == 0L) atMs = ms
+            }
+        }
+
+        /** Current value without consuming it (diagnostics / tests). */
+        fun peek(): Long = synchronized(lock) { atMs }
+    }
+
+    /**
      * Whether [claim] may still publish against the CURRENT persisted state.
      *
      * [premerge-1203] The runner used to fence against the state snapshot it
@@ -220,7 +302,22 @@ object MemoryMaintenanceModel {
         claim: Claim,
         current: State,
         availableEntryIds: Set<String> = emptySet(),
+        /**
+         * [gpt62-memory-1204 / M-06] The caller's read of the REAL consent
+         * source (the user's preference) at fence time, or null when it has no
+         * live source to read.
+         *
+         * `current.aiEnabled` alone is not enough: the state file only learns
+         * about the switch at the next `syncConfig` (cycle start / manual
+         * entry), so a user who turns outbound AI OFF while a request is in
+         * flight left the file saying "enabled" and the late answer published
+         * — the switch appeared to do nothing until the next cycle. The
+         * preference is the authority; the state file is a cache of it.
+         */
+        liveConsentEnabled: Boolean? = null,
     ): String? = when {
+        liveConsentEnabled == false ->
+            "consent was revoked while the batch ran — nothing was published"
         !current.aiEnabled ->
             "consent was revoked while the batch ran — nothing was published"
         current.generation != claim.generation ->
@@ -444,8 +541,17 @@ object MemoryMaintenanceModel {
                 dropped++
                 continue
             }
+            // [gpt62-memory-1204 / M-01] `quote` is the EVIDENCE field: it is
+            // what makes a published rule traceable to a sentence the user
+            // actually wrote. It used to be optional (`quote.isEmpty() ||
+            // …`), so a model that simply omitted it — or returned `""` /
+            // whitespace — passed validation and its paraphrase became a
+            // permanent "stable rule" with nothing to check it against. A
+            // missing, blank, whitespace-only or non-matching quote now drops
+            // the rule, and one dropped rule still never discards the good
+            // ones in the same answer.
             val quote = obj.optString("quote").trim()
-            val quoteOk = quote.isEmpty() || names.any { n ->
+            val quoteOk = quote.isNotEmpty() && names.any { n ->
                 val src = byName[n] ?: return@any false
                 src.text.contains(quote)
             }

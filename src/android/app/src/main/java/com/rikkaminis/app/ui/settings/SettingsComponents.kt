@@ -361,7 +361,17 @@ fun SettingsSwitchRow(
     )
 }
 
-/** Title + right-aligned value text (tap opens picker/detail). */
+/**
+ * Title + right-aligned value text (tap opens picker/detail).
+ *
+ * [gpt62-memory-1204 / ADD-memory-ui] [showChevron] is an OPT-IN override, not
+ * a new default: it defaults to null, which keeps the historical
+ * `onClick != null` rule for every existing caller. Only a row that does NOT
+ * navigate — it opens a dialog, or performs an action — passes `false`, so the
+ * decorative `>` stops implying "there is a next screen". Added as the LAST
+ * parameter with a default so every positional call site keeps compiling and
+ * behaving identically.
+ */
 @Composable
 fun SettingsValueRow(
     title: String,
@@ -372,6 +382,7 @@ fun SettingsValueRow(
     valueColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     onClick: (() -> Unit)? = null,
     showDivider: Boolean = true,
+    showChevron: Boolean? = null,
 ) {
     SettingsRow(
         title = title,
@@ -379,7 +390,7 @@ fun SettingsValueRow(
         icon = icon,
         iconColor = iconColor,
         onClick = onClick,
-        showChevron = onClick != null,
+        showChevron = showChevron ?: (onClick != null),
         showDivider = showDivider,
         trailing = {
             Text(
