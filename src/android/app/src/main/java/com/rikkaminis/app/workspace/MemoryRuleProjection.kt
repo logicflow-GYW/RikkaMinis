@@ -86,7 +86,9 @@ object MemoryRuleProjection {
             for (line in body.lines()) {
                 val f = fence.find(line)
                 if (fenceChar != null) {
-                    block.add(line)
+                    // Fenced content is still rendered by the same writer, so its
+                    // lines carry the same one-level continuation indent.
+                    block.add(continuation(line, isBullet))
                     if (f != null && f.groupValues[1][0] == fenceChar &&
                         f.groupValues[1].length >= fenceSize && f.groupValues[2].isBlank()) fenceChar = null
                     continue
@@ -95,7 +97,7 @@ object MemoryRuleProjection {
                     if (block.isEmpty()) isBullet = false
                     fenceChar = f.groupValues[1][0]
                     fenceSize = f.groupValues[1].length
-                    block.add(line)
+                    block.add(continuation(line, isBullet))
                     continue
                 }
                 val h = heading.matchEntire(line)
@@ -113,13 +115,26 @@ object MemoryRuleProjection {
                     block.add(b.groupValues[1])
                 } else if (block.isNotEmpty() || line.isNotBlank()) {
                     if (block.isEmpty()) isBullet = false
-                    block.add(line)
+                    block.add(continuation(line, isBullet))
                 }
             }
         }
         flush()
         return unique.values.toList()
     }
+
+    /**
+     * Undo the writer's continuation indent. B renders a logical newline as
+     * `\n  ` (MemoryMaintenanceModel.renderSection / MemoryRollupEngine
+     * .entryToBullet), so a bullet's continuation lines arrive with exactly
+     * two extra spaces. Dropping exactly those two restores the logical text —
+     * which is what MemoryRuleIdentity hashes — while deeper indentation
+     * (nested lists, code inside a fence) keeps its RELATIVE depth. Legacy
+     * blocks are left verbatim: they were never rendered by that writer, so
+     * stripping would invent a change to old rules.
+     */
+    private fun continuation(line: String, bulletBlock: Boolean): String =
+        if (bulletBlock && line.startsWith("  ")) line.substring(2) else line
 
     /**
      * Let the document API strip metadata, while protecting fenced RULE content

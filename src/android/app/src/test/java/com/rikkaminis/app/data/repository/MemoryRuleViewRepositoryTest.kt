@@ -76,7 +76,7 @@ class MemoryRuleViewRepositoryTest {
         rollup((1..40).joinToString("\n") { "- key rule $it\n  continuation" })
         val result = MemoryRepository(dir).getMemory("key", "all")
         assertTrue(result.contains("global control"))
-        assertTrue(result.contains("- key rule 1\n  continuation"))
+        assertTrue(result.contains("- key rule 1\ncontinuation"))
         assertTrue(result.lines().size <= 60)
         assertTrue(result.toByteArray(Charsets.UTF_8).size <= 30720)
     }
