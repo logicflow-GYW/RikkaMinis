@@ -121,7 +121,7 @@ if runner:
     need("formClaim" in code, "runner never forms a claim — no fencing")
     need("staleSources" in code, "runner never re-checks source hashes before publishing")
     need("MemoryMaintenanceModel.validate" in code, "runner never validates the model answer")
-    need("MemoryRollupDocument.render" in code,
+    need("MemoryRollupDocument.withCommit" in code,
          "runner does not write the ledger/rules document — publish would "
          "leave coverage unknown")
     # Publish and budget state both go through a private sibling-temp atomic replace.
@@ -217,9 +217,10 @@ if repo:
     need(m is not None, "loadRollupFragment( not found — probe ROT")
     if m:
         body = code[m.start():m.start() + 3000]
-        need("MemoryRollupDocument" in body and "injectableBody" in body,
-             "loadRollupFragment injects the raw file — the ledger and "
-             "headings would reach the model")
+        projection = read(f"{APP}/workspace/MemoryRuleProjection.kt") or ""
+        need("loadRollupView()?.fragment" in body and "MemoryRuleProjection.project" in code and
+             "MemoryRollupDocument.injectableBody" in projection,
+             "loadRollupFragment must reach the complete-entry rules-only projection, not raw metadata")
 
 # ── 7. the manual tool goes through the same loop ────────────────────────
 execu = read(f"{APP}/ui/chat/ChatToolExecutors.kt")
@@ -235,8 +236,8 @@ if execu:
 wrapper = read(f"{APP}/ui/chat/ChatPromptAndTools.kt")
 if wrapper:
     code = code_only(wrapper)
-    need("MemoryMaintenanceHost.runner" in code,
-         "the ChatViewModel wrapper never builds the maintenance runner")
+    need("MemoryMaintenanceHost.runManual()" in code and "MemoryMaintenanceHost.runner" not in code,
+         "the ChatViewModel wrapper must use the shared owner, not construct another runner")
     need("runManual" in code, "the wrapper never runs the manual path")
     need("_memoryEnabled.value" in code,
          "the wrapper no longer forwards the live memory switch")

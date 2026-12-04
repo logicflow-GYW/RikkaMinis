@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="memory_status_unknown">不明／ストレージを検証できません</string>
+    <string name="memory_status_partial">一部のみ確認（全体は未完了）</string>
+    <string name="memory_status_checked">確認済み（再利用できるルールなし）</string>
+    <string name="memory_status_blocked">ブロック中（送信なし）</string>
+    <string name="memory_status_sources">未処理 %1$s · 一部 %2$s · ブロック %3$s</string>
+    <string name="memory_status_phase">段階 %1$s · 保存状態 %2$s</string>
+    <string name="memory_status_checked_time">確認 %1$s · 公開 %2$s</string>
+    <string name="memory_status_due_time">期限 %1$s · 再試行 %2$s</string>
+    <string name="memory_status_budget">残りの呼出し %1$s · リセット %2$s</string>
+    <string name="memory_status_route">主モデル %1$s · 予備 %2$s · 実際 %3$s</string>
+    <string name="memory_status_hot">注入ルール %1$s/%2$s · %3$s B · 未注入 %4$s</string>
+    <string name="memory_status_reason">理由 %1$s · 解除条件 %2$s</string>
+    <string name="memory_status_semantic_unknown">意味索引：鮮度不明（蒸留とは別）</string>
+    <string name="memory_status_foreground_only">前景の実行機会のみ。バックグラウンドや Doze の定時実行は保証しません</string>
+</resources>

@@ -2,6 +2,8 @@ package com.rikkaminis.app.data.repository
 
 import android.util.Log
 import com.rikkaminis.app.data.AgentRuntimeLimitsPrefs
+import com.rikkaminis.app.workspace.MemoryRuleProjection
+import com.rikkaminis.app.workspace.MemoryRuleSearch
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -42,9 +44,11 @@ class MemoryRepository(private val memoryDir: File) {
         // cap on every send/retry — blowing up the fixed prompt prefix by tens
         // of thousands of tokens and making each send slower + costlier as the
         // file grows. Counterpart of MAX_INJECT_LINES (daily logs) and
-        // MAX_OUTPUT_BYTES (memory_get). 12 KB ≈ 4 K CJK chars ≈ 4 K tokens;
-        // the tail is kept preferentially because rollups append
-        // chronologically (newest distilled rules live at the end).
+        // MAX_OUTPUT_BYTES (memory_get). 12 KB ≈ 4 K CJK chars ≈ 4 K tokens.
+        // [12-04 whole-entry view] The cap is now spent on COMPLETE rules
+        // selected by stable document-group round-robin (MemoryRuleProjection),
+        // never on a byte suffix: the old tail slice started mid-sentence and
+        // let the newest batch monopolise the window.
         // [feat/chat-tuning-panel-b] MAX_ROLLUP_INJECT_BYTES → user-tunable
         // (AgentRuntimeLimitsPrefs.memoryRollupInjectKb(), default 12 KB).
         // memory_get full-dump (no keywords): cap at 500 lines — matches iOS
@@ -160,14 +164,8 @@ class MemoryRepository(private val memoryDir: File) {
     fun largestDailyLogBytes(): Long = dailyLogRollupMetrics().largestBytes
 
     private fun dailyLogSizes(): List<Pair<String, Long>> {
-        // [dv15-A4] The candidate口径 must match the rollup executor
-        // (MemoryRollupRunner.pickLargestEligibleDate): a past, non-empty
-        // YYYY-MM-DD.md with no rollup section yet — judged by the shared
-        // MemoryRollupEngine.isRollupCandidate. Before this the filter only
-        // dropped three file-name literals, so an ALREADY-DISTILLED log stayed
-        // the "largest daily log" forever: every turn the system prompt
-        // re-suggested memory_rollup for it and the agent got SKIPPED_ALREADY
-        // back.
+        // Read-only incomplete-source statistics, NOT permission to run a batch.
+        // Partial/unknown remain incomplete even if an old heading names the date.
         // [dv28-A3] That predicate now also owns the content dimension ("does
         // the log still hold anything distillable"), which used to live only in
         // the executor — so a 60 KB log made entirely of in-flight notes was
@@ -181,15 +179,36 @@ class MemoryRepository(private val memoryDir: File) {
             .takeIf { it.isFile }
             ?.let { runCatching { it.readText() }.getOrDefault("") }
             .orEmpty()
+        // ONE parse for the whole walk: which names have an EXACT version record,
+        // and whether the ledger can be trusted at all. A name with exact records
+        // is decided by those records (so an edited log is new work and a partial
+        // is not complete); a name with none keeps the shared rollup candidate
+        // predicate, which the executor uses too — the hint and the tool must not
+        // drift. A damaged ledger proves nothing, so every source stays eligible.
+        val parsed = com.rikkaminis.app.workspace.MemoryRollupDocument.parse(rollupContent)
+        val exactNames = parsed.commits.flatMap { it.sourceHashes.keys }.toSet()
         return memoryDir.listFiles()
             ?.filter { it.isFile }
-            ?.filter {
-                com.rikkaminis.app.workspace.MemoryRollupEngine.isRollupCandidate(
-                    it.name,
-                    it.length(),
-                    todayStr,
-                    rollupContent,
-                ) { runCatching { it.readText() }.getOrNull() }
+            ?.filter { file ->
+                if (!com.rikkaminis.app.workspace.MemoryRollupEngine.isPastDailyLog(
+                        file.name, file.length(), todayStr)) return@filter false
+                val bytes = runCatching { file.readBytes() }.getOrNull() ?: return@filter false
+                val incomplete = when {
+                    !parsed.versionsHealthy -> true
+                    file.name in exactNames -> {
+                        val decision = com.rikkaminis.app.workspace.MemoryRollupDocument.versionDecision(
+                            rollupContent, file.name,
+                            com.rikkaminis.app.workspace.MemoryMaintenanceModel.hashOf(bytes),
+                        )
+                        !decision.complete && decision.disposition != "legacy_covered"
+                    }
+                    else -> com.rikkaminis.app.workspace.MemoryRollupEngine.isRollupCandidate(
+                        file.name, file.length(), todayStr, rollupContent,
+                    ) { runCatching { file.readText() }.getOrNull() }
+                }
+                incomplete && com.rikkaminis.app.workspace.MemoryRollupEngine.distillableEntries(
+                    com.rikkaminis.app.workspace.MemoryRollupEngine.extractEntries(String(bytes, Charsets.UTF_8)),
+                ).isNotEmpty()
             }
             ?.map { it.name to it.length() }
             ?.sortedByDescending { it.second }
@@ -258,10 +277,7 @@ class MemoryRepository(private val memoryDir: File) {
      * @return search results with context lines
      */
     fun getMemory(keywords: String, scope: String): String {
-        val keywordList = keywords.trim()
-            .lowercase()
-            .split(Regex("\\s+"))
-            .filter { it.isNotEmpty() }
+        val keywordList = MemoryRuleSearch.keywords(keywords)
 
         val filesToSearch = mutableListOf<Pair<String, File>>() // label to file
 
@@ -272,11 +288,13 @@ class MemoryRepository(private val memoryDir: File) {
             }
         }
 
-        // Daily logs sorted descending. Exclude the rollup product file — its
-        // content is a distillation of the daily logs, so searching it would
-        // duplicate every entry and waste the search line/byte budget.
-        // [FIX-6 / F-224] SOUL.md is excluded for the same reason (and to keep
-        // the persona file out of memory_get's surface entirely).
+        if (scope == "all" && keywordList.isNotEmpty()) {
+            val rollup = File(memoryDir, ROLLUP_FILE)
+            if (rollup.isFile && rollup.length() > 0L) filesToSearch.add(ROLLUP_FILE to rollup)
+        }
+
+        // ROLLUP is keyword-only and uses whole rules below, never daily ±2 windows.
+        // SOUL stays excluded from every memory_get scope.
         val dailyFiles = memoryDir.listFiles()
             ?.filter {
                 it.extension == "md" &&
@@ -319,8 +337,29 @@ class MemoryRepository(private val memoryDir: File) {
             val content = try { file.readText() } catch (_: Exception) { continue }
             if (content.isEmpty()) continue
             val budget = lineCap - totalLines
+            val priorResultLines = if (results.isEmpty()) 0 else results.sumOf { it.lines().size } + (results.size - 1)
+            val entryLineBudget = (lineCap - priorResultLines - (if (results.isEmpty()) 0 else 1) - 4).coerceAtLeast(0)
 
-            val entry: String? = if (keywordList.isEmpty()) {
+            val entry: String? = if (label == ROLLUP_FILE) {
+                val found = try {
+                    MemoryRuleSearch.searchEntries(
+                        MemoryRuleProjection.parse(content), keywordList,
+                        (entryLineBudget - 1).coerceAtLeast(0),
+                        (MAX_OUTPUT_BYTES - totalBytes - 256).coerceAtLeast(0),
+                    )
+                } catch (_: Exception) {
+                    // Corrupt/unsupported metadata is unknown, not an empty rule set.
+                    totalLines += 1
+                    results.add("[MEMORY-ROLLUP.md unavailable: document metadata could not be read]")
+                    continue
+                }
+                if (found.matchedCount == 0) null else {
+                    totalMatchedFiles += 1
+                    totalLines += found.lineCount + 2
+                    val status = "[ROLLUP rules: ${found.entries.size}/${found.matchedCount} complete matches; omitted ${found.omittedCount}]"
+                    if (found.text.isEmpty()) status else found.text + "\n" + status
+                }
+            } else if (keywordList.isEmpty()) {
                 // Return file preview
                 val lines = content.lines()
                 val take = minOf(lines.size, budget)
@@ -393,16 +432,25 @@ class MemoryRepository(private val memoryDir: File) {
             }
 
             if (entry != null) {
-                results.add(entry)
-                includedFiles += 1
-                // Byte accounting is conservative: count the entry itself
-                // PLUS the "\n\n" separator between entries (added at the
-                // joinToString tail). We break AFTER appending so a single
-                // large entry never gets silently dropped — the cap acts as
-                // a "this was the last one we'll show" gate, not a guillotine
-                // on the current entry.
-                totalBytes += entry.toByteArray(Charsets.UTF_8).size + 2
-                if (totalBytes >= MAX_OUTPUT_BYTES) byteCapHit = true
+                val separator = if (results.isEmpty()) 0 else 2
+                val remaining = (MAX_OUTPUT_BYTES - totalBytes - separator - 256).coerceAtLeast(0)
+                val remainingLines = entryLineBudget
+                val bounded = if (MemoryRuleProjection.bytes(entry) <= remaining && entry.lines().size <= remainingLines) entry
+                    else if (label == ROLLUP_FILE) null
+                    else {
+                        // Ordinary log windows may end at a LINE, never a UTF-8 byte.
+                        var size = 0
+                        entry.lines().take(remainingLines).takeWhile { line ->
+                            val cost = MemoryRuleProjection.bytes(line) + 1
+                            (size.toLong() + cost <= remaining).also { if (it) size += cost }
+                        }.joinToString("\n").ifEmpty { null }
+                    }
+                if (bounded != null) {
+                    results.add(bounded)
+                    includedFiles += 1
+                    totalBytes += MemoryRuleProjection.bytes(bounded) + separator
+                }
+                if (bounded != entry) byteCapHit = true
             }
         }
 
@@ -465,68 +513,21 @@ class MemoryRepository(private val memoryDir: File) {
     }
 
     /**
-     * [fix/send-prompt-bloat] Load the MEMORY-ROLLUP.md distilled-rule index
-     * for system-prompt injection, capped at the user-tunable rollup byte
-     * ceiling (AgentRuntimeLimitsPrefs.memoryRollupInjectKb, default 12 KB).
-     *
-     * The rollup is append-ordered (each `memory_rollup` run appends a new
-     * "## Rollup <date>" block) so the NEWEST distilled rules live at the END;
-     * when the file exceeds the cap we keep the tail preferentially and drop
-     * the oldest head. Returns null when the file is missing/empty/unreadable.
+     * Read-only whole-entry projection. The returned fragment owns its leading
+     * separator and explanation, so EVERY injected byte fits the current cap.
+     * A null view means missing/unreadable; a zero-entry view is still measurable.
      */
-    fun loadRollupFragment(): String? {
+    fun loadRollupView(): MemoryRuleProjection.View? {
         val rollupFile = File(memoryDir, ROLLUP_FILE)
-        if (!rollupFile.exists() || rollupFile.length() == 0L) return null
+        if (!rollupFile.isFile) return null
         val content = try { rollupFile.readText() } catch (_: Exception) { return null }
-        if (content.isEmpty()) return null
-        // [memory-maintenance-batch-1203] Inject the RULES BODY, not the file.
-        // The file also carries the coverage ledger (a machine-readable list of
-        // distilled dates) and, in files written before the split, one
-        // `<!-- auto-generated … -->` maintenance comment plus a
-        // `## Rollup <date>` heading per section. All of that is bookkeeping:
-        // it costs prompt bytes on every send and tells the model nothing.
-        // A file that only ever recorded processing history yields null here —
-        // injecting an empty "Memory rollup" header would read as "no rules
-        // exist", which is a different and wrong statement.
-        val rulesBody = com.rikkaminis.app.workspace.MemoryRollupDocument
-            .injectableBody(content) ?: return null
-        val bytes = rulesBody.toByteArray(Charsets.UTF_8)
-        // [feat/chat-tuning-panel-b] Cap is user-tunable (KB → bytes here).
-        val maxRollupInjectBytes = AgentRuntimeLimitsPrefs.memoryRollupInjectKb() * 1024
-        if (bytes.size <= maxRollupInjectBytes) return rulesBody
-        // Drop the oldest bytes (keep the tail = newest distilled rules) —
-        // after advancing the cut point to a valid UTF-8 boundary so a multi-
-        // byte code point split in half never decodes into U+FFFD replacement
-        // chars at the head of the injected fragment.
-        val headDropped = rollupTailAtBoundary(bytes, bytes.size - maxRollupInjectBytes)
-        return "... (older rollup rules truncated: tail of $maxRollupInjectBytes bytes kept, use memory_get to search)\n" +
-            headDropped
+        val maxBytes = (AgentRuntimeLimitsPrefs.memoryRollupInjectKb().toLong() * 1024L)
+            .coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+        return try { MemoryRuleProjection.project(content, maxBytes) } catch (_: Exception) { null }
     }
 
-    /**
-     * Decode the byte suffix from `start`, advancing `start` to the next valid
-     * UTF-8 boundary first if it lands inside a multi-byte sequence. A raw
-     * `String(bytes, start, n)` silently inserts U+FFFD for a split code
-     * point; the REPORT-action decoder instead tells us where the first
-     * undecodable byte is, and we re-try just past it (UTF-8 continuation
-     * bytes are at most 3 leading 0x10xxxxxx bits, so at most a few probes).
-     * Falls back to a replacement-free decoder on the rare malformed tail.
-     */
-    private fun rollupTailAtBoundary(bytes: ByteArray, start: Int): String {
-        if (start <= 0) return String(bytes, Charsets.UTF_8)
-        var probe = start
-        val decoder = Charsets.UTF_8.newDecoder()
-            .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
-            .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
-        while (probe < bytes.size) {
-            try {
-                return decoder.decode(java.nio.ByteBuffer.wrap(bytes, probe, bytes.size - probe)).toString()
-            } catch (_: java.nio.charset.CharacterCodingException) {
-                probe++  // split at a continuation byte — advance to the next candidate boundary
-            }
-        }
-        return String(bytes, Charsets.UTF_8)  // unreachable in practice; safe fallback
-    }
+    /** Shared by all prompt read paths; never slices a rule's bytes or writes a hot file. */
+    fun loadRollupFragment(): String? = loadRollupView()?.fragment
 
     /**
      * Loads up to 3 most recent non-empty daily logs (within a 30-day window)

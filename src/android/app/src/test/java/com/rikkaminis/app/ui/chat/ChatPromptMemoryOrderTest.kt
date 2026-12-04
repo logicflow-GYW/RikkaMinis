@@ -3,6 +3,7 @@ package com.rikkaminis.app.ui.chat
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 /**
  * [fix/memcache-prefix-split] Pins the stable→volatile ordering contract of
@@ -178,6 +179,22 @@ class ChatPromptMemoryOrderTest {
             "D",
             MemoryPromptOrder.join(MemoryPromptOrder.orderInVolatileTail(shuffled)),
         )
+    }
+
+    @Test
+    fun wholeEntryPromptKeepsGateAndAddsNoSecondWrapper() {
+        val roots = generateSequence(File(System.getProperty("user.dir"))) { it.parentFile }
+        val relative = "src/main/java/com/rikkaminis/app/ui/chat/ChatPromptAndTools.kt"
+        val file = roots.flatMap { sequenceOf(File(it, relative), File(it, "src/android/app/$relative")) }
+            .firstOrNull { it.isFile } ?: error("prompt source missing")
+        val source = file.readText().lineSequence().filterNot { it.trimStart().startsWith("//") }.joinToString("\n")
+        for (reader in listOf("loadGlobalMemoryFragment", "loadRecentDailyMemoryFragment", "loadRollupFragment", "dailyLogRollupMetrics")) {
+            assertTrue("memory off must skip $reader reads", Regex("if \\(memoryOn\\) memoryRepository\\?\\.$reader\\(\\) else null").containsMatchIn(source))
+        }
+        val appendBlock = source.substringAfter("if (rollupFragment != null) {").substringBefore("}")
+        assertEquals("append(rollupFragment)", appendBlock.trim())
+        assertTrue(source.indexOf("append(globalMemoryFragment)") < source.indexOf("append(rollupFragment)"))
+        assertTrue(source.indexOf("append(rollupFragment)") < source.indexOf("Runtime context:"))
     }
 
     // ── 7. Missing fragments (memory off / no rollup yet) degrade cleanly ──

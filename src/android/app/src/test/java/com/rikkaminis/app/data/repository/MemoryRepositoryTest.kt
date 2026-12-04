@@ -127,7 +127,10 @@ class MemoryRepositoryTest {
         val file = "## Rollup 2026-08-12\n- rule A\n"
         File(memoryDir, MemoryRollupEngine.ROLLUP_FILE).writeText(file)
         val repo = MemoryRepository(memoryDir)
-        assertEquals("- rule A", repo.loadRollupFragment())
+        val fragment = repo.loadRollupFragment()!!
+        assertTrue(fragment.endsWith("- rule A"))
+        assertTrue(fragment.contains("1/1"))
+        assertTrue(fragment.toByteArray(Charsets.UTF_8).size <= 12288)
     }
 
     @Test
@@ -179,8 +182,10 @@ class MemoryRepositoryTest {
         val capped = repo.loadRollupFragment()
         assertNotNull(capped)
         assertTrue(capped!!.length < big.length)
-        assertTrue(capped.contains("older rollup rules truncated"))
-        assertTrue("tail (newest rules) must be kept", capped.contains("newest rule Y"))
+        assertTrue(capped.contains("not injected 1"))
+        assertTrue("fitting newest rule survives without slicing the old block", capped.contains("newest rule Y"))
+        assertTrue(capped.toByteArray(Charsets.UTF_8).size <= 12288)
+        assertFalse(capped.contains("x".repeat(10)))
         assertFalse("oldest head should be dropped", capped.contains("## Rollup OLD"))
     }
 
@@ -195,6 +200,8 @@ class MemoryRepositoryTest {
         val capped = repo.loadRollupFragment()
         assertNotNull(capped)
         assertFalse("UTF-8 boundary must not produce U+FFFD", capped!!.contains('\uFFFD'))
+        assertFalse("an oversize legacy block is omitted whole", capped.contains("房"))
+        assertTrue(capped.contains("0/1"))
     }
 
     // -- [FIX-6 / F-224] persona-file (SOUL.md) guards -------------------

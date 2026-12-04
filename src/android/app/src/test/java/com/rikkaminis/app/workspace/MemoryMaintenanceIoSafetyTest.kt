@@ -63,8 +63,8 @@ class MemoryMaintenanceIoSafetyTest {
         val before = state.readText(); state.writeText("{truncated")
         val calls = intArrayOf(0)
         val r = runner(dir, state, calls)
-        assertThrows(org.json.JSONException::class.java) { r.loadState() }
-        assertThrows(org.json.JSONException::class.java) { runBlocking { r.runOnce() } }
+        assertThrows(IOException::class.java) { r.loadState() }
+        assertThrows(IOException::class.java) { runBlocking { r.runOnce() } }
         assertEquals(0, calls[0])
         assertEquals("{truncated", state.readText())
         assertFalse(File(dir, "MEMORY-ROLLUP.md").exists())

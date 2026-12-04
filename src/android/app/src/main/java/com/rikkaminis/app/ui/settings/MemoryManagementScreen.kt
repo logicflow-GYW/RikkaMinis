@@ -35,6 +35,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -647,7 +648,7 @@ private fun MemoryMaintenanceSection(memoryRepository: MemoryRepository) {
         mutableStateOf(com.rikkaminis.app.data.AgentRuntimeLimitsPrefs.memoryMaintenancePrimaryEntryId())
     }
     var showPicker by remember { mutableStateOf(false) }
-    var status by remember { mutableStateOf<com.rikkaminis.app.workspace.MemoryMaintenanceModel.State?>(null) }
+    val status by com.rikkaminis.app.workspace.MemoryMaintenanceHost.snapshots().collectAsStateWithLifecycle()
 
     // Re-read when someone else writes these keys (minis-config set, a backup
     // restore). The listener is bound to a name and registered inside the
@@ -689,19 +690,6 @@ private fun MemoryMaintenanceSection(memoryRepository: MemoryRepository) {
                 providerLabel = inst.label.ifEmpty { entry.model.provider },
             )
         }.orEmpty()
-    }
-
-    // Status is file-backed; read it off the composition thread and refresh on
-    // entry (the screen is short-lived, so one read is enough).
-    LaunchedEffect(memoryRepository, aiEnabled) {
-        status = withContext(Dispatchers.IO) {
-            val dir = memoryRepository.memoryDirectory()
-            val file = com.rikkaminis.app.workspace.MemoryMaintenanceHost.stateFile(dir)
-            runCatching {
-                com.rikkaminis.app.workspace.MemoryMaintenanceStore
-                    .decode(file.readText()).state
-            }.getOrNull()
-        }
     }
 
     val known = choices.map { it.entryId }.toSet()
@@ -756,7 +744,7 @@ private fun MemoryMaintenanceSection(memoryRepository: MemoryRepository) {
             },
             subtitle = stringResource(R.string.memory_maint_primary_subtitle),
             onClick = { showPicker = true },
-            showDivider = status != null,
+            showDivider = true,
             // [gpt62-memory-1204 / ADD-memory-ui] This row opens a DIALOG; it
             // does not navigate to a child screen. The chevron said otherwise
             // and promised a page that does not exist. Row tap and the shown
@@ -776,14 +764,20 @@ private fun MemoryMaintenanceSection(memoryRepository: MemoryRepository) {
         // The stored fallback ids are deliberately NOT cleared — a user who
         // configured them keeps that behaviour, and the runner still walks
         // them. Only the editing surface is gone.
-        status?.let { st ->
-            SettingsValueRow(
-                title = stringResource(R.string.memory_maint_status_title),
-                value = maintenanceStatusLabel(st),
-                onClick = null,
-                showDivider = false,
-            )
-        }
+        SettingsValueRow(
+            title = stringResource(R.string.memory_maint_status_title),
+            value = maintenanceStatusLabel(status),
+            onClick = null,
+            showDivider = false,
+        )
+        // SettingsRow subtitles are capped at three lines. This existing status
+        // area needs the full diagnostics, not ten lines silently ellipsized.
+        Text(
+            text = maintenanceStatusDetails(status),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+        )
     }
 
     if (showPicker) {
@@ -811,30 +805,48 @@ internal data class MaintenanceModelChoice(
     val providerLabel: String,
 )
 
-/** Status text for one loop state — every state is visible, none is silent. */
+/** Status, storage health and per-source disposition remain separate. */
 @Composable
-private fun maintenanceStatusLabel(state: com.rikkaminis.app.workspace.MemoryMaintenanceModel.State): String =
-    when (state.lastStatus) {
-        // The rule count is not persisted (the file owns the text), so the row
-        // reports the fact without inventing a number.
-        com.rikkaminis.app.workspace.MemoryMaintenanceModel.STATUS_PUBLISHED ->
-            stringResource(R.string.memory_maint_status_published_plain)
-        com.rikkaminis.app.workspace.MemoryMaintenanceModel.STATUS_ACCUMULATING ->
-            stringResource(R.string.memory_maint_status_accumulating, state.lastError.ifBlank { "—" })
-        com.rikkaminis.app.workspace.MemoryMaintenanceModel.STATUS_RUNNING ->
-            stringResource(R.string.memory_maint_status_running)
-        com.rikkaminis.app.workspace.MemoryMaintenanceModel.STATUS_WAITING_MODEL ->
-            stringResource(R.string.memory_maint_status_waiting)
-        com.rikkaminis.app.workspace.MemoryMaintenanceModel.STATUS_DISABLED ->
-            stringResource(R.string.memory_maint_status_disabled)
-        com.rikkaminis.app.workspace.MemoryMaintenanceModel.STATUS_BACKOFF ->
-            stringResource(R.string.memory_maint_status_backoff, state.lastError.ifBlank { "—" })
-        com.rikkaminis.app.workspace.MemoryMaintenanceModel.STATUS_BUDGET ->
-            stringResource(R.string.memory_maint_status_budget)
-        com.rikkaminis.app.workspace.MemoryMaintenanceModel.STATUS_FAILED ->
-            stringResource(R.string.memory_maint_status_failed, state.lastError.ifBlank { "—" })
-        else -> stringResource(R.string.memory_maint_status_never)
+private fun maintenanceStatusLabel(state: com.rikkaminis.app.workspace.MemoryMaintenanceCoordinatorSnapshot): String =
+    when {
+        state.maintenance.storageHealth !in setOf("valid", "missing", "write_failed") ->
+            stringResource(R.string.memory_status_unknown)
+        state.status == "partial" -> stringResource(R.string.memory_status_partial)
+        state.status == "checked_no_rules" -> stringResource(R.string.memory_status_checked)
+        state.status == "blocked" -> stringResource(R.string.memory_status_blocked)
+        state.status == "published" -> stringResource(R.string.memory_maint_status_published_plain)
+        state.status == "accumulating" -> stringResource(R.string.memory_maint_status_accumulating, "—")
+        state.status == "running" -> stringResource(R.string.memory_maint_status_running)
+        state.status == "waiting-model" -> stringResource(R.string.memory_maint_status_waiting)
+        state.status == "disabled" -> stringResource(R.string.memory_maint_status_disabled)
+        state.status == "backoff" -> stringResource(R.string.memory_maint_status_backoff, state.maintenance.lastError ?: "—")
+        state.status == "budget-exhausted" -> stringResource(R.string.memory_maint_status_budget)
+        state.status == "failed" -> stringResource(R.string.memory_maint_status_failed, state.maintenance.lastError ?: "—")
+        state.status == "never" -> stringResource(R.string.memory_maint_status_never)
+        else -> stringResource(R.string.memory_status_unknown)
     }
+
+@Composable
+private fun maintenanceStatusDetails(s: com.rikkaminis.app.workspace.MemoryMaintenanceCoordinatorSnapshot): String {
+    val m = s.maintenance
+    fun n(value: Any?): String = value?.toString() ?: "?"
+    fun at(value: Long?): String = value?.let {
+        java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.getDefault()).format(java.util.Date(it))
+    } ?: "—"
+    return listOf(
+        stringResource(R.string.memory_status_sources, n(m.pendingCount), n(m.partialCount), n(m.blockedCount)),
+        stringResource(R.string.memory_status_phase, m.phase, m.storageHealth),
+        stringResource(R.string.memory_status_checked_time, at(m.lastCheckedAtMs), at(m.lastPublishAtMs)),
+        stringResource(R.string.memory_status_due_time, at(m.nextDueAtMs), at(m.retryAtMs)),
+        stringResource(R.string.memory_status_budget, n(s.effectiveCallsRemaining), at(s.budgetResetAtMs)),
+        stringResource(R.string.memory_status_route, m.primaryEntryId?.ifBlank { "—" } ?: "?",
+            n(m.fallbackCount), m.actualEntryId?.ifBlank { "—" } ?: "?"),
+        stringResource(R.string.memory_status_hot, n(s.hot?.count), n(s.hot?.total), n(s.hot?.bytes), n(s.hot?.omitted)),
+        stringResource(R.string.memory_status_reason, m.lastError ?: "—", s.releaseCondition),
+        stringResource(R.string.memory_status_semantic_unknown),
+        stringResource(R.string.memory_status_foreground_only),
+    ).joinToString("\n")
+}
 
 /**
  * Picker for the maintenance primary + fallbacks.
