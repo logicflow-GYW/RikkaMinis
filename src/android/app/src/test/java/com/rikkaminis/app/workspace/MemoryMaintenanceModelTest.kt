@@ -245,7 +245,7 @@ class MemoryMaintenanceModelTest {
     @Test
     fun validate_overRuleCountBudget_isRejected() {
         val many = (1..MemoryMaintenancePolicy.MAX_RULES_PER_BATCH + 1)
-            .map { rule("规则$it", listOf("2026-09-01.md")) }
+            .map { rule("规则$it", listOf("2026-09-01.md"), "改门前先跑门") }
         val result = MemoryMaintenanceModel.validate(
             answer(*many.toTypedArray()),
             listOf(s1),
@@ -269,7 +269,7 @@ class MemoryMaintenanceModelTest {
     fun validate_bracesInsideStrings_doNotBreakExtraction() {
         val text = "规则含 {花括号} 也要能解析"
         val result = MemoryMaintenanceModel.validate(
-            answer(rule(text, listOf("2026-09-01.md"))),
+            answer(rule(text, listOf("2026-09-01.md"), "改门前先跑门")),
             listOf(s1),
         )
         assertTrue(result is MemoryMaintenanceModel.Validation.Accepted)

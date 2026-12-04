@@ -251,6 +251,18 @@ def check(screen_src: str, sheet_src: str) -> list:
                 "fail-closed"]
 
     # ---- A. MemoryFileRow must consume onDelete from a LIVE branch ----
+    #
+    # [gpt62-memory-1204 / ADD-memory-ui] TWO accepted shapes now, because the
+    # decision and its spelling are not the same thing. The decision is "the
+    # delete callback is reachable from a live click handler in the row". The
+    # original spelling was a bare `IconButton(onClick = onDelete)` — a
+    # destructive action sitting directly under the finger, one slip from
+    # opening the file. The memory screen moved to the pattern the rest of the
+    # app already uses (`MoreVert` → `MinisMenu` → one destructive
+    # `DropdownMenuItem`), so the gate must judge the DECISION, not the shape it
+    # happened to be written in. Both spellings stay accepted: reverting the UI
+    # is a product decision, not a gate failure, and the gate keeps catching the
+    # thing it was built for — a row that renders a handle which cannot run.
     row = _fn_body(scr, "MemoryFileRow")
     if not row:
         errs.append("MemoryFileRow not found in " + MEM_SCREEN + " — gate ROT")
@@ -270,14 +282,32 @@ def check(screen_src: str, sheet_src: str) -> list:
                                  args)):
                 continue
             handles.append(m.start())
-        if not [p for p in handles if _live(row, p)]:
+        # Menu shape: the destructive item is a DropdownMenuItem whose onClick
+        # block invokes onDelete() (it closes the menu first, which is why the
+        # match is a block and not `onClick = onDelete`).
+        menu_handles = []
+        for m in re.finditer(r"DropdownMenuItem\s*\(", row):
+            close = match_bracket(row, m.end() - 1)
+            args = row[m.end():close] if close > 0 else ""
+            if not re.search(r"onClick\s*=\s*\{[^{}]*\bonDelete\s*\(\s*\)", args):
+                continue
+            menu_handles.append(m.start())
+        if not [p for p in (handles + menu_handles) if _live(row, p)]:
             errs.append(
-                "MemoryFileRow has no IconButton(onClick = onDelete) that can RUN "
-                "— the handle is missing, its argument list does not pass the "
-                "callback, or every such handle sits in a literal-decided branch "
-                "(`if (1 == 2 && onDelete != null)` / `when { false && … -> }`): "
-                "the delete feature is unreachable again while every spelling "
-                "survives")
+                "MemoryFileRow has no LIVE delete handle — neither an "
+                "IconButton(onClick = onDelete) nor a DropdownMenuItem whose "
+                "onClick invokes onDelete(). The handle is missing, its argument "
+                "list does not pass the callback, or every such handle sits in a "
+                "literal-decided branch (`if (1 == 2 && onDelete != null)` / "
+                "`when { false && … -> }`): the delete feature is unreachable "
+                "again while every spelling survives")
+        # A menu that exists for every row is the "empty menu on GLOBAL.md /
+        # SOUL.md" bug: the destructive item must be gated on the callback.
+        if menu_handles and not re.search(r"\bonDelete\s*!=\s*null\b", row):
+            errs.append(
+                "MemoryFileRow renders an actions menu without an "
+                "`onDelete != null` guard — GLOBAL.md / SOUL.md are not "
+                "deletable, so they must not get a menu at all")
 
     # ---- B. every blocking repository call site is inside Dispatchers.IO ----
     # A dead IO region (`if (false) { withContext(Dispatchers.IO) { … } }`) does
@@ -611,6 +641,61 @@ internal fun dailyAutoItemFor(
         "            IconButton(onClick = onDelete) { Icon(Icons.Filled.Delete, null) }\n"
         "        }\n")
     # D the SOUL cache refresh stays inside the IO region and is short-circuited.
+    # [gpt62-memory-1204 / ADD-memory-ui] Two arms for the MENU spelling of the
+    # same decision: the destructive item must be reachable AND gated on
+    # `onDelete != null` (GLOBAL.md / SOUL.md get no menu at all).
+    MENU_ROW = ("        if (onDelete != null) {\n"
+                "            IconButton(onClick = onDelete) { Icon(Icons.Filled.Delete, null) }\n"
+                "        }\n")
+    MENU_REPLACEMENT = (
+        "        if (onDelete != null) {\n"
+        "            var showMenu by remember(file.name) { mutableStateOf(false) }\n"
+        "            Box {\n"
+        "                IconButton(onClick = { showMenu = true }) {\n"
+        "                    Icon(Icons.Default.MoreVert, contentDescription = null)\n"
+        "                }\n"
+        "                MinisMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {\n"
+        "                    DropdownMenuItem(\n"
+        "                        text = { Text(\"Delete\") },\n"
+        "                        onClick = {\n"
+        "                            showMenu = false\n"
+        "                            onDelete()\n"
+        "                        },\n"
+        "                    )\n"
+        "                }\n"
+        "            }\n"
+        "        }\n")
+    if good_screen.count(MENU_ROW) != 1:
+        print("  FAIL selftest fixture drift: MENU_ROW matched %d time(s), expected 1"
+              % good_screen.count(MENU_ROW))
+        return 1
+    menu_screen = good_screen.replace(MENU_ROW, MENU_REPLACEMENT)
+    if menu_screen == good_screen:
+        print("  FAIL selftest fixture drift: MENU_REPLACEMENT did not apply")
+        return 1
+    # the menu without the protection guard: every row, including GLOBAL.md.
+    # The replacement keeps TWO onDelete references (param + this condition) so
+    # the arm reddens on the GUARD criterion, not on "the row never consumes the
+    # callback" — an arm that reddens for a different reason proves nothing
+    # about the criterion it is named for.
+    menu_unguarded = menu_screen.replace(
+        "        if (onDelete != null) {\n            var showMenu",
+        "        if (onDelete?.let { true } != null) {\n            var showMenu", 1)
+    if menu_unguarded == menu_screen:
+        print("  FAIL selftest fixture drift: menu guard anchor did not match")
+        return 1
+    # the menu whose item never reaches the callback, while a decoy reference
+    # keeps the row's onDelete count at 2+ (so this reddens on the HANDLE
+    # criterion, not on the reference count).
+    menu_dead = menu_screen.replace(
+        "                            showMenu = false\n"
+        "                            onDelete()\n",
+        "                            showMenu = false\n"
+        "                            onDelete?.let { }\n", 1)
+    if menu_dead == menu_screen:
+        print("  FAIL selftest fixture drift: menu onClick anchor did not match")
+        return 1
+
     v14_screen = good_screen.replace(
         EDIT_REFRESH,
         "                    if (false && fileName == SOUL_FILE_NAME) {\n"
@@ -694,6 +779,13 @@ internal fun dailyAutoItemFor(
         ("V14 SOUL refresh behind `if (false && …)`", v14_screen, good_sheet, 1),
         ("V15 call-shaped default hides the hardcoded cap", good_screen, v15_sheet, 1),
         ("V1 row never consumes onDelete", v1_screen, good_sheet, 1),
+        # [gpt62-memory-1204 / ADD-memory-ui] the MENU spelling of the same
+        # decision: accepted when reachable + guarded, red when either is lost.
+        ("V16 menu row (MoreVert → MinisMenu → onDelete) is accepted",
+         menu_screen, good_sheet, 0),
+        ("V17 menu rendered for every row (GLOBAL.md/SOUL.md get one)",
+         menu_unguarded, good_sheet, 1),
+        ("V18 menu item never reaches onDelete", menu_dead, good_sheet, 1),
         ("V1b comment-only wiring (comments stripped)", v1_comment_screen, good_sheet, 1),
         ("V2 blocking repository calls outside Dispatchers.IO", v2_screen, good_sheet, 1),
         ("V3 autoItems remember has no refresh key", good_screen, v3_sheet, 1),

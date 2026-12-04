@@ -993,6 +993,14 @@ class MinisApp : Application(), ImageLoaderFactory {
                 // the pruned map. badgeReconcileInput also applies the
                 // "active ⇒ never paused" rule to the streaming set (empty at
                 // cold start, but shared with the foreground path).
+                //
+                // [gpt62-chat-state S3] Snapshot the transcript/run revision
+                // BEFORE the suspending query. `interruptedSessionIds()` reads
+                // the whole history; a run that FINISHES inside that window
+                // leaves the answer stale, and writing it re-adds PAUSED to a
+                // session that has just completed (the reported symptom). The
+                // apply step refuses when the revision moved.
+                val revisionAtRead = com.rikkaminis.app.service.SessionBadgeRevision.current()
                 val interrupted = badgeReconcileInput(
                     chatRepository.interruptedSessionIds(),
                     SessionActivityTracker.activeSessions.value,
@@ -1003,7 +1011,8 @@ class MinisApp : Application(), ImageLoaderFactory {
                         "cold-start badge reconcile skipped: interrupted-tail query failed",
                     )
                 } else {
-                    com.rikkaminis.app.service.SessionBadgeStore.reconcileInterruptedSessions(interrupted)
+                    com.rikkaminis.app.service.SessionBadgeStore
+                        .reconcileInterruptedSessionsIfCurrent(interrupted, revisionAtRead)
                 }
             }.onFailure {
                 android.util.Log.w("MinisApp", "cold-start badge reconcile failed: ${it.message}")
@@ -1192,6 +1201,14 @@ class MinisApp : Application(), ImageLoaderFactory {
                         runCatching {
                             // [fix/meta1028-d1 F-03] Same contract as the
                             // cold-start path: null = unknown, keep the badges.
+                            //
+                            // [gpt62-chat-state S3] Same revision guard too —
+                            // this is the SECOND trigger the defect reached, and
+                            // fixing only the cold-start one would leave the
+                            // reported symptom reproducible every time the user
+                            // returns to the app mid-completion.
+                            val revisionAtRead =
+                                com.rikkaminis.app.service.SessionBadgeRevision.current()
                             val interrupted = badgeReconcileInput(
                                 chatRepository.interruptedSessionIds(),
                                 SessionActivityTracker.activeSessions.value,
@@ -1202,7 +1219,8 @@ class MinisApp : Application(), ImageLoaderFactory {
                                     "foreground badge reconcile skipped: interrupted-tail query failed",
                                 )
                             } else {
-                                com.rikkaminis.app.service.SessionBadgeStore.reconcileInterruptedSessions(interrupted)
+                                com.rikkaminis.app.service.SessionBadgeStore
+                                    .reconcileInterruptedSessionsIfCurrent(interrupted, revisionAtRead)
                             }
                         }.onFailure {
                             android.util.Log.w("MinisApp", "foreground badge reconcile failed: ${it.message}")

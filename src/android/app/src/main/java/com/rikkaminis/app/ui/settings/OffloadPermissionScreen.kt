@@ -249,6 +249,12 @@ fun OffloadPermissionScreen(
                 icon = Icons.Outlined.LockOpen,
                 title = stringResource(R.string.perm_runtime_batch_title),
                 subtitle = stringResource(R.string.perm_runtime_batch_sub),
+                // [ui-redundant-arrows-1204] Direct action: launches the
+                // Android runtime-permission dialog batch in place. Nothing is
+                // nested behind it, so the default chevron (onClick != null)
+                // is turned off. The "system authorization" status row above
+                // still points at Android Settings and keeps its chevron.
+                showChevron = false,
                 onClick = {
                     val all = RuntimePermissionBatch.permissionsFor(Build.VERSION.SDK_INT)
                     val notGranted = all.filter {

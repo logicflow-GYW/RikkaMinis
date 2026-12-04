@@ -147,7 +147,11 @@ fun MCPIntegrationsScreen(
                     SettingsRow(
                         title = server.id,
                         subtitle = server.transportSummary.takeIf { it.isNotBlank() },
-                        showChevron = true,
+                        // [ui-redundant-arrows-1204] transport badge + enable
+                        // Switch already occupy the tail; plain tap still opens
+                        // the edit form (onClick below) and the Switch keeps
+                        // its own touch target.
+                        showChevron = false,
                         showDivider = index < servers.size - 1,
                         // FIX 1: plain tap opens the edit form (was delete-confirm).
                         // Delete stays reachable from inside the edit sheet.

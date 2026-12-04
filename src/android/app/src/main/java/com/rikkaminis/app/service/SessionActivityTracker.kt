@@ -493,6 +493,18 @@ object SessionActivityTracker {
             _activeSessions.value = _activeSessions.value + sessionId
             was
         }
+        // [gpt62-chat-state S3] A run just started. The interrupted-tail set that
+        // MinisApp derives from the DB stops describing this session the moment
+        // the tracker says it is streaming — `badgeReconcileInput` subtracts the
+        // active set, so a derivation that read it BEFORE this point would add
+        // PAUSED to a session that is now demonstrably running.
+        //
+        // [gpt62-badge-atomic-1204] Clear the old PAUSED badge and bump under one
+        // lock. A reconcile that already passed its revision check must either
+        // finish before this call (then this removes its stale write) or see the
+        // moved revision and abort; removing only the badge left the second half
+        // of that interleaving able to resurrect it.
+        SessionBadgeStore.publishRunStarted(sessionId)
         if (onStop != null) {
             synchronized(streamCancellers) { streamCancellers[sessionId] = onStop }
         }
@@ -536,7 +548,7 @@ object SessionActivityTracker {
      * sessions remain active *and* the user is no longer present in any
      * chat.
      */
-    fun setInactive(sessionId: String) {
+    fun setInactive(sessionId: String, canResumeAtEnd: Boolean) {
         // [fix/audit0917-b8] Claim the transition atomically. The old body read
         // `wasActive` and then removed the id in two separate steps, so two
         // concurrent setInactive(sameId) calls could both observe true and
@@ -549,6 +561,18 @@ object SessionActivityTracker {
             was
         }
         synchronized(streamCancellers) { streamCancellers.remove(sessionId) }
+        // [gpt62-chat-state S3] A run just ENDED. Any badge derivation that read
+        // the tail before this point may still believe this session is
+        // interrupted (it can also have read a tail that a final persist has
+        // since extended). Bumping invalidates that derivation.
+        //
+        // [gpt62-badge-atomic-1204] Publish the FINAL canResume answer under the
+        // same lock. A bare bump closed only the check-then-write window; the
+        // `false → false` completion had no later emission to clear a stale
+        // PAUSED that a pre-bump reconcile had just written. Passing the same
+        // value the UI will use makes completion and interruption settle the
+        // badge in one transaction.
+        SessionBadgeStore.publishPausedFromCanResume(sessionId, canResumeAtEnd)
         val wasError = pendingErrorFlag.consume(sessionId)
         AppLogger.info(TAG, "Session deactivated: $sessionId (total: ${_activeSessions.value.size})")
 

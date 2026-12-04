@@ -114,6 +114,102 @@ object SessionBadgeStore {
         Log.d(TAG, "reconcileInterruptedSessions: ${interruptedIds.size} interrupted")
     }
 
+    /**
+     * [gpt62-chat-state S3] Reconcile ONLY if nothing that invalidates the
+     * derivation happened while it was being read.
+     *
+     * `interruptedIds` is computed from a SUSPENDING DB query; the answer stops
+     * being true the moment a run finishes, a new turn starts, the tail is
+     * deleted, or a session loads. Writing it anyway is how a task that
+     * completed mid-read got its PAUSED badge re-added — and because
+     * `canResume.collect` only fires on a VALUE CHANGE, a later `false` that
+     * was already `false` never came back to clear it.
+     *
+     * [revisionAtRead] is [SessionBadgeRevision.current] sampled BEFORE the
+     * query. When the revision moved, this returns false and writes NOTHING:
+     * the live path (canResume → [publishPausedFromCanResume]) owns the badge
+     * for that session, and a stale set-difference must not overwrite it.
+     *
+     * @return true when the reconcile was applied.
+     */
+    fun reconcileInterruptedSessionsIfCurrent(
+        interruptedIds: Set<String>,
+        revisionAtRead: Long,
+    ): Boolean {
+        val applied = SessionBadgeRevision.ifCurrent(revisionAtRead) {
+            reconcileInterruptedSessions(interruptedIds)
+            true
+        } ?: false
+        if (!applied) {
+            Log.d(
+                TAG,
+                "reconcile skipped: transcript/run state changed during the tail read " +
+                    "(rev $revisionAtRead → ${SessionBadgeRevision.current()})",
+            )
+        }
+        return applied
+    }
+
+    /**
+     * [gpt62-badge-atomic-1204] A run just started for [sessionId]: clear the
+     * PAUSED badge and invalidate every in-flight badge derivation as ONE
+     * transaction.
+     *
+     * Removing the badge alone is not enough. A reconcile that already read the
+     * pre-run state could still be between its revision check and its write;
+     * doing both under the revision lock means that writer either observes the
+     * new revision and aborts, or completes first and this call removes what it
+     * wrote. Without the removal, a stale PAUSED from the previous run would
+     * survive the start and only disappear at the next unrelated event.
+     */
+    fun publishRunStarted(sessionId: String) {
+        SessionBadgeRevision.withLock {
+            if (sessionId.isNotEmpty()) {
+                remove(sessionId, SessionBadgeState.PAUSED)
+            }
+            SessionBadgeRevision.bump()
+        }
+    }
+
+    /**
+     * [gpt62-chat-state S2/S3] Publish ONE session's PAUSED badge from its
+     * authoritative live flag.
+     *
+     * This is the single write path for the live badge, and it is idempotent
+     * on purpose: the old shape relied on `canResume.collect` firing, so a
+     * `false → false` transition (deleting the tail of an already-resumable
+     * session, or a cold load that resolved to false) produced no emission and
+     * left a reconcile-added PAUSED standing. Callers that CHANGE the
+     * transcript's tail call this directly instead of hoping for an event.
+     */
+    fun publishPausedFromCanResume(
+        sessionId: String,
+        canResume: Boolean,
+        alsoClear: List<String> = emptyList(),
+    ) {
+        SessionBadgeRevision.withLock {
+            if (sessionId.isNotEmpty()) {
+                if (canResume) {
+                    push(sessionId, SessionBadgeState.PAUSED)
+                } else {
+                    remove(sessionId, SessionBadgeState.PAUSED)
+                }
+            }
+            if (!canResume) {
+                for (key in alsoClear) {
+                    if (key.isNotEmpty() && key != sessionId) {
+                        remove(key, SessionBadgeState.PAUSED)
+                    }
+                }
+            }
+            // [gpt62-badge-atomic-1204] A live canResume resolution is another
+            // derivation of the same badge. Record it under the same lock as
+            // the write so a reconcile that started earlier cannot overwrite
+            // this answer afterwards.
+            SessionBadgeRevision.bump()
+        }
+    }
+
     // ── internals ────────────────────────────────────────────────────────
 
     private fun mutate(block: (Map<String, List<SessionBadgeState>>) -> Map<String, List<SessionBadgeState>>) {

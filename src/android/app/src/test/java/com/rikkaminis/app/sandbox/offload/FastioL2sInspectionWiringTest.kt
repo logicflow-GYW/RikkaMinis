@@ -39,4 +39,33 @@ class FastioL2sInspectionWiringTest {
             assertTrue("$name must still use the shared reader", source(name).contains("readL2sLink(file)"))
         }
     }
+
+    /**
+     * [S-01] The handler's single top-level target check answers for ONE name.
+     * A recursive `--force` merge replaces every same-named leaf under an
+     * existing target directory, so the engine's own replacement point has to
+     * ask for itself — before the unlink, not after it.
+     */
+    @Test fun everyReplacementPointAsksForItsOwnTarget() {
+        val code = source("FastioCopy.kt").lines()
+            .filterNot { it.trimStart().startsWith("//") || it.trimStart().startsWith("*") }
+            .joinToString("\n")
+        val block = code.substringAfter("override fun visitFile(")
+            .substringBefore("override fun visitFileFailed(")
+        val ask = block.indexOf("l2sTargetRefusal(target.toString(), target, inspectTarget)")
+        assertTrue("copyTree's replacement point must classify the target it replaces", ask >= 0)
+        val unlink = block.indexOf("Files.delete(target)")
+        assertTrue("copyTree must still unlink the target", unlink >= 0)
+        assertTrue("the answer must be consulted BEFORE the unlink", ask < unlink)
+        assertTrue(
+            "a refusal must return without touching the target",
+            block.substring(ask, unlink).contains("return FileVisitResult.CONTINUE"),
+        )
+        // The seam has to reach the engine, or the UNKNOWN arm is untestable and
+        // every caller silently gets the NIO default.
+        assertTrue(
+            "copyTree must accept the observation seam",
+            code.contains("inspectTarget: (Path) -> L2sInspection = { inspectL2sEntry(it) }"),
+        )
+    }
 }

@@ -157,6 +157,17 @@ internal suspend fun ChatViewModel.persistAssistantTurn(
         )
         throw e
     }
+    // [gpt62-chat-state S2] Bind this row to the LIVE bubble that stands for
+    // it. Until this call the bubble created by the running turn had no DB
+    // identity at all — its id is a runtime `assistant_<millis>` present in no
+    // table — so a delete issued before the session reloaded matched nothing,
+    // left the answer on screen over a transcript that no longer held it, and
+    // made the tail look untouched (Resume/fallback/error survived). Recorded
+    // from the id the INSERT returned, never derived from the bubble id.
+    recordLiveRow(persistingBubbleId, entity.id)
+    // [gpt62-chat-state S3] The transcript grew: a badge derivation that read
+    // the tail before this point is now describing an older world.
+    com.rikkaminis.app.service.SessionBadgeRevision.bump()
     return entity.id
 }
 
@@ -601,7 +612,7 @@ internal suspend fun ChatViewModel.runRerunStreamTail(
                     // we're in the finally block of the agent loop and
                     // the stream has already flushed its last delta.
                     publishOverlayReplyExcerpt(activeSessionId)
-                    SessionActivityTracker.setInactive(activeSessionId)
+                    SessionActivityTracker.setInactive(activeSessionId, _canResume.value)
                 }
                 SessionConcurrencyManager.releaseSlot(activeSessionId)
                 AppLogger.info(ChatViewModel.TAG_STREAM, "$label streamJob FINALLY exit")

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [gpt62-memory-1204 / ADD-memory-ui] Strings owned by the memory FILE ROW
+     actions menu. Kept in its own strings*.xml file, not the shared strings.xml, so this batch never
+     touches the shared locale files another parallel task is editing.
+
+     Why a new key instead of reusing model_group_detail_more_options: that key
+     is named for the model-group member row. Its English text happens to be
+     generic, but an accessibility label that lives under a feature-specific
+     name is the kind of drift that later reads as "the memory screen borrowed
+     the model group's label" — and a translator editing the model group copy
+     would silently change the memory screen's. The text is the same sentence,
+     the OWNERSHIP is not. -->
+<resources>
+    <!-- Content description of the "⋮" that opens a memory file's actions menu. -->
+    <string name="memory_file_more_options">More options</string>
+</resources>

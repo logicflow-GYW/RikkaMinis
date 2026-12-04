@@ -44,6 +44,19 @@ class MemoryMaintenanceRunner(
     /** Delegates to sibling-temp atomic replacement; never truncates the old ledger. */
     private val atomicWrite: (File, String) -> Unit = MemoryMaintenanceFileOps::replace,
     private val readText: (File) -> String = File::readText,
+    /**
+     * [gpt62-memory-1204 / M-06] The REAL consent source, read at fence time.
+     *
+     * The loop's own state file only learns about the AI switch at the next
+     * `syncConfig` (cycle start / manual entry), so a user who turns outbound
+     * AI off while a request is in flight used to leave the file saying
+     * "enabled" and the late answer published anyway. This lambda is the
+     * caller's read of the user's preference — the authority the state file
+     * merely caches. `null` means "this caller has no live source" (tests, a
+     * runner built without app wiring); the fence then falls back to the
+     * persisted state, which is the old, conservative behaviour.
+     */
+    private val liveConsentEnabled: () -> Boolean? = { null },
 ) {
     companion object {
         private const val TAG = "MemoryMaintenance"
@@ -98,7 +111,20 @@ class MemoryMaintenanceRunner(
     fun loadState(): MemoryMaintenanceModel.State {
         if (!stateFile.exists()) return MemoryMaintenanceModel.State()
         val raw = readText(stateFile)
-        if (raw.isBlank()) return MemoryMaintenanceModel.State()
+        // [gpt62-memory-1204 / M-05] A file that EXISTS but is empty is not a
+        // fresh install — it is a truncated/corrupt ledger, and the two used to
+        // be indistinguishable: both silently produced a default state, which
+        // then had the coverage table, the call budget and any live claim
+        // overwritten by `syncConfig` and re-billed every old log. "Never
+        // created" is answered by the exists() check above; everything below
+        // this line is a state that must be readable. Fail closed like the
+        // corrupt-JSON arm (which throws) instead of resetting the books.
+        if (raw.isBlank()) {
+            throw java.io.IOException(
+                "${MemoryMaintenanceStore.FILE_NAME} exists but is empty — " +
+                    "refusing to reset the maintenance ledger",
+            )
+        }
         // Corrupt JSON is not "no ledger": resetting it would reset consent,
         // model choice and the spend budget. Never repair user state implicitly.
         org.json.JSONObject(raw)
@@ -416,7 +442,7 @@ class MemoryMaintenanceRunner(
                     // Read fresh on purpose — `state` in this frame is stale by
                     // construction.
                     val fence = MemoryMaintenanceModel.publishFence(
-                        claim, loadState(), availableEntryIds(),
+                        claim, loadState(), availableEntryIds(), liveConsentEnabled(),
                     )
                     if (fence != null) {
                         // Base the failure transition on the FRESH state, not on
@@ -481,6 +507,25 @@ class MemoryMaintenanceRunner(
      * Publish [rules] for [claim]. The file write is the commit point: the
      * state is advanced only after the bytes are on disk, and the previous
      * file content is left untouched on any failure.
+     *
+     * [gpt62-memory-1204 / M-03] EVERY step of this function — reading the old
+     * file, parsing it, rendering the new document, writing it — is inside one
+     * recoverable boundary. The read used to sit OUTSIDE the `try` that
+     * guarded only `atomicWrite`, so an I/O error while re-reading
+     * MEMORY-ROLLUP.md escaped `publish()` and `runOnce()` entirely: no
+     * `afterFailure`, no claim release, no failure counter. The provider call
+     * had already been paid for and debited, and the claim stayed RUNNING until
+     * its lease expired — after which the next cycle found the same
+     * undistilled sources and paid for them again. A publish failure is a
+     * publish failure whichever step raised it, so all of them now land in the
+     * same transition: fresh state, claim released, previous bytes untouched,
+     * the batch's hashes parked so a lease expiry cannot re-buy the same
+     * answer.
+     *
+     * `CancellationException` is deliberately NOT converted into a publish
+     * failure: the caller's scope being cancelled means "stop", not "the write
+     * failed", and swallowing it would arm a retry for a batch nobody is
+     * running.
      */
     private fun publish(
         state: MemoryMaintenanceModel.State,
@@ -491,37 +536,29 @@ class MemoryMaintenanceRunner(
         day: String,
     ): Pair<MemoryMaintenanceModel.State, Boolean> {
         val rollupFile = File(memoryDir, MemoryRollupEngine.ROLLUP_FILE)
-        val previous = if (rollupFile.exists()) readText(rollupFile) else ""
-        val generatedAt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(clock()))
-        val section = MemoryMaintenanceModel.renderSection(
-            rules, dateLabel, generatedAt, sourceCount = claim.sources.size,
-        )
+        try {
+            val previous = if (rollupFile.exists()) readText(rollupFile) else ""
+            val generatedAt =
+                SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(clock()))
+            val section = MemoryMaintenanceModel.renderSection(
+                rules, dateLabel, generatedAt, sourceCount = claim.sources.size,
+            )
 
-        // Build the v2 document from the OLD file's coverage + the new section,
-        // so an upgrade from the legacy format happens exactly once and the old
-        // dates stay covered.
-        val parsed = MemoryRollupDocument.parse(previous)
-        val body = (parsed.body.trimEnd() + "\n\n" + section).trim()
-        val covered = (parsed.ledgerDates + claim.sources.map { it.removeSuffix(".md") }).distinct()
-        val next = MemoryRollupDocument.render(covered, body)
-
-        val written = try {
-            atomicWrite(rollupFile, next)
-            true
+            // Build the v2 document from the OLD file's coverage + the new
+            // section, so an upgrade from the legacy format happens exactly
+            // once and the old dates stay covered.
+            val parsed = MemoryRollupDocument.parse(previous)
+            val body = (parsed.body.trimEnd() + "\n\n" + section).trim()
+            val covered =
+                (parsed.ledgerDates + claim.sources.map { it.removeSuffix(".md") }).distinct()
+            atomicWrite(rollupFile, MemoryRollupDocument.render(covered, body))
+        } catch (c: kotlinx.coroutines.CancellationException) {
+            throw c
         } catch (t: Throwable) {
             log("publish failed, keeping previous rules: ${t.message}")
-            false
+            return publishFailed(state, claim, t, callsToday, day) to false
         }
 
-        if (!written) {
-            val failed = MemoryMaintenanceModel.afterFailure(
-                state, clock(), MemoryMaintenanceModel.STATUS_FAILED,
-                "could not write ${MemoryRollupEngine.ROLLUP_FILE}", retryable = true,
-                callsToday = callsToday, day = day,
-            )
-            saveState(failed)
-            return failed to false
-        }
         log(
             "published ${rules.size} rule(s) for ${claim.sources.joinToString()} " +
                 "(generation ${claim.generation} → ${claim.generation + 1})",
@@ -532,6 +569,49 @@ class MemoryMaintenanceRunner(
         // otherwise leave the claim looking live and block the next cycle.
         saveState(advanced)
         return advanced to true
+    }
+
+    /**
+     * The ONE failure transition for a publish that did not commit.
+     *
+     * Based on the freshest persisted state (not this frame's snapshot): the
+     * provider call may have taken long enough for a user gesture to change
+     * consent or for another writer to advance the generation, and writing the
+     * stale copy back would undo that.
+     *
+     * [parkedHashes] carries the exact bytes that were paid for. `afterFailure`
+     * ignores it while a backoff is armed and keeps it once attempts are
+     * exhausted, which is exactly the intent: bounded retries for a transient
+     * disk problem, and a hard stop — no further provider call — for a batch
+     * whose answer already exists.
+     */
+    private fun publishFailed(
+        frameState: MemoryMaintenanceModel.State,
+        claim: MemoryMaintenanceModel.Claim,
+        cause: Throwable,
+        callsToday: Int,
+        day: String,
+    ): MemoryMaintenanceModel.State {
+        val fresh = try {
+            loadState()
+        } catch (t: Throwable) {
+            // The state file itself is unreadable (truncated). Do not lose the
+            // failure transition on the floor: fall back to the frame snapshot,
+            // which still has the claim and the debit.
+            log("state unreadable while recording a publish failure: ${t.message}")
+            frameState
+        }
+        val failed = MemoryMaintenanceModel.afterFailure(
+            fresh, clock(), MemoryMaintenanceModel.STATUS_FAILED,
+            "could not publish ${MemoryRollupEngine.ROLLUP_FILE}: " +
+                (cause.message ?: cause.javaClass.simpleName),
+            retryable = true,
+            callsToday = maxOf(callsToday, fresh.callsToday),
+            day = day,
+            parkedHashes = claim.sourceHashes,
+        ).copy(claim = null)
+        saveState(failed)
+        return failed
     }
 
     private fun statusOf(trigger: MemoryMaintenancePolicy.Trigger): String = when (trigger) {
