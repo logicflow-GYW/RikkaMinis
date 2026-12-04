@@ -151,13 +151,22 @@ class SessionsCliArgsTest {
         )
     }
 
+    /**
+     * [session-history-cleanup] The set may GROW (this batch adds `dry-run`), so
+     * the assertion is membership of every flag the argv contract depends on,
+     * not a frozen byte-for-byte literal. Every one of these must stay a
+     * declared boolean or `--async send` / `--wait send` / `--dry-run` would
+     * swallow the next token as a value.
+     */
     @Test
     fun booleanFlagsDeclarationWired() {
         val src = handlerFile.readText()
-        assertTrue(
-            "the handler must declare async/wait/help/h as boolean flags",
-            src.contains("booleanFlags = setOf(\"full\", \"async\", \"wait\", \"help\", \"h\")"),
-        )
+        val declared = Regex("booleanFlags = setOf\\(([^)]*)\\)").find(src)?.groupValues?.get(1)
+        assertTrue("the handler must declare its boolean flags", declared != null)
+        val flags = Regex("\"([a-z-]+)\"").findAll(declared!!).map { it.groupValues[1] }.toSet()
+        for (required in listOf("full", "async", "wait", "help", "h", "dry-run")) {
+            assertTrue("$required must stay a declared boolean flag", required in flags)
+        }
     }
 
     /** [dv19-A1 A-02] the flag must be documented, not only implied by KDoc. */

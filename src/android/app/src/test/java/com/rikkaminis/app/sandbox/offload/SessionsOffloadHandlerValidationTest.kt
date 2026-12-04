@@ -154,9 +154,14 @@ class SessionsOffloadHandlerValidationTest {
     @Test
     fun `every advertised subcommand is dispatchable and nothing else is`() {
         val src = readHandlerSource()
-        val advertised = Regex("""SUBCOMMANDS = listOf\(([^)]*)\)""").find(src)
-        assertTrue("SUBCOMMANDS declaration not found", advertised != null)
-        val listed = Regex("\"([a-z-]+)\"").findAll(advertised!!.groupValues[1]).map { it.groupValues[1] }.toSet()
+        // [session-history-cleanup] The table stays ONE declaration but may be
+        // spelled as more than one `listOf(...)` segment on that line (the legacy
+        // four are kept verbatim for the offload CLI-args gate). Read every quoted
+        // name from the declaration line so an appended command is still checked
+        // against the dispatch table instead of silently escaping it.
+        val declaration = src.lines().singleOrNull { it.trimStart().startsWith("private val SUBCOMMANDS = ") }
+        assertTrue("SUBCOMMANDS declaration not found", declaration != null)
+        val listed = Regex("\"([a-z-]+)\"").findAll(declaration!!).map { it.groupValues[1] }.toSet()
         assertTrue("the table must not be empty", listed.isNotEmpty())
 
         val handle = memberSlice(src, "override fun handle(")

@@ -56,7 +56,7 @@ class SessionHistoryFilesTest {
         fails { SessionHistoryFiles(r, File(r, ".l2s-backing")).plan(id) }
     }
     @Test fun absentOwnedRootIsNotAuthorityToDeleteSharedOrMounts() {
-        val r = root(); val sentinel = File(r, "shared/keep"); sentinel.parentFile.mkdirs(); sentinel.writeText("keep")
+        val r = root(); val sentinel = File(r, "shared/keep"); sentinel.parentFile!!.mkdirs(); sentinel.writeText("keep")
         val files = SessionHistoryFiles(r, File(r, ".l2s-backing")); val plan = files.plan(id)
         assertTrue(plan.roots.isEmpty()); assertEquals(":", files.guestCommand(plan)); assertEquals("keep", sentinel.readText())
     }
