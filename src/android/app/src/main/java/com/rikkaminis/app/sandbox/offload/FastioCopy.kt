@@ -61,8 +61,18 @@ internal class CopyOutcome {
  * lives in the handler, so this is the defensive second line, not the gate.
  *
  * Filesystem work only: the caller owns every policy decision.
+ *
+ * [inspectTarget] is the per-call observation seam for the existing-target
+ * classification ([L2sInspection]); production uses NIO directly, tests inject
+ * a failing read to pin the UNKNOWN arm.
  */
-internal fun copyTree(src: Path, dst: Path, force: Boolean, out: CopyOutcome) {
+internal fun copyTree(
+    src: Path,
+    dst: Path,
+    force: Boolean,
+    out: CopyOutcome,
+    inspectTarget: (Path) -> L2sInspection = { inspectL2sEntry(it) },
+) {
     try {
         Files.walkFileTree(
             src,
@@ -115,6 +125,30 @@ internal fun copyTree(src: Path, dst: Path, force: Boolean, out: CopyOutcome) {
                         if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
                             if (!force) {
                                 out.errors.add("$target: already exists")
+                                return FileVisitResult.CONTINUE
+                            }
+                            // [S-01] This is a REPLACEMENT POINT of its own, and
+                            // for a recursive merge the handler's single
+                            // top-level target check never sees it: `cp -r
+                            // --force src dst` merges into the existing
+                            // directory, so every same-named leaf below it is
+                            // replaced here. If that leaf is a PRoot faked hard
+                            // link, the host unlink below removes the guest name
+                            // without decrementing the reference count that lives
+                            // in the backing file's name (only PRoot does that,
+                            // `decrement_intermediate_count`), orphaning the
+                            // backing file — the exact hazard the top-level check
+                            // exists to prevent.
+                            //
+                            // Asked at the moment of replacement, not from a
+                            // pre-scan: a source-tree scan and the top-level
+                            // target answer for different names, and no scan can
+                            // answer for a name that changed after it ran. The
+                            // answer is still not atomic with the delete below —
+                            // this narrows the window, it does not close it.
+                            val targetRefusal = l2sTargetRefusal(target.toString(), target, inspectTarget)
+                            if (targetRefusal != null) {
+                                out.errors.add(targetRefusal)
                                 return FileVisitResult.CONTINUE
                             }
                             Files.delete(target)
