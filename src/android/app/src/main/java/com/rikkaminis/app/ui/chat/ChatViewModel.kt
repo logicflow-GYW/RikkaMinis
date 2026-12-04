@@ -4865,7 +4865,9 @@ class ChatViewModel(
             SessionActivityTracker.clearToolRunning(com.rikkaminis.app.service.ToolOutcome.Cancelled)
             SessionActivityTracker.setInactive(activeSessionId, _canResume.value)
             if (isDraft && realSessionId.isNotEmpty() && activeSessionId != sessionId) {
-                SessionActivityTracker.setInactive(sessionId, _canResume.value)
+                // The draft key is not rendered by the session list; never
+                // publish a paused badge under it, only clear any stale one.
+                SessionActivityTracker.setInactive(sessionId, canResumeAtEnd = false)
             }
             // Stop whichever shell the agent loop is actually dispatching against.
             // Before `ensureSession()` that is the draft id; after, the real id.

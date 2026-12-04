@@ -309,7 +309,9 @@ internal fun ChatViewModel.switchModelAndRerun(label: String) {
     SessionActivityTracker.clearToolRunning(com.rikkaminis.app.service.ToolOutcome.Cancelled)
     SessionActivityTracker.setInactive(activeSessionId, _canResume.value)
     if (isDraft && realSessionId.isNotEmpty() && activeSessionId != sessionId) {
-        SessionActivityTracker.setInactive(sessionId, _canResume.value)
+        // The draft key is not rendered by the session list; never publish a
+        // paused badge under it, only clear any stale one.
+        SessionActivityTracker.setInactive(sessionId, canResumeAtEnd = false)
         ExecutionCoordinator.stopCurrentCommand(sessionId)
     }
 
