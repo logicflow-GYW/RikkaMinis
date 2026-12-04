@@ -47,7 +47,7 @@ class R5D1TrackerLingerWiringTest {
 
     @Test
     fun setInactiveRepaintsTheNotificationInsideTheLingerBranch() {
-        val body = functionBody(trackerSource(), "fun setInactive(sessionId: String)")
+        val body = functionBody(trackerSource(), "fun setInactive(sessionId: String, canResumeAtEnd: Boolean)")
         val norm = normalize(body)
         val armAt = norm.indexOf("CompletionLinger.deadlineOnTurnEnd(")
         assertTrue("deadlineOnTurnEnd expected in setInactive", armAt >= 0)
@@ -164,7 +164,7 @@ class R5D1TrackerLingerWiringTest {
      */
     @Test
     fun `checks reject a source that lost the linger refresh and the dismissal cancel`() {
-        val setInactive = normalize(functionBody(trackerSource(), "fun setInactive(sessionId: String)"))
+        val setInactive = normalize(functionBody(trackerSource(), "fun setInactive(sessionId: String, canResumeAtEnd: Boolean)"))
         val mutated = setInactive.replace(lingerRefreshCall, "")
         val lingerGone = try {
             assertWindowContains(setInactive, "CompletionLinger.deadlineOnTurnEnd(", lingerRefreshCall, "stopService()")

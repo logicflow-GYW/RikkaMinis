@@ -176,7 +176,7 @@ class SessionActivityStreamErrorTest {
 
     @Test
     fun `setInactive consumes the flag as the completion verdict`() {
-        val body = bodyOf(trackerSource(), "fun setInactive(sessionId: String)", TRACKER_FILE)
+        val body = bodyOf(trackerSource(), "fun setInactive(sessionId: String, canResumeAtEnd: Boolean)", TRACKER_FILE)
         assertWiring(setInactiveConsumes(body), audience = "setInactive")
     }
 
@@ -854,6 +854,6 @@ class SessionActivityStreamErrorTest {
         const val SET_INLINE_ERROR_SIG = "internal fun ChatViewModel.setInlineError("
         const val CLEAR_INLINE_ERROR_SIG = "internal fun ChatViewModel.clearInlineError()"
         const val SET_ACTIVE_SIG = "fun setActive(sessionId: String, onStop: (() -> Unit)? = null)"
-        const val SET_INACTIVE_SIG = "fun setInactive(sessionId: String)"
+        const val SET_INACTIVE_SIG = "fun setInactive(sessionId: String, canResumeAtEnd: Boolean)"
     }
 }
