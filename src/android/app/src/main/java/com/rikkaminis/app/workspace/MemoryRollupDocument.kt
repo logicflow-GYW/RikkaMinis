@@ -305,11 +305,26 @@ object MemoryRollupDocument {
         return render(parsed.ledgerDates + dateStr, parsed.body, parsed.commits)
     }
 
-    /** Commit and rules are replaced atomically in ONE file; replay is a no-op. */
+    /**
+     * Commit and rules are replaced atomically in ONE file; replay is a no-op.
+     *
+     * A COMPLETE disposition (published / checked_no_rules) also advances the
+     * legacy date ledger: every existing reader — the manual tool's
+     * `hasRollupForDate`, the prompt-side size hint, backups — still asks
+     * "is this date done?" by date. A partial or invalid answer must NOT add
+     * the date (that would read as full coverage); its exact record lives in
+     * the version block, which wins over any date for the new readers.
+     */
     fun withCommit(raw: String, commit: VersionCommit, section: String): String {
         val p = parse(raw)
         if (p.commits.any { it.attemptId == commit.attemptId }) return raw
         val body = (p.body.trimEnd() + "\n\n" + section.trimEnd()).trim()
-        return render(p.ledgerDates, body, p.commits + commit)
+        val complete = commit.disposition == "published" || commit.disposition == "checked_no_rules"
+        val dates = if (complete) {
+            (p.ledgerDates + commit.sourceHashes.keys.map { it.removeSuffix(".md") }).distinct()
+        } else {
+            p.ledgerDates
+        }
+        return render(dates, body, p.commits + commit)
     }
 }

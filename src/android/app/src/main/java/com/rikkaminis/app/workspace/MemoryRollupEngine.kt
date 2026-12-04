@@ -109,8 +109,12 @@ object MemoryRollupEngine {
         readContent: () -> String?,
     ): Boolean {
         if (!isPastDailyLog(fileName, byteSize, todayStr)) return false
-        if (hasRollupForDate(rollupContent, fileName.removeSuffix(".md"))) return false
+        // Legacy dates can skip a read, but exact-version metadata must inspect
+        // the current bytes: a partial is not full coverage, and an edit is new.
+        val versions = MemoryRollupDocument.parse(rollupContent).commits
+        if (versions.none { fileName in it.sourceHashes } && hasRollupForDate(rollupContent, fileName.removeSuffix(".md"))) return false
         val text = readContent() ?: return false
+        if (!MemoryRollupDocument.versionDecision(rollupContent, fileName, MemoryMaintenanceModel.hashOf(text)).maySendAutomatically) return false
         return distillableEntries(extractEntries(text)).isNotEmpty()
     }
 

@@ -67,6 +67,14 @@ object MemoryMaintenanceHost {
             fallbackEntryIds = AgentRuntimeLimitsPrefs.memoryMaintenanceFallbackEntryIds(),
         )
 
+    fun configuration(): MemoryMaintenanceModel.Configuration =
+        AgentRuntimeLimitsPrefs.memoryMaintenanceConfiguration().let {
+            MemoryMaintenanceModel.Configuration(
+                it.enabled && it.revisionHealthy, it.primaryEntryId, it.fallbackEntryIds,
+                it.consentRevision, it.routeRevision,
+            )
+        }
+
     /** Entry ids the configured provider list actually still contains. */
     fun availableEntryIds(providerRepository: ProviderRepository): Set<String> =
         providerRepository.config.value.modelEntries.map { it.id }.toSet()
@@ -86,8 +94,10 @@ object MemoryMaintenanceHost {
         config: MemoryMaintenanceStore.ModelConfig = modelConfig(),
     ) {
         val state = runner.loadState()
+        val live = configuration()
         val synced = MemoryMaintenanceModel.adoptPendingSignal(
-            config.toState(state).copy(aiEnabled = enabled),
+            config.toState(state).copy(aiEnabled = enabled && live.enabled,
+                consentRevision = live.consentRevision, routeRevision = live.routeRevision),
             // [gpt62-memory-1204 / M-04] CONSUME, don't just read. The old
             // code copied the timestamp in whenever `pendingSinceMs` was 0 and
             // never cleared it, so after one successful publish every later
@@ -132,6 +142,10 @@ object MemoryMaintenanceHost {
             modelCall = { entryId, systemPrompt, userPrompt ->
                 callModel(appContext, providerRepository, entryId, systemPrompt, userPrompt, chatDao)
             },
+            modelCallWithReceipt = { entryId, systemPrompt, userPrompt, saveReceipt ->
+                callModel(appContext, providerRepository, entryId, systemPrompt, userPrompt, chatDao, saveReceipt)
+            },
+            liveConfiguration = { configuration() },
             // [gpt62-memory-1204 / M-06] The publish fence's consent source is
             // the user's PREFERENCE, not the state file. The state file is only
             // refreshed at cycle start, so a switch flipped while a request is
@@ -155,6 +169,7 @@ object MemoryMaintenanceHost {
         systemPrompt: String,
         userPrompt: String,
         chatDao: ChatDao? = null,
+        onAnswerReceived: (MemoryMaintenanceRunner.ModelOutcome.Answer) -> Unit = {},
     ): MemoryMaintenanceRunner.ModelOutcome {
         val config: ProviderConfig = providerRepository.config.value
         val entry = config.modelEntries.firstOrNull { it.id == entryId }
@@ -205,6 +220,24 @@ object MemoryMaintenanceHost {
             }
             when (result) {
                 is ProviderExecutionGateway.SendResult.Success -> {
+                    val usage = result.response.usage
+                    val answer = MemoryMaintenanceRunner.ModelOutcome.Answer(
+                        text = result.response.text,
+                        truncated = com.rikkaminis.app.provider.nonStreamOutputCeilingCut(result.response.stopReason),
+                        stopReason = result.response.stopReason.orEmpty(), actualEntryId = entry.id,
+                        actualModelId = entry.model.id,
+                        usageJson = org.json.JSONObject().apply {
+                            usage?.let {
+                                put("inputTokens", it.inputTokens); put("outputTokens", it.outputTokens)
+                                put("cacheCreationInputTokens", it.cacheCreationInputTokens)
+                                put("cacheReadInputTokens", it.cacheReadInputTokens)
+                            }
+                        }.toString(),
+                        usageLedger = if (chatDao == null) "not_available" else "attempted_or_unknown",
+                    )
+                    // No suspension between gateway Success and atomic receipt.
+                    // A death before this checkpoint is explicitly outcome_unknown.
+                    onAnswerReceived(answer)
                     // [T-internal-usage-events] Same rule as every other
                     // gateway call site: the tokens were spent, so the ledger
                     // must see them — including when the answer is later
@@ -223,20 +256,10 @@ object MemoryMaintenanceHost {
                             usage = result.response.usage,
                         )
                     }
-                    // [maintenance-ux-1203] A reasoning model can spend the
-                    // whole output ceiling on thoughts and return ZERO content
-                    // characters with `finish_reason=length`. Passing that empty
-                    // string on made validation report `not_json`, which blamed
-                    // the parser for a budget problem. The flag travels with the
-                    // answer so the runner names the real cause; it is NOT a
-                    // failure here because the ledger above must still record
-                    // the tokens that were spent.
-                    MemoryMaintenanceRunner.ModelOutcome.Answer(
-                        text = result.response.text,
-                        truncated = com.rikkaminis.app.provider.nonStreamOutputCeilingCut(
-                            result.response.stopReason,
-                        ),
-                    )
+                    // The recorder has no cross-crash idempotency key and may
+                    // swallow an insert failure. Never replay it from a receipt
+                    // or call this exactly-once; retain attempted_or_unknown.
+                    answer
                 }
                 is ProviderExecutionGateway.SendResult.RemoteFailure ->
                     MemoryMaintenanceRunner.ModelOutcome.Failed(result.code, result.message)

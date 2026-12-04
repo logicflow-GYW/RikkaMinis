@@ -2,6 +2,7 @@ package com.rikkaminis.app.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.rikkaminis.app.config.PrefsWriteBus
 
 /**
  * [feat/runtime-limits-panel] User-tunable agent runtime limits — the single
@@ -41,6 +42,63 @@ import android.content.SharedPreferences
  */
 object AgentRuntimeLimitsPrefs {
     const val PREFS = "minis_runtime_limits_prefs"
+    private const val KEY_MAINT_REVISION_CONSENT = "memoryMaintenanceConsentRevision"
+    private const val KEY_MAINT_REVISION_ROUTE = "memoryMaintenanceRouteRevision"
+    private const val KEY_MAINT_REVISION_SNAPSHOT = "memoryMaintenanceRevisionSnapshot"
+    private const val KEY_MAINT_REVISION_HEALTH = "memoryMaintenanceRevisionHealthy"
+    @Volatile private var maintenanceConfig = MaintenanceConfiguration(false, "", emptyList(), 0, 0, true)
+    @Volatile private var maintenanceRevisionWriteFailed = false
+
+    data class MaintenanceConfiguration(
+        val enabled: Boolean,
+        val primaryEntryId: String,
+        val fallbackEntryIds: List<String>,
+        val consentRevision: Long,
+        val routeRevision: Long,
+        val revisionHealthy: Boolean,
+    )
+
+    fun memoryMaintenanceConfiguration(): MaintenanceConfiguration = maintenanceConfig
+
+    /** Compare with a persisted snapshot, not the volatile cache. All writers
+     * (UI save, config fields/write bus, restore listener, cold prime) converge here.
+     * Internal revision keys never enter ConfigBuiltins/backup/export.
+     */
+    @Synchronized
+    internal fun refreshMaintenanceRevision(p: SharedPreferences) {
+        val enabled = p.getBoolean(KEY_MEMORY_MAINT_AI_ENABLED, MEMORY_MAINT_AI_ENABLED_DEFAULT)
+        val primary = p.getString(KEY_MEMORY_MAINT_PRIMARY_ENTRY_ID, "")?.trim().orEmpty()
+        val fallbacks = p.getString(KEY_MEMORY_MAINT_FALLBACK_IDS, "")?.split(',')
+            ?.map { it.trim() }?.filter { it.isNotEmpty() && it != primary }?.distinct().orEmpty()
+        val snapshot = org.json.JSONObject().put("enabled", enabled).put("primary", primary)
+            .put("fallbacks", org.json.JSONArray(fallbacks)).toString()
+        val previousRaw = p.getString(KEY_MAINT_REVISION_SNAPSHOT, null)
+        val previous = previousRaw?.let { runCatching { org.json.JSONObject(it) }.getOrNull() }
+        val consentChanged = previous != null && previous.optBoolean("enabled") != enabled
+        val routeChanged = previous != null && (previous.optString("primary") != primary ||
+            previous.optJSONArray("fallbacks")?.toString() != org.json.JSONArray(fallbacks).toString())
+        var consent = p.getLong(KEY_MAINT_REVISION_CONSENT, 0)
+        var route = p.getLong(KEY_MAINT_REVISION_ROUTE, 0)
+        var healthy = p.getBoolean(KEY_MAINT_REVISION_HEALTH, true)
+        if (previousRaw != null && previous == null) healthy = false
+        if (consentChanged) consent = Math.addExact(consent, 1)
+        if (routeChanged) route = Math.addExact(route, 1)
+        if (previousRaw != snapshot || maintenanceRevisionWriteFailed || p.getBoolean(KEY_MAINT_REVISION_HEALTH, true) != healthy) {
+            // Publish a closed gate BEFORE notifying a nested prefs listener.
+            maintenanceConfig = MaintenanceConfiguration(enabled, primary, fallbacks, consent, route, false)
+            val ok = p.edit().putString(KEY_MAINT_REVISION_SNAPSHOT, snapshot)
+                .putLong(KEY_MAINT_REVISION_CONSENT, consent).putLong(KEY_MAINT_REVISION_ROUTE, route)
+                .putBoolean(KEY_MAINT_REVISION_HEALTH, healthy).commit()
+            maintenanceRevisionWriteFailed = !ok
+            healthy = healthy && ok
+        }
+        maintenanceConfig = MaintenanceConfiguration(enabled, primary, fallbacks, consent, route, healthy)
+    }
+
+    private val maintenanceWriteSink = PrefsWriteBus.Sink { p, key ->
+        if (key == KEY_MEMORY_MAINT_AI_ENABLED || key == KEY_MEMORY_MAINT_PRIMARY_ENTRY_ID ||
+            key == KEY_MEMORY_MAINT_FALLBACK_IDS) refreshMaintenanceRevision(p)
+    }
 
     // ── Group 1: sessions & dispatch ─────────────────────────────────────
     // (maxConcurrentSessions lives in ConcurrencyPrefs — same panel, kept in
@@ -395,6 +453,7 @@ object AgentRuntimeLimitsPrefs {
     /** Capture the app context and warm every cached limit. Call from MinisApp.onCreate. */
     fun prime(context: Context) {
         val p = prefs(context)
+        PrefsWriteBus.register(maintenanceWriteSink)
         if (!listenerRegistered) {
             synchronized(this) {
                 if (!listenerRegistered) {
@@ -415,6 +474,7 @@ object AgentRuntimeLimitsPrefs {
      * one).
      */
     private fun loadFromPreferences(p: SharedPreferences) {
+        refreshMaintenanceRevision(p)
         cachedMaxTurns = p.getInt(KEY_MAX_TURNS, TURNS_DEFAULT).coerceIn(TURNS_MIN, TURNS_MAX)
         cachedMaxProviderAttempts = p.getInt(KEY_MAX_PROVIDER_ATTEMPTS, PROVIDER_ATTEMPTS_DEFAULT)
             .coerceIn(PROVIDER_ATTEMPTS_MIN, PROVIDER_ATTEMPTS_MAX)
@@ -835,5 +895,7 @@ object AgentRuntimeLimitsPrefs {
             e.putInt(KEY_HEAVY_GATE_TIMEOUT_SEC, cachedHeavyGateTimeoutSec)
         }
         e.apply()
+        if (memoryMaintenanceAiEnabled != null || memoryMaintenancePrimaryEntryId != null ||
+            memoryMaintenanceFallbackEntryIds != null) refreshMaintenanceRevision(p)
     }
 }
