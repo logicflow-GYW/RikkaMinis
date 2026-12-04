@@ -276,7 +276,7 @@ fun ProviderDetailScreen(
                 title = stringResource(R.string.provider_detail_api_connection),
                 subtitle = connectionSummary(instance, storedKey),
                 onClick = onConnectionClick,
-                showChevron = true,
+                showChevron = false,
                 showDivider = false,
             )
         }
@@ -828,17 +828,13 @@ private fun ProviderModelRow(
             // clickable that would swallow the long-press. The
             // wrapping Box owns both gestures.
             onClick = null,
-            showChevron = true,
+            showChevron = false,
             showDivider = showDivider,
             // [T-android-settings-ui-md3] #8 two-line row (name
             // + id) uses the MD3 double-line height (72dp).
             minHeight = 72.dp,
-            // #9 The capability-icon area has a FIXED width so
-            // the trailing chevron lands at the same x on every
-            // row, regardless of how many badges (0–4) a model
-            // has — previously the chevron slid left/right per
-            // row and the column looked ragged. Icons right-align
-            // within the slot.
+            // #9 Keep the capability-icon slot at its established width;
+            // 0–4 badges right-align without changing the model-name layout.
             trailing = {
                 Box(
                     modifier = Modifier.width(72.dp),

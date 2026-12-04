@@ -104,7 +104,7 @@ class UiSimplificationIntegrationTest {
         assertFalse("visibility defaults must not drop configurable rows", settings.contains("?.defaultMenuVisible"))
     }
 
-    @Test fun `agent loop entry keeps the section header and has only the trailing arrow`() {
+    @Test fun `agent loop entry keeps section header and click without decoration`() {
         val groups = source("ui/settings/ModelGroupsScreen.kt")
         val header = groups.substringAfter("item(\"agent_loop_entry_header\")", "")
             .substringBefore("item(\"agent_loop_entry_row\")")
@@ -114,10 +114,9 @@ class UiSimplificationIntegrationTest {
         val row = groups.substringAfter("private fun AgentLoopEntryRow(", "")
             .substringBefore("private data class GroupModalityMarker(")
         assertTrue("the full row remains clickable", row.contains(".clickable(onClick = onClick)"))
-        val label = row.indexOf("text = stringResource(R.string.agent_loop_section_entry_title)")
-        assertTrue("the one icon is the arrow after the label",
-            label >= 0 && row.indexOf("imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight") > label)
-        assertEquals(1, row.split("Icon(").size - 1)
+        assertTrue("entry label remains", row.contains("text = stringResource(R.string.agent_loop_section_entry_title)"))
+        assertFalse("ordinary entry has no navigation decoration", row.contains("KeyboardArrowRight"))
+        assertEquals("no empty icon slot", 0, row.split("Icon(").size - 1)
         assertFalse("no gap for a removed icon", row.contains("Spacer("))
     }
 

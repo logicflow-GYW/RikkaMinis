@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_action_more_options">Дополнительные параметры</string>
+    <string name="settings_state_expanded">Развёрнуто</string>
+    <string name="settings_state_collapsed">Свёрнуто</string>
+</resources>

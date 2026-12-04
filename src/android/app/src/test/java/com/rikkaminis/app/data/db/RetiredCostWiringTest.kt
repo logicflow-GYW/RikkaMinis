@@ -40,7 +40,17 @@ class RetiredCostWiringTest {
         assertTrue(ui.indexOf("onClick = onAddModels") < ui.indexOf("// ── Session Defaults"))
         assertTrue(ui.contains("Icons.Default.MoreVert"))
         assertTrue(ui.contains("MinisMenu("))
-        assertEquals(1, Regex("DropdownMenuItem\\(").findAll(ui).count())
+        val members = ui.substringAfter("itemsIndexed(memberIds", "")
+            .substringBefore("// Add next to the member list")
+        val rows = members.split("ListItem(").drop(1)
+        assertEquals("unavailable and resolved rows both keep a removal menu", 2, rows.size)
+        for (row in rows) {
+            assertTrue(row.contains("Icons.Default.MoreVert"))
+            assertTrue(row.contains("MinisMenu("))
+            assertEquals("only removal belongs in each member menu", 1, Regex("DropdownMenuItem\\(").findAll(row).count())
+            assertTrue(row.contains("R.string.model_group_detail_remove_from_group"))
+            assertFalse(row.contains("Icons.Default.Delete"))
+        }
         assertTrue(ui.contains("entryToRemove = entryId"))
         assertTrue(ui.contains("updateGroup(currentGroup().copy(memberEntryIds = newIds.toMutableList()))"))
         assertTrue(ui.contains("longPressReorder(isDragging)"))

@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.outlined.ChatBubble
@@ -37,7 +36,7 @@ import com.rikkaminis.app.data.repository.SkillRepository
  *
  * Layout:
  *   ┌──────────────────────────────────────────────────────────┐
- *   │ name [src-icon]                       [switch] [chevron] │
+ *   │ name [src-icon]                       [switch]           │
  *   │ description (up to 2 lines, tertiary text)               │
  *   └──────────────────────────────────────────────────────────┘
  *
@@ -99,15 +98,6 @@ fun SkillRowItem(
                 onCheckedChange = onToggle,
             )
 
-            if (onClick != null) {
-                Spacer(modifier = Modifier.width(4.dp))
-                Icon(
-                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                    modifier = Modifier.size(20.dp),
-                )
-            }
         }
 
         if (showDivider) {
