@@ -26,7 +26,6 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Code
-import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.AppShortcut
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.ui.platform.LocalContext
@@ -314,6 +313,10 @@ private fun FileItemRow(
     val ext = item.file.extension.lowercase()
     val isHtml = !item.isDirectory && (ext == "html" || ext == "htm")
     var menuExpanded by remember(item.file.absolutePath) { mutableStateOf(false) }
+    // [filebrowser-overflow-delete-1204] Delete moved off the row into the
+    // row's own overflow menu. Keyed by path like `menuExpanded` above so a
+    // recycled row can never inherit another entry's open menu.
+    var rowMenuExpanded by remember(item.file.absolutePath) { mutableStateOf(false) }
 
     // [T-android-file-context-copy-abs-path] The file's Linux (PRoot) absolute
     // path = current dir's linux path + name. Falls back to the host absolute
@@ -384,22 +387,51 @@ private fun FileItemRow(
             }
         }
 
-        // [rc-1114 U-06] Delete is offered for EVERY entry, directories
-        // included. It used to be gated on `!item.isDirectory`, which made
-        // `FileBrowserViewModel.deleteItem`'s recursive branch unreachable from
-        // the UI: the user could create a folder here ("New folder" in the ⋯
-        // menu) and then had no way at all to remove it — the long-press menu
-        // only offered "Copy Absolute Path". A non-empty directory is now
-        // removed only after the confirmation dialog states how many entries
-        // it takes with it (see `pendingDeleteEntries`), so the entry is not a
-        // one-tap disaster.
-        IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
-            Icon(
-                Icons.Filled.Delete,
-                contentDescription = stringResource(R.string.delete),
-                modifier = Modifier.size(18.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+        // [filebrowser-overflow-delete-1204] The row used to end in a bare
+        // trash `IconButton` — a destructive action directly under the finger,
+        // one slip away from opening the file. Every other list in the app
+        // (memory files, env vars, model-group members) already replaced that
+        // shape with `MoreVert` → `MinisMenu` → one destructive
+        // `DropdownMenuItem`; this was the last bare trash icon left, and it
+        // is reachable from FIVE entry points (Storage → browse files,
+        // session storage, shared folders, mounted folders, terminal
+        // container). Delete is offered for EVERY entry, directories
+        // included: it used to be gated on `!item.isDirectory`, which made
+        // `FileBrowserViewModel.deleteItem`'s recursive branch unreachable
+        // from the UI, so a folder the user created here could not be removed
+        // at all. A non-empty directory is still removed only after the
+        // confirmation dialog states how many entries it takes with it (see
+        // `pendingDeleteEntries`), so this is not a one-tap disaster either.
+        Box {
+            IconButton(onClick = { rowMenuExpanded = true }, modifier = Modifier.size(32.dp)) {
+                Icon(
+                    Icons.Filled.MoreVert,
+                    contentDescription = stringResource(R.string.filebrowser_more_action),
+                    modifier = Modifier.size(18.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            com.rikkaminis.app.ui.components.MinisMenu(
+                expanded = rowMenuExpanded,
+                onDismissRequest = { rowMenuExpanded = false },
+            ) {
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            stringResource(R.string.common_delete),
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    },
+                    onClick = {
+                        // Close FIRST, then hand off to the existing
+                        // confirmation flow: the dialog must not open on top
+                        // of a still-expanded menu, and cancelling the dialog
+                        // must leave nothing behind.
+                        rowMenuExpanded = false
+                        onDelete()
+                    },
+                )
+            }
         }
 
         // Chevron for directories
