@@ -492,7 +492,7 @@ private fun IntegrationSection(
     systemActionTitleRes: Int,
     onSystemAction: () -> Unit,
     // [T-android-privileged-backend] When set, the system-status row becomes a
-    // chevron-clickable entry to a dedicated detail screen (the multi-backend
+    // clickable entry to a dedicated detail screen (the multi-backend
     // Shizuku/AXManager page) — shown REGARDLESS of systemReady, so the user can
     // open it even when the backend is already authorized. Null keeps the
     // original read-only status row + conditional action behavior (a11y row).
@@ -515,11 +515,11 @@ private fun IntegrationSection(
         AgentPolicyRow(toolName = toolName, showDivider = true)
 
         // System-layer status. When [onStatusRowClick] is provided the row is a
-        // navigation entry (chevron, always shown); otherwise it's read-only.
+        // navigation entry regardless of readiness; otherwise it's read-only.
         SettingsRow(
             title = stringResource(R.string.perm_system_authorization),
             onClick = onStatusRowClick,
-            showChevron = onStatusRowClick != null,
+            showChevron = false,
             showDivider = onStatusRowClick == null && !systemReady,
             trailing = {
                 Text(

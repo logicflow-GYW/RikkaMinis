@@ -2,12 +2,14 @@ package com.rikkaminis.app.ui.settings
 
 import com.rikkaminis.app.R
 import com.rikkaminis.app.ui.components.DialogTextField
+import com.rikkaminis.app.ui.components.MinisMenu
 import com.rikkaminis.app.ui.components.MinisTextButton
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -18,7 +20,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.outlined.Shield
@@ -416,6 +419,7 @@ private fun EnvVarListRow(
     onEdit: () -> Unit,
     onDelete: () -> Unit,
 ) {
+    var showMenu by remember(entry.id) { mutableStateOf(false) }
     // [deep-audit-1041 B-03] This read decrypts through Keystore-backed
     // EncryptedSharedPreferences. Inline (the old shape) it ran on the
     // composition thread — on Main and inside the frame — on every
@@ -472,13 +476,26 @@ private fun EnvVarListRow(
                         modifier = Modifier.size(20.dp),
                     )
                 }
-                IconButton(onClick = onDelete) {
-                    Icon(
-                        Icons.Default.Delete,
-                        contentDescription = stringResource(R.string.common_delete),
-                        modifier = Modifier.size(20.dp),
-                        tint = MaterialTheme.colorScheme.error,
-                    )
+                Box {
+                    IconButton(onClick = { showMenu = true }) {
+                        Icon(
+                            Icons.Default.MoreVert,
+                            contentDescription = stringResource(R.string.settings_action_more_options),
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    MinisMenu(
+                        expanded = showMenu,
+                        onDismissRequest = { showMenu = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.error) },
+                            onClick = {
+                                showMenu = false
+                                onDelete()
+                            },
+                        )
+                    }
                 }
             }
         },
