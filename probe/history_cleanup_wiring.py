@@ -31,6 +31,20 @@ if not p.index('val base = identitySection') < p.index('${SessionHistoryPrompt.B
 d=(a/'sandbox/SessionHistoryFileDelegate.kt').read_text()
 for forbidden in ['ExecutionCoordinator.execute(', 'buildProotCommand(', 'bindMounts.entries', 'customEnvironment']:
  if forbidden in d:failed.append('unsafe delegate dependency '+forbidden)
+
+# The cleanup entry point gained a bounded-batch parameter; a defaulted parameter
+# placed before the trailing lambda is exactly how the first CI push failed to
+# compile (`run(ids, dryRun, cancelled)` bound the lambda to a Long).
+cleanup=(a/'data/SessionHistoryCleanup.kt').read_text()
+sig=cleanup[cleanup.index('suspend fun run('):]
+sig=sig[:sig.index('): List<Result>')]
+if not sig.rstrip().endswith('cancelled: () -> Boolean'):
+ failed.append('run(): cancelled must be the LAST parameter')
+for rel in ['sandbox/offload/SessionHistoryAccess.kt']:
+ for line in (a/rel).read_text().splitlines():
+  if '.run(ids' in line and 'cancelled' in line and not (line.rstrip().endswith('cancelled)') or 'cancelled =' in line):
+   failed.append(rel+': cleanup call must pass cancelled last/named')
+
 if failed:
  print('\n'.join('FAIL '+f for f in failed));sys.exit(1)
 print(f'history_cleanup_wiring: {len(checks)} checks PASS')

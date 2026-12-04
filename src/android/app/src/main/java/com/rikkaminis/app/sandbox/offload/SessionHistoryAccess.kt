@@ -114,7 +114,7 @@ internal class SessionHistoryAccess(private val context: Context, private val re
         }
         return com.rikkaminis.app.sandbox.RootfsManager.getInstance(context).runBootTransaction {
             SessionHistoryCleanup(ports, SessionHistoryReceipts(File(context.filesDir, "history-cleanup-receipts")),
-                System::currentTimeMillis, SystemClock::elapsedRealtime).run(ids, dryRun, cancelled)
+                System::currentTimeMillis, SystemClock::elapsedRealtime).run(ids, dryRun, 300_000L, cancelled)
         }
     }
 }
