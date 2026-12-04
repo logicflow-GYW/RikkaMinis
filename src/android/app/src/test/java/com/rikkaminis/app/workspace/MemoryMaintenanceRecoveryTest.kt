@@ -181,9 +181,17 @@ class MemoryMaintenanceRecoveryTest {
         // about a change at the next sync). The LIVE configuration is what the
         // user actually chose, so it alone must stop the publish.
         val mem = tmp.newFolder("memory"); log(mem); val state = File(tmp.root, "state.json"); seed(state)
+        var live = MemoryMaintenanceModel.Configuration(true, "p", emptyList(), 0, 0)
         val calls = intArrayOf(0)
-        val r = runner(mem, state, calls, config = { MemoryMaintenanceModel.Configuration(true, "p", emptyList(), 5, 0) },
-            callback = { _, _, _, _ -> calls[0]++; MemoryMaintenanceRunner.ModelOutcome.Answer(answer()) })
+        val r = runner(mem, state, calls, config = { live },
+            callback = { _, _, _, _ ->
+                // The revision moves DURING the call: admission legitimately
+                // passed at revision 0, and this test pins the PUBLICATION
+                // fence. (Admission itself is proven by the route/consent arms.)
+                calls[0]++
+                live = live.copy(consentRevision = 5)
+                MemoryMaintenanceRunner.ModelOutcome.Answer(answer())
+            })
         val outcome = r.runOnce()
         assertEquals(MemoryMaintenanceModel.STATUS_FAILED, outcome.status)
         assertTrue("the reason must name the fence: ${outcome.detail}", outcome.detail.contains("revision"))

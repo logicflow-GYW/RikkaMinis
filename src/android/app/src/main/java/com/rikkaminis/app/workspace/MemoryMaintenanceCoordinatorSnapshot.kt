@@ -66,6 +66,11 @@ data class MemoryMaintenanceCoordinatorSnapshot(
             reason.startsWith("NOT_JSON:") || reason.startsWith("NO_VALID_RULES:") ||
                 reason.startsWith("NO_RULES_FIELD:") -> "invalid_output"
             reason.startsWith("consent") || reason.startsWith("AI maintenance") -> "consent_changed"
+            reason.startsWith("configuration/consent revision changed") -> "consent_or_route_changed"
+            reason.startsWith("the model configuration changed") ||
+                reason.startsWith("the model selection changed") -> "route_changed"
+            reason.startsWith("the model this batch used was removed") -> "model_unavailable"
+            reason.startsWith("generation moved") -> "concurrent_write"
             reason.startsWith("model configuration") || reason.startsWith("route") -> "route_changed"
             else -> "details_withheld"
         }

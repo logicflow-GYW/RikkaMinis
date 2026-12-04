@@ -419,6 +419,29 @@ class MemoryMaintenanceRunner(
         for (entry in MemoryMaintenanceModel.attemptOrder(state)) {
             if (calls >= MemoryMaintenancePolicy.MAX_ATTEMPTS_PER_BATCH || state.callsToday >= MemoryMaintenancePolicy.MAX_CALLS_PER_DAY) break
             if (entry in claim.attemptedEntryIds) continue
+            // [F-FINAL-01] Admission is re-checked for EVERY model call, not once
+            // per cycle. A request already in flight may finish, but a NEW
+            // destination must be authorised at the moment it is used: turning
+            // AI off, or switching/removing a model, while the primary request
+            // ran must not send the same logs to the fallback. This is the SAME
+            // predicate that gates publication, so admission and publication
+            // cannot drift. Nothing is debited or parked here — after the user
+            // re-enables (or picks an available model) the same pending bytes
+            // resume, while the paid first attempt stays accounted for.
+            val fresh = loadState()
+            val admission = MemoryMaintenanceModel.publishFence(
+                claim.copy(modelEntryId = entry), fresh, availableEntryIds(),
+                liveConsentEnabled(), liveConfiguration(),
+            )
+            if (admission != null) {
+                val offNow = !fresh.aiEnabled || liveConsentEnabled() == false ||
+                    liveConfiguration()?.enabled == false
+                val status = if (offNow) MemoryMaintenanceModel.STATUS_DISABLED else MemoryMaintenanceModel.STATUS_FAILED
+                saveState(fresh.copy(claim = null, phase = "idle",
+                    lastStatus = status, lastError = admission.take(400)))
+                log("admission fenced before $entry: $admission")
+                return Outcome(status, admission, modelCalls = calls)
+            }
             try { receipts.ensureCapacity() } catch (_: Exception) {
                 return storageBlocked(state.copy(claim = null), "private receipt capacity exhausted; no new call")
             }
