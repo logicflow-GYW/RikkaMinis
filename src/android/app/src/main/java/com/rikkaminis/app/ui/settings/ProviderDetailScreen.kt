@@ -321,7 +321,13 @@ fun ProviderDetailScreen(
                     stringResource(R.string.provider_detail_remote_catalog_unfetched)
                 },
                 onClick = { showManageModelsSheet = true },
-                showChevron = true,
+                // [ui-redundant-arrows-1204] This row's trailing slot already
+                // carries the catalog refresh IconButton (or its progress
+                // spinner), and the tap opens a bottom sheet — not a nested
+                // page. Dropping the chevron keeps the row from reading as
+                // "next level". The connection row above keeps its chevron
+                // (it IS a real screen).
+                showChevron = false,
                 showDivider = false,
                 trailing = {
                     if (isRefreshing) {

@@ -934,6 +934,12 @@ fun BackupSettingsScreen(
                     } else stringResource(R.string.auto_backup_never)
                 },
                 icon = Icons.Filled.Refresh,
+                // [ui-redundant-arrows-1204] "Run now" executes the backup in
+                // place; it is not a page transition. The default chevron came
+                // from `onClick != null`, so it is turned off explicitly. The
+                // disabled (busy) state already had none. The "remote target"
+                // row below keeps its chevron — that one opens a list.
+                showChevron = false,
                 onClick = if (operationBusy || autoBackupRunning) null else (runNow@{
                     val token = claimRestorePayload() ?: return@runNow
                     autoBackupRunning = true
