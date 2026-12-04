@@ -326,11 +326,11 @@ internal suspend fun ChatViewModel.deleteUserTurn(messageId: String) {
     // window must keep its identity, and a bubble that only exists now was
     // never part of the delete.
     forgetLiveRows(droppedBubbleIds)
-    com.rikkaminis.app.service.SessionBadgeRevision.bump()
     // Publish from the authoritative flag instead of waiting for a change
     // event. `canResume.collect` only fires on a VALUE change, so deleting the
     // tail of an already-resumable session (`false → false` when a reconcile
-    // had re-added PAUSED) emitted nothing and the stale badge stood.
+    // had re-added PAUSED) emitted nothing and the stale badge stood. The
+    // helper also bumps the revision under the same lock as the write.
     com.rikkaminis.app.service.SessionBadgeStore.publishPausedFromCanResume(
         activeSessionId,
         _canResume.value,

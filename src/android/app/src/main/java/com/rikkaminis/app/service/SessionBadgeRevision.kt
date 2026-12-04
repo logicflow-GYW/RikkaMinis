@@ -27,16 +27,43 @@ package com.rikkaminis.app.service
  */
 object SessionBadgeRevision {
 
+    /**
+     * [gpt62-badge-atomic-1204] One lock for the whole "check the revision,
+     * then apply the derived badge" transaction.
+     *
+     * A revision check that is not atomic with its write is not a fence: the
+     * run can start (or finish) after the check and before the write, leaving
+     * the stale answer applied. Every bump takes this lock too, so a writer
+     * either sees the bump before it checks or the bump waits until its write
+     * is done.
+     */
+    private val lock = Any()
+
     @Volatile
     private var revision: Long = 0L
 
     fun current(): Long = revision
 
     /** Record that derived badge state may have changed. */
-    @Synchronized
-    fun bump() {
+    fun bump() = synchronized(lock) {
         revision++
     }
+
+    /**
+     * Run [block] only while [snapshot] is still current, with the revision
+     * locked so no bump can land between the check and the block.
+     *
+     * @return the block's value, or null when the snapshot was stale.
+     */
+    fun <T> ifCurrent(snapshot: Long, block: () -> T): T? = synchronized(lock) {
+        if (revision == snapshot) block() else null
+    }
+
+    /**
+     * Run [block] under the same lock as [bump]. Used to make "clear the old
+     * badge AND record the run-start invalidation" one transaction.
+     */
+    fun <T> withLock(block: () -> T): T = synchronized(lock) { block() }
 
     /**
      * True when [snapshot] is still the current revision — i.e. a badge

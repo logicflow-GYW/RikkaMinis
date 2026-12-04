@@ -3060,26 +3060,14 @@ class ChatViewModel(
                 // has promoted the draft, and equals `sessionId` for every VM
                 // that was loaded from history (so no behaviour change there).
                 val badgeKey = activeSessionId
-                if (interrupted) {
-                    com.rikkaminis.app.service.SessionBadgeStore.push(
-                        badgeKey,
-                        com.rikkaminis.app.service.SessionBadgeStore.SessionBadgeState.PAUSED,
-                    )
-                } else {
-                    com.rikkaminis.app.service.SessionBadgeStore.remove(
-                        badgeKey,
-                        com.rikkaminis.app.service.SessionBadgeStore.SessionBadgeState.PAUSED,
-                    )
-                    // Also clear a badge that was pushed under the pre-promotion
-                    // draft key, otherwise that stale entry lingers in the
-                    // persisted map for the life of the install.
-                    if (sessionId != badgeKey) {
-                        com.rikkaminis.app.service.SessionBadgeStore.remove(
-                            sessionId,
-                            com.rikkaminis.app.service.SessionBadgeStore.SessionBadgeState.PAUSED,
-                        )
-                    }
-                }
+                com.rikkaminis.app.service.SessionBadgeStore.publishPausedFromCanResume(
+                    sessionId = badgeKey,
+                    canResume = interrupted,
+                    // Also clear a badge that was pushed under the
+                    // pre-promotion draft key, otherwise that stale entry
+                    // lingers in the persisted map for the life of the install.
+                    alsoClear = if (interrupted) emptyList() else listOf(sessionId),
+                )
             }
         }
         // T-android-crash-safe-mode-v2: when the user dismisses the

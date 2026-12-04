@@ -136,16 +136,39 @@ object SessionBadgeStore {
         interruptedIds: Set<String>,
         revisionAtRead: Long,
     ): Boolean {
-        if (!SessionBadgeRevision.isCurrent(revisionAtRead)) {
+        val applied = SessionBadgeRevision.ifCurrent(revisionAtRead) {
+            reconcileInterruptedSessions(interruptedIds)
+            true
+        } ?: false
+        if (!applied) {
             Log.d(
                 TAG,
                 "reconcile skipped: transcript/run state changed during the tail read " +
                     "(rev $revisionAtRead → ${SessionBadgeRevision.current()})",
             )
-            return false
         }
-        reconcileInterruptedSessions(interruptedIds)
-        return true
+        return applied
+    }
+
+    /**
+     * [gpt62-badge-atomic-1204] A run just started for [sessionId]: clear the
+     * PAUSED badge and invalidate every in-flight badge derivation as ONE
+     * transaction.
+     *
+     * Removing the badge alone is not enough. A reconcile that already read the
+     * pre-run state could still be between its revision check and its write;
+     * doing both under the revision lock means that writer either observes the
+     * new revision and aborts, or completes first and this call removes what it
+     * wrote. Without the removal, a stale PAUSED from the previous run would
+     * survive the start and only disappear at the next unrelated event.
+     */
+    fun publishRunStarted(sessionId: String) {
+        SessionBadgeRevision.withLock {
+            if (sessionId.isNotEmpty()) {
+                remove(sessionId, SessionBadgeState.PAUSED)
+            }
+            SessionBadgeRevision.bump()
+        }
     }
 
     /**
@@ -159,12 +182,31 @@ object SessionBadgeStore {
      * left a reconcile-added PAUSED standing. Callers that CHANGE the
      * transcript's tail call this directly instead of hoping for an event.
      */
-    fun publishPausedFromCanResume(sessionId: String, canResume: Boolean) {
-        if (sessionId.isEmpty()) return
-        if (canResume) {
-            push(sessionId, SessionBadgeState.PAUSED)
-        } else {
-            remove(sessionId, SessionBadgeState.PAUSED)
+    fun publishPausedFromCanResume(
+        sessionId: String,
+        canResume: Boolean,
+        alsoClear: List<String> = emptyList(),
+    ) {
+        SessionBadgeRevision.withLock {
+            if (sessionId.isNotEmpty()) {
+                if (canResume) {
+                    push(sessionId, SessionBadgeState.PAUSED)
+                } else {
+                    remove(sessionId, SessionBadgeState.PAUSED)
+                }
+            }
+            if (!canResume) {
+                for (key in alsoClear) {
+                    if (key.isNotEmpty() && key != sessionId) {
+                        remove(key, SessionBadgeState.PAUSED)
+                    }
+                }
+            }
+            // [gpt62-badge-atomic-1204] A live canResume resolution is another
+            // derivation of the same badge. Record it under the same lock as
+            // the write so a reconcile that started earlier cannot overwrite
+            // this answer afterwards.
+            SessionBadgeRevision.bump()
         }
     }
 

@@ -497,9 +497,14 @@ object SessionActivityTracker {
         // MinisApp derives from the DB stops describing this session the moment
         // the tracker says it is streaming — `badgeReconcileInput` subtracts the
         // active set, so a derivation that read it BEFORE this point would add
-        // PAUSED to a session that is now demonstrably running. Bumping here is
-        // what makes that stale derivation refusable instead of merely unlikely.
-        SessionBadgeRevision.bump()
+        // PAUSED to a session that is now demonstrably running.
+        //
+        // [gpt62-badge-atomic-1204] Clear the old PAUSED badge and bump under one
+        // lock. A reconcile that already passed its revision check must either
+        // finish before this call (then this removes its stale write) or see the
+        // moved revision and abort; removing only the badge left the second half
+        // of that interleaving able to resurrect it.
+        SessionBadgeStore.publishRunStarted(sessionId)
         if (onStop != null) {
             synchronized(streamCancellers) { streamCancellers[sessionId] = onStop }
         }
