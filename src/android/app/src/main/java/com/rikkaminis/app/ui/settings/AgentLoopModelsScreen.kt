@@ -19,7 +19,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -30,6 +31,9 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -39,6 +43,7 @@ import com.rikkaminis.app.R
 import com.rikkaminis.app.data.model.ProviderConfig
 import com.rikkaminis.app.data.model.SystemVoiceEntries
 import com.rikkaminis.app.data.repository.ProviderRepository
+import com.rikkaminis.app.ui.components.MinisMenu
 import com.rikkaminis.app.ui.components.MinisOutlinedButton
 import com.rikkaminis.app.ui.components.SectionDesign
 import com.rikkaminis.app.ui.components.SectionFooter
@@ -159,7 +164,7 @@ fun AgentLoopModelsScreen(
  * `src/ios/Views/Providers/AgentLoopModelsView.swift` L1-72. Renders
  * the user's curated agent-loop usable set: pinned groups (rendered
  * first, since picking a group implicitly pins all its members) then
- * pinned individual entries. Each row carries a × icon to remove the
+ * pinned individual entries. Each row offers an overflow menu to remove the
  * pin; the section footer hosts two add-sheet trigger buttons.
  *
  * The picker layouts behind those triggers live in
@@ -369,7 +374,7 @@ private fun LazyListScope.agentLoopModelsSectionItems(
 }
 
 /** Single row inside the agent-loop section. Whole-row long press
- *  reorders; the × unpins. Both modifiers are threaded from the parent
+ *  reorders; the menu unpins. Both modifiers are threaded from the parent
  *  because the reorder scope is bound to the ReorderableItem. */
 @Composable
 private fun AgentLoopRow(
@@ -380,6 +385,7 @@ private fun AgentLoopRow(
     reorderModifier: Modifier = Modifier,
     accessibilityModifier: Modifier = Modifier,
 ) {
+    var showMenu by remember { mutableStateOf(false) }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -418,16 +424,32 @@ private fun AgentLoopRow(
                 )
             }
         }
-        IconButton(
-            onClick = onRemove,
-            modifier = Modifier.size(36.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Default.Close,
-                contentDescription = stringResource(R.string.agent_loop_section_remove),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(18.dp),
-            )
+        Box {
+            IconButton(
+                onClick = { showMenu = true },
+                modifier = Modifier.size(36.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.MoreVert,
+                    contentDescription = stringResource(R.string.settings_action_more_options),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            MinisMenu(
+                expanded = showMenu,
+                onDismissRequest = { showMenu = false },
+            ) {
+                DropdownMenuItem(
+                    text = {
+                        Text(stringResource(R.string.agent_loop_section_remove), color = MaterialTheme.colorScheme.error)
+                    },
+                    onClick = {
+                        showMenu = false
+                        onRemove()
+                    },
+                )
+            }
         }
     }
 }

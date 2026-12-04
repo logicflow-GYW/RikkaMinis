@@ -6,20 +6,12 @@ import org.junit.Test
 import java.io.File
 
 /**
- * [ui-redundant-arrows-1204] Source-shape wiring for the six settings rows whose
- * trailing `>` was decoration, not navigation.
+ * [settings-consistency-1204] Source-shape contracts for arrow-free ordinary
+ * settings rows. Both navigation and in-place actions follow the public default;
+ * each original tap / independent Switch or refresh callback must survive.
  *
- * `SettingsRow` derives `showChevron` from `onClick != null` (SettingsComponents
- * `.kt`), so every actionable row used to sprout a `>` whether it opened a page,
- * a sheet, or ran an action in place. This batch turns the arrow off on exactly
- * six rows and keeps everything else: the row click, the independent Switch /
- * refresh touch targets, and the rows that ARE real navigation.
- *
- * A source-shape arm fails loudly when the file is missing or the anchor is gone
- * — a `?: return` would make every arm green forever, which is the failure mode
- * this file exists to prevent. These arms prove WIRING only; Compose rendering,
- * touch-target geometry and dark-mode/large-font layout are verified on device
- * by the integrator, not here.
+ * These arms prove WIRING only; Compose rendering and touch geometry require
+ * a device. A missing source or anchor is a hard failure, never a skipped test.
  */
 class RedundantChevronWiringTest {
 
@@ -160,44 +152,39 @@ class RedundantChevronWiringTest {
         assertTrue("shizuku row: keeps the re-entry guard", block.contains("if (unrestricting) return@SettingsRow"))
     }
 
-    // ─── rows that must KEEP their arrow (real navigation) ─────────────────
+    // Navigation stays callable without a decorative arrow.
 
     @Test
-    fun `provider connection row keeps its navigation chevron`() {
+    fun `provider connection row drops its chevron and keeps navigation`() {
         val block = rowAround(
             requireSource("$settingsDir/ProviderDetailScreen.kt"),
             "onClick = onConnectionClick,",
         )
-        assertTrue("connection row: chevron kept", block.contains("showChevron = true"))
-        assertFalse("connection row: must not be turned off", block.contains("showChevron = false"))
+        assertTrue("connection row: chevron off", block.contains("showChevron = false"))
+        assertTrue("connection row: still navigates", block.contains("onClick = onConnectionClick"))
     }
 
     @Test
-    fun `manual restricted settings row keeps its chevron`() {
-        val code = requireSource("$settingsDir/SystemPermissionsScreen.kt")
-        val block = rowAround(code, "R.string.system_permissions_a11y_restricted_manual)")
-        assertFalse("manual row: chevron must stay (opens App info)", block.contains("showChevron = false"))
+    fun `manual restricted settings row uses arrow-free default and keeps navigation`() {
+        val block = rowAround(requireSource("$settingsDir/SystemPermissionsScreen.kt"),
+            "R.string.system_permissions_a11y_restricted_manual)")
+        assertFalse(block.contains("showChevron = true"))
+        assertTrue(requireSource("$settingsDir/SettingsComponents.kt").contains("showChevron: Boolean = false"))
         assertTrue("manual row: still opens app details", block.contains("openAppDetailsSettings"))
     }
 
     @Test
-    fun `backup remote target row keeps its chevron`() {
-        val code = requireSource("$settingsDir/BackupSettingsScreen.kt")
-        val block = rowAround(code, "null else openAutoRemoteList,")
-        assertFalse("remote row: chevron must stay (opens the target list)", block.contains("showChevron = false"))
+    fun `backup remote target row uses arrow-free default and keeps navigation`() {
+        val block = rowAround(requireSource("$settingsDir/BackupSettingsScreen.kt"), "null else openAutoRemoteList,")
+        assertFalse(block.contains("showChevron = true"))
+        assertTrue(requireSource("$settingsDir/SettingsComponents.kt").contains("showChevron: Boolean = false"))
         assertTrue("remote row: still opens the list", block.contains("openAutoRemoteList"))
     }
 
     @Test
-    fun `skill detail file rows keep their arrow`() {
+    fun `skill detail file rows drop decoration and keep file tap`() {
         val code = requireSource("$settingsDir/SkillsManagementScreen.kt")
-        assertTrue(
-            "skill detail file list: row arrow must survive the list-row cleanup",
-            code.contains("Icons.AutoMirrored.Filled.KeyboardArrowRight"),
-        )
-        assertTrue(
-            "skill detail file list: file tap still wired",
-            code.contains("onFileClick(skill.id, relativePath)"),
-        )
+        assertFalse("skill file decoration removed", code.contains("Icons.AutoMirrored.Filled.KeyboardArrowRight"))
+        assertTrue("file tap still wired", code.contains("onFileClick(skill.id, relativePath)"))
     }
 }

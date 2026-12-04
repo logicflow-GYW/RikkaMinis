@@ -99,6 +99,21 @@ class AgentLoopMemberRowWiringTest {
         )
     }
 
+    @Test
+    fun `group and entry use one menu row without changing pin callbacks`() {
+        val code = requireSource(screenRel)
+        assertTrue(code.contains("onRemove = { providerRepository.removeAgentLoopGroup(group.id) }"))
+        assertTrue(code.contains("onRemove = { providerRepository.removeAgentLoopEntry(entry.id) }"))
+        val row = code.substringAfter("private fun AgentLoopRow(")
+        assertTrue(row.contains("Icons.Default.MoreVert"))
+        assertTrue(row.contains("MinisMenu("))
+        assertTrue(row.contains("R.string.agent_loop_section_remove"))
+        assertTrue(row.contains(".then(reorderModifier)"))
+        assertTrue(row.contains(".then(accessibilityModifier)"))
+        assertTrue(!row.contains("Icons.Default.Close"))
+        assertTrue(!row.contains("onClick = onRemove"))
+    }
+
     /**
      * Provider ids are long (`custom_model_tokenpony_deepseek_v4_1_flash`). The
      * row is a drag target, so a wrapping secondary line would change row

@@ -1027,6 +1027,9 @@ fun BackupSettingsScreen(
                     title = stringResource(R.string.auto_backup_local),
                     icon = Icons.Filled.Restore,
                     onClick = { autoBackupsExpanded = !autoBackupsExpanded },
+                    showChevron = false,
+                    modifier = Modifier.settingsExpansionState(autoBackupsExpanded),
+                    trailing = { SettingsExpansionIndicator(expanded = autoBackupsExpanded) },
                     showDivider = autoBackupsExpanded,
                 )
                 if (autoBackupsExpanded) {
@@ -1334,6 +1337,9 @@ fun BackupSettingsScreen(
                 title = stringResource(R.string.backup_snapshot_section_title),
                 icon = Icons.Filled.Restore,
                 onClick = { snapshotsExpanded = !snapshotsExpanded },
+                showChevron = false,
+                modifier = Modifier.settingsExpansionState(snapshotsExpanded),
+                trailing = { SettingsExpansionIndicator(expanded = snapshotsExpanded) },
                 showDivider = snapshotsExpanded,
             )
             if (snapshotsExpanded) {

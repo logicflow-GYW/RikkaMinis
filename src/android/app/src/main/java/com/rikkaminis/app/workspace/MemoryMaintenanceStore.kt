@@ -22,13 +22,18 @@ object MemoryMaintenanceStore {
 
     const val FILE_NAME = "memory-maintenance.json"
 
-    private const val SCHEMA = 1
+    private const val SCHEMA = 2
 
-    /** Parsed form of the state file. */
+    enum class Health { MISSING, VALID, CORRUPT, UNSUPPORTED }
     data class Snapshot(
         val schema: Int = SCHEMA,
         val state: MemoryMaintenanceModel.State = MemoryMaintenanceModel.State(),
+        val health: Health = Health.VALID,
+        val reason: String = "",
+        val migrated: Boolean = false,
     )
+
+    fun inspect(raw: String?): Snapshot = if (raw == null) Snapshot(health = Health.MISSING) else decode(raw)
 
     fun encode(state: MemoryMaintenanceModel.State): String {
         val root = org.json.JSONObject()
@@ -45,6 +50,19 @@ object MemoryMaintenanceStore {
         root.put("lastStatus", state.lastStatus)
         root.put("lastError", state.lastError)
         root.put("lastPublishAtMs", state.lastPublishAtMs)
+        root.put("consentRevision", state.consentRevision)
+        root.put("routeRevision", state.routeRevision)
+        root.put("phase", state.phase)
+        root.put("storageHealth", state.storageHealth)
+        root.put("lastActualEntryId", state.lastActualEntryId)
+        root.put("lastCheckedAtMs", state.lastCheckedAtMs)
+        root.put("parked", org.json.JSONArray().apply {
+            state.parked.forEach { p -> put(org.json.JSONObject().apply {
+                put("sourceName", p.sourceName); put("sourceHash", p.sourceHash); put("reason", p.reason)
+                put("policyVersion", p.policyVersion); put("routeRevision", p.routeRevision)
+                put("releaseOnRouteChange", p.releaseOnRouteChange)
+            }) }
+        })
         if (state.parkedHashes.isNotEmpty()) {
             val parked = org.json.JSONObject()
             for ((k, v) in state.parkedHashes) parked.put(k, v)
@@ -57,6 +75,11 @@ object MemoryMaintenanceStore {
                     put("name", s.name)
                     s.publishedHash?.let { put("publishedHash", it) }
                     s.observedHash?.let { put("observedHash", it) }
+                    s.versionHash?.let { put("versionHash", it) }
+                    put("disposition", s.disposition)
+                    s.attemptId?.let { put("attemptId", it) }
+                    put("acceptedCount", s.acceptedCount); put("rejectedCount", s.rejectedCount)
+                    put("reasons", org.json.JSONArray(s.reasons))
                 },
             )
         }
@@ -69,6 +92,9 @@ object MemoryMaintenanceStore {
                 put("leaseUntilMs", c.leaseUntilMs)
                 put("attempt", c.attempt)
                 put("modelEntryId", c.modelEntryId)
+                put("attemptId", c.attemptId)
+                put("consentRevision", c.consentRevision); put("routeRevision", c.routeRevision)
+                put("attemptedEntryIds", org.json.JSONArray(c.attemptedEntryIds))
                 // [premerge-1203-c] The claim's configuration snapshot has to
                 // survive a restart: the batch may be resumed by a new process
                 // (the loop is re-created on every resume), and a fence that
@@ -86,17 +112,18 @@ object MemoryMaintenanceStore {
         return root.toString()
     }
 
-    /**
-     * Decode [raw]. A file that cannot be parsed yields [Snapshot] with the
-     * default state — the loop then re-observes every log from scratch
-     * (idempotent: unchanged logs simply compare equal to their own hash and
-     * the first scan publishes coverage for them). This is deliberately NOT an
-     * error state: a corrupt bookkeeping file must not block maintenance, and
-     * it holds nothing that cannot be recomputed.
-     */
+    /** Bad/unknown ledgers are not fresh installs and may not spend. */
     fun decode(raw: String): Snapshot {
-        if (raw.isBlank()) return Snapshot()
-        val root = runCatching { org.json.JSONObject(raw) }.getOrNull() ?: return Snapshot()
+        if (raw.isBlank()) return Snapshot(health = Health.CORRUPT, reason = "empty state file")
+        val root = runCatching { org.json.JSONObject(raw) }.getOrNull()
+            ?: return Snapshot(health = Health.CORRUPT, reason = "invalid state JSON")
+        val schema = root.optInt("schema", -1)
+        if (schema !in 1..SCHEMA) return Snapshot(schema = schema, health = Health.UNSUPPORTED, reason = "unsupported state schema")
+        if ((root.has("callsToday") && root.opt("callsToday") !is Number) ||
+            (root.has("callsDay") && root.opt("callsDay") !is String) ||
+            root.optInt("callsToday") < 0 || root.optLong("generation") < 0 ||
+            (schema == SCHEMA && (!root.has("callsToday") || !root.has("callsDay") || !root.has("sources")))
+        ) return Snapshot(schema = schema, health = Health.CORRUPT, reason = "invalid budget/state fields")
         val fallbacks = root.optJSONArray("fallbackEntryIds")?.let { a ->
             (0 until a.length()).mapNotNull { a.optString(it).takeIf { s -> s.isNotBlank() } }
         }.orEmpty()
@@ -109,6 +136,13 @@ object MemoryMaintenanceStore {
                     name = name,
                     publishedHash = o.optString("publishedHash").takeIf { it.isNotBlank() },
                     observedHash = o.optString("observedHash").takeIf { it.isNotBlank() },
+                    versionHash = o.optString("versionHash").takeIf { it.isNotBlank() },
+                    disposition = o.optString("disposition").ifBlank {
+                        if (o.optString("publishedHash").isNotBlank()) "legacy_covered" else "pending"
+                    },
+                    attemptId = o.optString("attemptId").takeIf { it.isNotBlank() },
+                    acceptedCount = o.optInt("acceptedCount"), rejectedCount = o.optInt("rejectedCount"),
+                    reasons = o.optJSONArray("reasons")?.let { r -> (0 until r.length()).map { r.optString(it) } }.orEmpty(),
                 )
             }
         }.orEmpty()
@@ -134,6 +168,11 @@ object MemoryMaintenanceStore {
                     leaseUntilMs = o.optLong("leaseUntilMs"),
                     attempt = o.optInt("attempt", 1),
                     modelEntryId = o.optString("modelEntryId"),
+                    attemptId = o.optString("attemptId"),
+                    consentRevision = o.optLong("consentRevision"), routeRevision = o.optLong("routeRevision"),
+                    attemptedEntryIds = o.optJSONArray("attemptedEntryIds")?.let { a ->
+                        (0 until a.length()).map { a.optString(it) }
+                    }.orEmpty(),
                     primaryEntryId = o.optString("primaryEntryId"),
                     fallbackEntryIds = o.optJSONArray("fallbackEntryIds")?.let { a ->
                         (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() }
@@ -165,8 +204,28 @@ object MemoryMaintenanceStore {
             lastError = root.optString("lastError"),
             lastPublishAtMs = root.optLong("lastPublishAtMs"),
             parkedHashes = parkedHashes,
+            parked = root.optJSONArray("parked")?.let { a ->
+                (0 until a.length()).mapNotNull { i -> a.optJSONObject(i)?.let { p ->
+                    MemoryMaintenanceModel.Parked(
+                        p.optString("sourceName"), p.optString("sourceHash"), p.optString("reason"),
+                        p.optInt("policyVersion", 0), p.optLong("routeRevision"), p.optBoolean("releaseOnRouteChange"),
+                    )
+                } }
+            } ?: parkedHashes.map { (name, hash) ->
+                MemoryMaintenanceModel.Parked(name, hash, "legacy reason unknown", policyVersion = 0)
+            },
+            consentRevision = root.optLong("consentRevision"), routeRevision = root.optLong("routeRevision"),
+            phase = root.optString("phase").ifBlank { if (claim != null) "outcome_unknown" else "idle" },
+            // Persisted, not recomputed: "corrupt" is a statement about the
+            // ROLLUP document, which the state file cannot re-derive. Writing a
+            // constant here silently healed the flag on the next read and
+            // reopened the spend gate the corrupt cycle had closed (F-B1).
+            storageHealth = root.optString("storageHealth").ifBlank { "valid" },
+            lastActualEntryId = root.optString("lastActualEntryId"),
+            lastCheckedAtMs = root.optLong("lastCheckedAtMs"),
         )
-        return Snapshot(schema = root.optInt("schema", SCHEMA), state = state)
+        if (root.has("claim") && claim == null) return Snapshot(schema = schema, health = Health.CORRUPT, reason = "invalid in-flight claim")
+        return Snapshot(schema = SCHEMA, state = state, migrated = schema == 1)
     }
 
     /**
@@ -184,25 +243,17 @@ object MemoryMaintenanceStore {
      * Compose.
      */
     data class ModelConfig(val primaryEntryId: String, val fallbackEntryIds: List<String>) {
-        fun toState(state: MemoryMaintenanceModel.State): MemoryMaintenanceModel.State =
-            state.copy(
-                primaryEntryId = primaryEntryId,
-                fallbackEntryIds = fallbackEntryIds.distinct().filter { it != primaryEntryId },
-                // [fix after CI run 47047997827] A parked batch is parked for
-                // the model that failed. Changing the model (or the consent
-                // switch) is exactly the user action the parking message asks
-                // for, so it must also release the parked snapshot — otherwise
-                // picking a working model would leave the loop sitting on a
-                // batch that can never be attempted again.
-                parkedHashes = if (
-                    state.primaryEntryId == primaryEntryId &&
-                    state.fallbackEntryIds == fallbackEntryIds
-                ) {
-                    state.parkedHashes
-                } else {
-                    emptyMap()
-                },
+        fun toState(state: MemoryMaintenanceModel.State): MemoryMaintenanceModel.State {
+            val fallbacks = fallbackEntryIds.distinct().filter { it != primaryEntryId }
+            val changed = state.primaryEntryId != primaryEntryId || state.fallbackEntryIds != fallbacks
+            val released = state.parked.filter { changed && it.releaseOnRouteChange }.map { it.sourceName }.toSet()
+            return state.copy(
+                primaryEntryId = primaryEntryId, fallbackEntryIds = fallbacks,
+                routeRevision = state.routeRevision + if (changed) 1 else 0,
+                parkedHashes = state.parkedHashes - released,
+                parked = state.parked.filterNot { it.sourceName in released },
             )
+        }
     }
 
     /**

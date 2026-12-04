@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_action_more_options">更多选项</string>
+    <string name="settings_state_expanded">已展开</string>
+    <string name="settings_state_collapsed">已收起</string>
+</resources>

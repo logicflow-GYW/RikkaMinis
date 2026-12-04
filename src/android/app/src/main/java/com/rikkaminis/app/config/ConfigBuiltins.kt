@@ -137,6 +137,18 @@ internal object ConfigBuiltins {
                 defaultValue = true,
             )
         )
+        r.register(
+            ReadOnlyField(
+                path = "memory.maintenanceStatus",
+                displayName = "Memory maintenance status",
+                description = "Read-only foreground coordinator snapshot, shared with Settings. No model calls, repairs or configuration changes. Semantic index freshness is separate and unknown.",
+                valueSchema = ConfigSchema.Json,
+                reader = {
+                    ConfigValue.decode(com.rikkaminis.app.workspace.MemoryMaintenanceHost.snapshot().toJson().toString())
+                        ?: ConfigValue.Null
+                },
+            )
+        )
     }
 
     // -- Runtime / agent knobs --

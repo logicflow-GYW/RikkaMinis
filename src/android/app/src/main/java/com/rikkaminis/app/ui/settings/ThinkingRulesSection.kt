@@ -1,6 +1,7 @@
 package com.rikkaminis.app.ui.settings
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -10,9 +11,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.IconButton
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -32,6 +34,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.rikkaminis.app.R
+import com.rikkaminis.app.ui.components.MinisMenu
 import com.rikkaminis.app.data.model.ModelEntry
 import com.rikkaminis.app.data.model.ProviderInstance
 import com.rikkaminis.app.data.repository.ProviderRepository
@@ -238,13 +241,8 @@ fun ThinkingRulesSection(
             iconColor = MaterialTheme.colorScheme.onSurfaceVariant,
             onClick = { defaultsExpanded = !defaultsExpanded },
             showChevron = false,
-            trailing = {
-                Icon(
-                    if (defaultsExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.ArrowDropDown,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            },
+            modifier = Modifier.settingsExpansionState(defaultsExpanded),
+            trailing = { SettingsExpansionIndicator(expanded = defaultsExpanded) },
             showDivider = defaultsExpanded || customRules.isNotEmpty(),
         )
         if (defaultsExpanded) {
@@ -361,6 +359,7 @@ private fun ThinkingRuleRow(
     onDelete: (() -> Unit)? = null,
     showDivider: Boolean = true,
 ) {
+    var showMenu by remember { mutableStateOf(false) }
     Column {
         Row(
             modifier = modifier
@@ -394,13 +393,24 @@ private fun ThinkingRuleRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (onDelete != null) {
-                Text(
-                    text = stringResource(R.string.common_delete),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.clickable(onClick = onDelete).padding(horizontal = 4.dp),
-                )
+            if (!locked && onDelete != null) {
+                Box {
+                    IconButton(onClick = { showMenu = true }) {
+                        Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.settings_action_more_options))
+                    }
+                    MinisMenu(
+                        expanded = showMenu,
+                        onDismissRequest = { showMenu = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.error) },
+                            onClick = {
+                                showMenu = false
+                                onDelete()
+                            },
+                        )
+                    }
+                }
             }
         }
         if (showDivider) SettingsRowInsetDivider()

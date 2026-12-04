@@ -76,16 +76,71 @@ object MemoryRollupDocument {
     /** Date shape accepted inside the ledger block. */
     private val DATE_LINE = Regex("""^\d{4}-\d{2}-\d{2}$""")
 
+    /** Private machine block, never part of the injectable rule body. */
+    const val VERSIONS_OPEN = "<!-- memory-rollup:versions-v1"
+
+    /** A document commit is the durable publication checkpoint, not an approval. */
+    data class VersionCommit(
+        val attemptId: String,
+        val generation: Long,
+        val committedAtMs: Long,
+        val sourceHashes: Map<String, String>,
+        val disposition: String,
+        val acceptedCount: Int = 0,
+        val rejectedCount: Int = 0,
+        val reasons: List<String> = emptyList(),
+        /** JSON provenance stays private to the parser, outside [injectableBody]. */
+        val provenance: String = "[]",
+    )
+
+    data class VersionDecision(
+        val disposition: String,
+        val exactHash: String? = null,
+        val attemptId: String? = null,
+        val acceptedCount: Int? = null,
+        val rejectedCount: Int? = null,
+    ) {
+        val complete: Boolean get() = disposition == "published" || disposition == "checked_no_rules"
+        val maySendAutomatically: Boolean get() = disposition == "pending"
+    }
+
     /**
-     * The two halves of the file.
-     *
-     * [ledgerDates] are the daily-log dates this file claims to have covered,
-     * in file order, de-duplicated. [body] is everything else — the rules
-     * sections, still carrying their headings and comments.
+     * Exact versions win over ALL old date headings/ledger lines. Any new record
+     * for this name prevents a mismatching hash from falling back to legacy.
+     * A legacy date has no historical hash; do not manufacture one here.
+     */
+    fun versionDecision(raw: String, sourceName: String, sourceHash: String): VersionDecision {
+        val parsed = parse(raw)
+        if (!parsed.versionsHealthy) return VersionDecision("unknown")
+        val versions = parsed.commits.filter { sourceName in it.sourceHashes }
+        val exact = versions.lastOrNull { it.sourceHashes[sourceName] == sourceHash }
+        if (exact != null) return VersionDecision(
+            exact.disposition, sourceHash, exact.attemptId, exact.acceptedCount, exact.rejectedCount,
+        )
+        if (versions.isNotEmpty()) return VersionDecision("pending")
+        return VersionDecision(
+            if (sourceName.removeSuffix(".md") in parsed.ledgerDates) "legacy_covered" else "pending",
+        )
+    }
+
+    /**
+     * [ledgerDates] retains date-only history; [commits] is the version protocol.
+     * They must never be unioned into a claim of exact completion.
      */
     data class Parsed(
         val ledgerDates: List<String>,
         val body: String,
+        val commits: List<VersionCommit> = emptyList(),
+        /**
+         * False when the version block exists but could not be decoded.
+         *
+         * [parse] is also on the PROMPT path ([MemoryRollupEngine.isRollupCandidate]),
+         * so it must never throw: a chat turn must not fail because the ledger
+         * is damaged. Instead the caller learns the ledger is unusable, which
+         * [versionDecision] turns into "unknown, do not send" — the honest
+         * answer, and the one that cannot buy a paid request.
+         */
+        val versionsHealthy: Boolean = true,
     )
 
     // ── Parsing ──────────────────────────────────────────────────────────
@@ -103,11 +158,32 @@ object MemoryRollupDocument {
     fun parse(raw: String): Parsed {
         if (raw.isBlank()) return Parsed(emptyList(), "")
         val dates = LinkedHashSet<String>()
+        val commits = ArrayList<VersionCommit>()
+        var healthy = true
         val body = StringBuilder()
         val lines = raw.split('\n')
         var idx = 0
         while (idx < lines.size) {
             val trimmed = lines[idx].trim()
+            if (trimmed == VERSIONS_OPEN) {
+                idx++
+                val json = StringBuilder()
+                while (idx < lines.size && lines[idx].trim() != COMMENT_CLOSE) {
+                    json.append(lines[idx++]).append('\n')
+                }
+                if (idx >= lines.size) {
+                    // An unterminated block is damage, not a rule: report it and
+                    // keep whatever coverage the rest of the file still proves.
+                    return Parsed(dates.toList(), body.toString().removeSuffix("\n"), commits, false)
+                }
+                val decoded = runCatching {
+                    val array = org.json.JSONArray(json.toString())
+                    (0 until array.length()).map { decodeCommit(array.getJSONObject(it)) }
+                }
+                if (decoded.isSuccess) commits.addAll(decoded.getOrThrow()) else healthy = false
+                idx++
+                continue
+            }
             if (isLedgerOpen(trimmed)) {
                 // Consume the ledger block; its date lines join the coverage.
                 idx++
@@ -129,7 +205,28 @@ object MemoryRollupDocument {
             idx++
         }
         // `split` leaves a trailing "" for a file ending in a newline.
-        return Parsed(dates.toList(), body.toString().removeSuffix("\n"))
+        return Parsed(dates.toList(), body.toString().removeSuffix("\n"), commits, healthy)
+    }
+
+    private fun decodeCommit(o: org.json.JSONObject): VersionCommit {
+        val hashes = o.getJSONObject("sourceHashes")
+        val map = hashes.keys().asSequence().associateWith { hashes.getString(it) }
+        require(map.isNotEmpty() && map.values.all { it.isNotBlank() }) { "invalid source versions" }
+        val disposition = o.getString("disposition")
+        require(disposition in setOf("published", "checked_no_rules", "partial", "invalid_output", "blocked", "outcome_unknown"))
+        return VersionCommit(
+            o.getString("attemptId"), o.getLong("generation"), o.getLong("committedAtMs"), map,
+            disposition, o.optInt("acceptedCount"), o.optInt("rejectedCount"),
+            o.optJSONArray("reasons")?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty(),
+            o.optJSONArray("provenance")?.toString() ?: "[]",
+        )
+    }
+
+    private fun encodeCommit(c: VersionCommit): org.json.JSONObject = org.json.JSONObject().apply {
+        put("attemptId", c.attemptId); put("generation", c.generation); put("committedAtMs", c.committedAtMs)
+        put("sourceHashes", org.json.JSONObject(c.sourceHashes)); put("disposition", c.disposition)
+        put("acceptedCount", c.acceptedCount); put("rejectedCount", c.rejectedCount)
+        put("reasons", org.json.JSONArray(c.reasons)); put("provenance", org.json.JSONArray(c.provenance))
     }
 
     private fun isLedgerOpen(trimmed: String): Boolean =
@@ -192,8 +289,16 @@ object MemoryRollupDocument {
      * section (see [MemoryRollupEngine.buildRollupText]); it is stored verbatim
      * so a rollback is "write the previous bytes back".
      */
-    fun render(ledgerDates: List<String>, rulesBody: String): String {
+    fun render(ledgerDates: List<String>, rulesBody: String, commits: List<VersionCommit> = emptyList()): String {
         val sb = StringBuilder()
+        if (commits.isNotEmpty()) {
+            val json = org.json.JSONArray()
+            commits.forEach { json.put(encodeCommit(it)) }
+            // JSON is one line; escaping < prevents source quotes closing the HTML block.
+            sb.append(VERSIONS_OPEN).append('\n')
+                .append(json.toString().replace("<", "\\u003c")).append('\n')
+                .append(COMMENT_CLOSE).append("\n\n")
+        }
         val distinct = ledgerDates.distinct()
         if (distinct.isNotEmpty()) {
             sb.append(LEDGER_OPEN).append('\n')
@@ -216,6 +321,29 @@ object MemoryRollupDocument {
     fun withCoverage(raw: String, dateStr: String): String {
         val parsed = parse(raw)
         if (dateStr in parsed.ledgerDates) return raw
-        return render(parsed.ledgerDates + dateStr, parsed.body)
+        return render(parsed.ledgerDates + dateStr, parsed.body, parsed.commits)
+    }
+
+    /**
+     * Commit and rules are replaced atomically in ONE file; replay is a no-op.
+     *
+     * A COMPLETE disposition (published / checked_no_rules) also advances the
+     * legacy date ledger: every existing reader — the manual tool's
+     * `hasRollupForDate`, the prompt-side size hint, backups — still asks
+     * "is this date done?" by date. A partial or invalid answer must NOT add
+     * the date (that would read as full coverage); its exact record lives in
+     * the version block, which wins over any date for the new readers.
+     */
+    fun withCommit(raw: String, commit: VersionCommit, section: String): String {
+        val p = parse(raw)
+        if (p.commits.any { it.attemptId == commit.attemptId }) return raw
+        val body = (p.body.trimEnd() + "\n\n" + section.trimEnd()).trim()
+        val complete = commit.disposition == "published" || commit.disposition == "checked_no_rules"
+        val dates = if (complete) {
+            (p.ledgerDates + commit.sourceHashes.keys.map { it.removeSuffix(".md") }).distinct()
+        } else {
+            p.ledgerDates
+        }
+        return render(dates, body, p.commits + commit)
     }
 }

@@ -399,7 +399,7 @@ fun AppearanceScreen(
                 title = stringResource(R.string.appearance_section_chat_menu),
                 subtitle = stringResource(R.string.appearance_chat_menu_summary),
                 onClick = onChatMenuClick,
-                showChevron = true,
+                showChevron = false,
                 showDivider = false,
             )
         }

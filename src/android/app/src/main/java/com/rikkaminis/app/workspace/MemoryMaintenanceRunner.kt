@@ -57,6 +57,11 @@ class MemoryMaintenanceRunner(
      * persisted state, which is the old, conservative behaviour.
      */
     private val liveConsentEnabled: () -> Boolean? = { null },
+    private val liveConfiguration: () -> MemoryMaintenanceModel.Configuration? = { null },
+    /** Host saves the answer BEFORE its first cancellable usage-record await. */
+    private val modelCallWithReceipt: (suspend (
+        String, String, String, (ModelOutcome.Answer) -> Unit,
+    ) -> ModelOutcome)? = null,
 ) {
     companion object {
         private const val TAG = "MemoryMaintenance"
@@ -80,6 +85,14 @@ class MemoryMaintenanceRunner(
          * make a log that legitimately fits look oversized.
          */
         private const val PROMPT_ENVELOPE_BYTES = 4096
+
+        /**
+         * [parked-reason-1204] Shown when a parked batch itself carries no
+         * reason (a state file written by an older build). Never blank:
+         * "failed (—)" is the display this fixes.
+         */
+        private const val PARKED_WITHOUT_REASON =
+            "a batch is parked because its source could not be sent; edit that daily log to retry"
     }
 
     /** Outcome of one model call, as the runner needs to see it. */
@@ -91,7 +104,16 @@ class MemoryMaintenanceRunner(
          *   `not_json` would blame the parser for a budget problem, so the
          *   runner reports this as `output_ceiling` instead.
          */
-        data class Answer(val text: String, val truncated: Boolean = false) : ModelOutcome()
+        data class Answer(
+            val text: String,
+            val truncated: Boolean = false,
+            val stopReason: String = "",
+            val actualEntryId: String = "",
+            val actualModelId: String = "",
+            val usageJson: String = "",
+            /** attempted_or_unknown is honest: the DAO insert has no crash-dedup key. */
+            val usageLedger: String = "not_available",
+        ) : ModelOutcome()
         data class Failed(val code: String, val message: String) : ModelOutcome()
 
         /** The configured entry no longer resolves — do not try it again. */
@@ -108,27 +130,64 @@ class MemoryMaintenanceRunner(
 
     // ── state file ───────────────────────────────────────────────────────
 
+    private val receipts = MemoryMaintenanceReceiptStore(
+        File(requireNotNull(stateFile.parentFile), MemoryMaintenanceReceiptStore.DIRECTORY), atomicWrite, readText,
+    )
+
+    fun inspectState(): MemoryMaintenanceStore.Snapshot = try {
+        MemoryMaintenanceStore.inspect(if (stateFile.exists()) readText(stateFile) else null)
+    } catch (_: Exception) {
+        MemoryMaintenanceStore.Snapshot(health = MemoryMaintenanceStore.Health.CORRUPT, reason = "state unreadable")
+    }
+
     fun loadState(): MemoryMaintenanceModel.State {
-        if (!stateFile.exists()) return MemoryMaintenanceModel.State()
-        val raw = readText(stateFile)
-        // [gpt62-memory-1204 / M-05] A file that EXISTS but is empty is not a
-        // fresh install — it is a truncated/corrupt ledger, and the two used to
-        // be indistinguishable: both silently produced a default state, which
-        // then had the coverage table, the call budget and any live claim
-        // overwritten by `syncConfig` and re-billed every old log. "Never
-        // created" is answered by the exists() check above; everything below
-        // this line is a state that must be readable. Fail closed like the
-        // corrupt-JSON arm (which throws) instead of resetting the books.
-        if (raw.isBlank()) {
-            throw java.io.IOException(
-                "${MemoryMaintenanceStore.FILE_NAME} exists but is empty — " +
-                    "refusing to reset the maintenance ledger",
-            )
+        val inspected = inspectState()
+        if (inspected.health != MemoryMaintenanceStore.Health.VALID && inspected.health != MemoryMaintenanceStore.Health.MISSING) {
+            throw java.io.IOException("${MemoryMaintenanceStore.FILE_NAME}: ${inspected.health} — ${inspected.reason}; refusing ledger reset")
         }
-        // Corrupt JSON is not "no ledger": resetting it would reset consent,
-        // model choice and the spend budget. Never repair user state implicitly.
-        org.json.JSONObject(raw)
-        return MemoryMaintenanceStore.decode(raw).state
+        return inspected.state
+    }
+
+    /** Pure read surface for D/UI/CLI. Never normalizes or writes the ledger. */
+    fun snapshot(): MemoryMaintenanceSnapshot {
+        val inspected = inspectState()
+        if (inspected.health != MemoryMaintenanceStore.Health.VALID && inspected.health != MemoryMaintenanceStore.Health.MISSING) {
+            return MemoryMaintenanceSnapshot("unknown", inspected.health.name.lowercase(), emptyList(),
+                null, null, null, null, null, null, null, null, null, null, null,
+                inspected.reason, null, null, "unknown")
+        }
+        val state = inspected.state
+        return try {
+            val observations = observe()
+            val raw = documentText()
+            val projected = MemoryMaintenanceModel.applyDocument(state, observations, raw)
+            val sources = observations.map { o ->
+                val s = projected.sourceFor(o.name)
+                val disposition = if (MemoryMaintenanceModel.needsAutomaticSend(o, projected)) "pending"
+                    else if (projected.parkedHashes[o.name] == o.hash) s?.disposition?.takeUnless { it == "pending" } ?: "blocked"
+                    else s?.disposition ?: "unknown"
+                MemoryMaintenanceSnapshot.Source(o.name, o.hash, disposition, s?.acceptedCount, s?.rejectedCount,
+                    s?.reasons.orEmpty() + projected.parked.filter { it.sourceName == o.name && it.sourceHash == o.hash }.map { it.reason })
+            }
+            val pending = MemoryMaintenanceModel.pendingOf(observations, projected)
+            val due = if (!state.aiEnabled || !pending.hasWork) null else if (
+                pending.entries >= MemoryMaintenancePolicy.TRIGGER_ENTRIES || pending.bytes >= MemoryMaintenancePolicy.TRIGGER_BYTES
+            ) maxOf(clock(), state.nextAttemptAtMs) else maxOf(
+                (state.pendingSinceMs.takeIf { it > 0 } ?: clock()) + MemoryMaintenancePolicy.MAX_WAIT_MS, state.nextAttemptAtMs)
+            val usage = try { receipts.openReceipts().firstOrNull()?.answer?.usageLedger ?: "unknown" } catch (_: Exception) { "unknown" }
+            MemoryMaintenanceSnapshot(state.phase, state.storageHealth, sources,
+                sources.count { it.disposition == "pending" }, sources.count { it.disposition == "partial" },
+                sources.count { it.disposition in setOf("blocked", "invalid_output", "outcome_unknown") },
+                due, state.nextAttemptAtMs.takeIf { it > 0 }, state.callsToday, state.callsDay,
+                (MemoryMaintenancePolicy.MAX_CALLS_PER_DAY - state.callsToday).coerceAtLeast(0),
+                state.primaryEntryId, state.fallbackEntryIds.size, state.lastActualEntryId,
+                state.lastError, state.lastCheckedAtMs.takeIf { it > 0 }, state.lastPublishAtMs.takeIf { it > 0 }, usage)
+        } catch (_: Exception) {
+            MemoryMaintenanceSnapshot("unknown", "unreadable", emptyList(), null, null, null,
+                null, null, state.callsToday, state.callsDay, null, state.primaryEntryId,
+                state.fallbackEntryIds.size, state.lastActualEntryId, "memory/receipt observation unreadable",
+                null, null, "unknown")
+        }
     }
 
     /** Every state transition commits atomically; an error stops the cycle. */
@@ -219,399 +278,431 @@ class MemoryMaintenanceRunner(
      * [runManual] takes the lock once and then needs to run this (a re-entrant
      * `lock.withLock` would deadlock a non-reentrant Mutex).
      */
-    private suspend fun runCycleLocked(): Outcome {
-        val now = clock()
-        val day = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(now))
-        var state = MemoryMaintenanceModel.rollDay(loadState(), day)
+    private fun documentText(): String = File(memoryDir, MemoryRollupEngine.ROLLUP_FILE).let {
+        if (it.exists()) readText(it) else ""
+    }
 
-        if (!state.aiEnabled) {
-            val next = state.copy(lastStatus = MemoryMaintenanceModel.STATUS_DISABLED)
-            saveState(next)
-            return Outcome(next.lastStatus)
-        }
-
-        // A claim whose lease expired belongs to a dead process; take it over
-        // rather than blocking maintenance forever.
-        if (state.claim != null && !MemoryMaintenanceStore.leaseAlive(state.claim, now)) {
-            log("taking over an expired claim (generation ${state.claim!!.generation})")
-            state = state.copy(claim = null)
+    private suspend fun runCycleLocked(manual: Boolean = false): Outcome {
+        var state = MemoryMaintenanceModel.rollDay(loadState(), day())
+        val raw = documentText()
+        val document = MemoryRollupDocument.parse(raw)
+        // The document is the commit point, so reconciliation is driven by the
+        // DOCUMENT, not by a surviving claim: a process that died after the
+        // file write and before the state write leaves no claim, and keying on
+        // one would strand a committed batch as "unknown" forever.
+        val committed = document.commits.lastOrNull { it.generation > state.generation }
+        if (committed != null) {
+            state = MemoryMaintenanceModel.afterCommit(state, committed)
             saveState(state)
         }
-
-        val observations = observe()
-        // [premerge-1203] The rollup FILE is a coverage authority too. Its
-        // ledger (or, for a legacy file, its `## Rollup <date>` headings) says
-        // which logs are already distilled; ignoring it made an upgrade
-        // re-bill every old log once. Seeding the state from the file is the
-        // only place that knowledge enters the loop, so it is done before any
-        // pending accounting.
-        state = MemoryMaintenanceModel.applyDocumentCoverage(state, observations, documentCoverage())
-        saveState(state)
-        // [premerge-1203] Park anything that can never fit one batch BEFORE the
-        // claim is formed. `takeBatch` refuses an oversized source, so without
-        // this the claim would silently be null ("nothing to claim") every
-        // cycle forever — a permanent, invisible stall with no reason shown.
-        val unsendable = pendingUnsendable(observations, state)
-        if (unsendable.isNotEmpty()) {
-            state = MemoryMaintenanceModel.parkUnsendable(
-                state, unsendable,
-                "not sent: ${unsendable.joinToString { it.name }} exceeds the " +
-                    "${MemoryMaintenancePolicy.BATCH_MAX_BYTES} byte batch cap",
-            )
-            saveState(state)
-            log("parked ${unsendable.size} source(s) over the batch byte cap")
+        val open = try { receipts.openReceipts() } catch (_: Exception) {
+            return storageBlocked(state, "private receipt store unreadable")
         }
-        val pending = MemoryMaintenanceModel.pendingOf(observations, state)
-
-
-        val trigger = MemoryMaintenancePolicy.decide(
-            enabled = state.aiEnabled,
-            pendingEntries = pending.entries,
-            pendingBytes = pending.bytes,
-            pendingSinceMs = if (state.pendingSinceMs == 0L) now else state.pendingSinceMs,
-            nowMs = now,
-            inFlight = state.claim != null,
-            nextAttemptAtMs = state.nextAttemptAtMs,
-            callsToday = state.callsToday,
-        )
-
-        // The pending clock starts the first time work exists; it is what makes
-        // "a quiet day still gets distilled" true.
-        if (pending.hasWork && state.pendingSinceMs == 0L) {
-            state = state.copy(pendingSinceMs = now)
-        } else if (!pending.hasWork && state.pendingSinceMs != 0L) {
-            state = state.copy(pendingSinceMs = 0L)
+        val observations = try { observe() } catch (_: Exception) {
+            return storageBlocked(state, "daily logs unreadable; nothing sent")
         }
-        // [fix after CI run 47047997827] A parked batch must not report as
-        // "nothing pending": the sources are still undistilled, they are just
-        // blocked. Reporting STATUS_NEVER here would tell the user (and the
-        // settings status row) that there is no work, which is the opposite of
-        // the truth and hides the reason the loop is quiet.
-        if (state.parkedHashes.isNotEmpty() && !pending.hasWork) {
-            val next = state.copy(lastStatus = MemoryMaintenanceModel.STATUS_FAILED)
-            saveState(next)
+        state = MemoryMaintenanceModel.applyDocument(state, observations, raw)
+        // F-B1: an unreadable version ledger is a HARD stop for this cycle. The
+        // model layer already marked every observed source blocked; this arm is
+        // the belt to that braces — the decision to spend must not depend on a
+        // per-source mapping staying complete as the code evolves. Nothing is
+        // sent, the document is not rewritten, and budget/park/claim are kept.
+        if (state.storageHealth == "corrupt") {
+            saveState(state.copy(phase = "blocked", lastStatus = MemoryMaintenanceModel.DISPOSITION_BLOCKED))
             return Outcome(
-                next.lastStatus,
-                "waiting for a source or model change: ${next.lastError}",
+                MemoryMaintenanceModel.DISPOSITION_BLOCKED,
+                MemoryMaintenanceModel.LEDGER_UNREADABLE_REASON,
             )
         }
-        val statusFor = statusOf(trigger)
-        if (trigger != MemoryMaintenancePolicy.Trigger.DUE) {
-            val next = state.copy(lastStatus = statusFor)
-            saveState(next)
-            return Outcome(statusFor, detail = pendingDetail(pending, trigger))
+        // A paid answer is resumable only while it still describes the CURRENT
+        // bytes. A stale receipt is retired here (never re-bought, its bytes
+        // marked blocked) and the cycle continues, so an edited log is new work
+        // in this same trigger instead of needing an extra wake-up.
+        val live: MemoryMaintenanceReceiptStore.Receipt? = run {
+            val byName = observations.associateBy { it.name }
+            for (r in open) {
+                val stale = r.claim.sourceHashes.any { (n, h) -> byName[n]?.hash != h }
+                if (!stale) {
+                    val s = r.claim.sourceHashes.entries.associate { (n, _) -> n to state.sourceFor(n) }
+                    val alreadyTerminal = s.values.all { it != null && it.disposition in setOf(
+                        MemoryMaintenanceModel.DISPOSITION_BLOCKED, MemoryMaintenanceModel.DISPOSITION_UNKNOWN,
+                    ) }
+                    val revalidatable = s.values.all {
+                        it != null && it.disposition == MemoryMaintenanceModel.DISPOSITION_INVALID &&
+                            r.policyVersion == MemoryMaintenanceModel.POLICY_VERSION
+                    }
+                    if (alreadyTerminal || (revalidatable && !manual)) {
+                        receipts.finish(r)
+                        continue
+                    }
+                    return@run r
+                }
+                val old = r.claim.sourceHashes
+                state = markDisposition(park(state, old, "source edited after the paid answer; that answer was not published",
+                    false), r.claim, MemoryMaintenanceModel.DISPOSITION_BLOCKED,
+                    listOf("source edited after the paid answer")).copy(claim = null)
+                saveState(state)
+                receipts.finish(r)
+            }
+            null
         }
-
-        // ── model selection ──
+        state.claim?.let { receipts.load(it.attemptId) }?.let { return resumeReceipt(it, 0) }
+        if (live != null) return resumeReceipt(live, 0)
+        if (state.claim != null) {
+            val c = state.claim!!
+            if (MemoryMaintenanceStore.leaseAlive(c, clock())) return Outcome(
+                MemoryMaintenanceModel.STATUS_RUNNING, "an in-flight attempt is awaiting its receipt; never re-purchased",
+            )
+            // A claim with attempts recorded is an interrupted paid call: the
+            // answer is unknown and must never be re-purchased automatically.
+            // Without attempts the process died before the atomic debit, so no
+            // call was admitted and the claim is simply released.
+            if (c.attemptedEntryIds.isNotEmpty()) {
+                return markUnknown(state, c, "outcome_unknown: attempt debited without a recoverable answer; no automatic re-purchase", 0)
+            }
+            state = state.copy(claim = null)
+        }
+        if (!state.aiEnabled || liveConsentEnabled() == false || liveConfiguration()?.enabled == false) {
+            saveState(state.copy(lastStatus = MemoryMaintenanceModel.STATUS_DISABLED, phase = "idle"))
+            return Outcome(MemoryMaintenanceModel.STATUS_DISABLED, "AI maintenance is off; enable it in Settings → Memory; a tool call cannot authorise outbound logs")
+        }
+        if (manual) {
+            // Only known route failures are manually releasable. An unknown paid
+            // call or an invalid paid answer is NOT a request for another bill.
+            val release = state.parked.filter { it.releaseOnRouteChange }.map { it.sourceName }.toSet()
+            state = state.copy(parkedHashes = state.parkedHashes - release,
+                parked = state.parked.filterNot { it.sourceName in release }, nextAttemptAtMs = 0)
+        }
+        val unsendable = observations.filter {
+            MemoryMaintenanceModel.needsAutomaticSend(it, state) &&
+                !MemoryMaintenancePolicy.fitsOneBatch(MemoryMaintenancePolicy.SourceSize(it.name, it.bytes, it.entries))
+        }
+        if (unsendable.isNotEmpty()) state = park(state, unsendable.associate { it.name to it.hash },
+            "source exceeds batch cap; no data sent", false)
+        val pending = MemoryMaintenanceModel.pendingOf(observations, state)
+        if (pending.hasWork && state.pendingSinceMs == 0L) state = state.copy(pendingSinceMs = clock())
+        val trigger = MemoryMaintenancePolicy.decide(state.aiEnabled, pending.entries, pending.bytes,
+            if (manual) clock() - MemoryMaintenancePolicy.MAX_WAIT_MS else state.pendingSinceMs,
+            clock(), false, if (manual) 0 else state.nextAttemptAtMs, state.callsToday)
+        saveState(state)
+        if (!pending.hasWork) {
+            val current = observations.mapNotNull { o -> state.sourceFor(o.name)?.takeIf {
+                it.versionHash == o.hash || it.observedHash == o.hash || it.publishedHash == o.hash
+            } }
+            // [parked-reason-1204] A successful publish clears `lastError` but
+            // deliberately keeps OTHER parked batches (afterPublish only
+            // releases the sources it claimed). Deriving the status from
+            // `parkedHashes` alone then wrote STATUS_FAILED with an EMPTY
+            // reason on every later idle cycle, and the screen said "last run
+            // failed (—)": a failure the user cannot act on, for a batch that
+            // failed before the publish that cleared the text.
+            val parkedHit = state.parked.filter { p ->
+                p.reason.isNotBlank() && observations.any { it.name == p.sourceName && it.hash == p.sourceHash }
+            }
+            val status = when {
+                current.any { it.disposition == MemoryMaintenanceModel.DISPOSITION_PARTIAL } -> MemoryMaintenanceModel.DISPOSITION_PARTIAL
+                state.parkedHashes.any { (n, h) -> observations.any { it.name == n && it.hash == h } } -> MemoryMaintenanceModel.STATUS_FAILED
+                current.any { it.disposition == MemoryMaintenanceModel.DISPOSITION_CHECKED } -> MemoryMaintenanceModel.DISPOSITION_CHECKED
+                else -> MemoryMaintenanceModel.STATUS_NEVER
+            }
+            // Only the failed arm rewrites lastError: the other statuses must
+            // not turn this diagnostic text into their own reason.
+            val detail = when (status) {
+                MemoryMaintenanceModel.STATUS_FAILED -> state.lastError.ifBlank {
+                    parkedHit.firstOrNull()?.reason?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: PARKED_WITHOUT_REASON
+                }
+                MemoryMaintenanceModel.STATUS_NEVER -> "no undistilled daily log"
+                else -> state.lastError
+            }
+            saveState(state.copy(
+                lastStatus = status, phase = "idle",
+                lastError = if (status == MemoryMaintenanceModel.STATUS_FAILED) detail else state.lastError,
+            ))
+            return Outcome(status, detail)
+        }
+        if (trigger != MemoryMaintenancePolicy.Trigger.DUE) {
+            val status = statusOf(trigger)
+            saveState(state.copy(lastStatus = status, phase = "idle"))
+            return Outcome(status, pendingDetail(pending, trigger))
+        }
         val resolution = MemoryMaintenanceStore.resolve(
-            MemoryMaintenanceStore.ModelConfig(state.primaryEntryId, state.fallbackEntryIds),
-            availableEntryIds(),
-        )
+            MemoryMaintenanceStore.ModelConfig(state.primaryEntryId, state.fallbackEntryIds), availableEntryIds())
         val primary = resolution.primary
         if (primary == null) {
-            val next = state.copy(
-                lastStatus = MemoryMaintenanceModel.STATUS_WAITING_MODEL,
-                lastError = if (state.primaryEntryId.isBlank()) {
-                    "no maintenance model selected"
-                } else {
-                    "selected model is no longer available"
-                },
-            )
-            saveState(next)
-            return Outcome(next.lastStatus, next.lastError)
+            saveState(state.copy(lastStatus = MemoryMaintenanceModel.STATUS_WAITING_MODEL, lastError = "no maintenance model selected or available"))
+            return Outcome(MemoryMaintenanceModel.STATUS_WAITING_MODEL, "no maintenance model selected or available")
         }
-
-        val claim = MemoryMaintenanceModel.formClaim(pending, state, primary, now)
-            ?: return Outcome(state.lastStatus, "nothing to claim")
-        state = state.copy(claim = claim, lastStatus = MemoryMaintenanceModel.STATUS_RUNNING)
-        saveState(state)
-
-        val batch = observations.filter { it.name in claim.sources }
-        // [premerge-1203] Fail closed on a batch that cannot fit the declared
-        // cap. `takeBatch` now refuses an oversized single source, and
-        // `formClaim` would then have no batch at all; this arm covers the
-        // remaining shape (a claim formed from sizes that were measured
-        // differently from what is about to be sent) and turns it into a
-        // parked source instead of an oversized outbound request. Nothing is
-        // sent: the check is on the exact text that would go out.
+        val formed = MemoryMaintenanceModel.formClaim(pending, state, primary, clock())
+            ?: return Outcome(state.lastStatus, "nothing fits one batch")
+        val batch = observations.filter { it.name in formed.sources }
         val system = MemoryMaintenanceModel.systemPrompt()
         val user = MemoryMaintenanceModel.userPrompt(batch)
-        val promptBytes = user.toByteArray(Charsets.UTF_8).size
-        if (promptBytes > MemoryMaintenancePolicy.BATCH_MAX_BYTES + PROMPT_ENVELOPE_BYTES) {
-            val next = MemoryMaintenanceModel.parkUnsendable(
-                state.copy(claim = null),
-                batch,
-                "batch prompt is $promptBytes bytes, over the " +
-                    "${MemoryMaintenancePolicy.BATCH_MAX_BYTES} byte cap — not sent",
-            )
-            saveState(next)
-            log("refusing an oversized batch ($promptBytes bytes); parked ${batch.size} source(s)")
-            return Outcome(next.lastStatus, next.lastError)
+        if (user.toByteArray(Charsets.UTF_8).size > MemoryMaintenancePolicy.BATCH_MAX_BYTES + PROMPT_ENVELOPE_BYTES) {
+            state = park(state, formed.sourceHashes, "batch prompt exceeds byte cap; not sent", false)
+            saveState(state)
+            return Outcome(state.lastStatus, state.lastError)
         }
-
+        var claim = formed
         var calls = 0
+        var lastError = "no model attempt admitted"
         var lastKind: MemoryMaintenanceModel.FailKind? = null
-        var lastDetail = ""
-        for (entryId in MemoryMaintenanceModel.attemptOrder(state)) {
-            // Each model at most once per batch, and never more calls than the
-            // daily budget allows.
-            if (calls >= MemoryMaintenancePolicy.MAX_CALLS_PER_DAY - state.callsToday) break
-            // [premerge-1203] Debit BEFORE the external call. The call is what
-            // costs money, and the process can die inside it — counting after
-            // the fact meant a killed process spent real tokens and recorded
-            // nothing, so a crash loop could walk straight past the daily
-            // budget. Persisted immediately for the same reason: an in-memory
-            // counter dies with the process.
-            state = state.copy(callsToday = state.callsToday + 1, lastStatus = MemoryMaintenanceModel.STATUS_RUNNING)
+        for (entry in MemoryMaintenanceModel.attemptOrder(state)) {
+            if (calls >= MemoryMaintenancePolicy.MAX_ATTEMPTS_PER_BATCH || state.callsToday >= MemoryMaintenancePolicy.MAX_CALLS_PER_DAY) break
+            if (entry in claim.attemptedEntryIds) continue
+            // [F-FINAL-01] Admission is re-checked for EVERY model call, not once
+            // per cycle. A request already in flight may finish, but a NEW
+            // destination must be authorised at the moment it is used: turning
+            // AI off, or switching/removing a model, while the primary request
+            // ran must not send the same logs to the fallback. This is the SAME
+            // predicate that gates publication, so admission and publication
+            // cannot drift. Nothing is debited or parked here — after the user
+            // re-enables (or picks an available model) the same pending bytes
+            // resume, while the paid first attempt stays accounted for.
+            val fresh = loadState()
+            val admission = MemoryMaintenanceModel.publishFence(
+                claim.copy(modelEntryId = entry), fresh, availableEntryIds(),
+                liveConsentEnabled(), liveConfiguration(),
+            )
+            if (admission != null) {
+                val offNow = !fresh.aiEnabled || liveConsentEnabled() == false ||
+                    liveConfiguration()?.enabled == false
+                val status = if (offNow) MemoryMaintenanceModel.STATUS_DISABLED else MemoryMaintenanceModel.STATUS_FAILED
+                saveState(fresh.copy(claim = null, phase = "idle",
+                    lastStatus = status, lastError = admission.take(400)))
+                log("admission fenced before $entry: $admission")
+                return Outcome(status, admission, modelCalls = calls)
+            }
+            try { receipts.ensureCapacity() } catch (_: Exception) {
+                return storageBlocked(state.copy(claim = null), "private receipt capacity exhausted; no new call")
+            }
+            // One atomic state replacement binds attemptId + source versions +
+            // consent/route revisions + budget BEFORE the external call.
+            claim = claim.copy(modelEntryId = entry, attemptedEntryIds = claim.attemptedEntryIds + entry)
+            state = state.copy(claim = claim, callsToday = state.callsToday + 1,
+                lastStatus = MemoryMaintenanceModel.STATUS_RUNNING, phase = "calling", lastActualEntryId = entry)
             saveState(state)
             calls++
+            var received: MemoryMaintenanceReceiptStore.Receipt? = null
+            val persistAnswer: (ModelOutcome.Answer) -> Unit = { a ->
+                val r = MemoryMaintenanceReceiptStore.Receipt(claim, a.copy(actualEntryId = a.actualEntryId.ifBlank { entry }))
+                receipts.save(r)
+                received = r
+            }
             val outcome = try {
-                modelCall(entryId, system, user)
+                modelCallWithReceipt?.invoke(entry, system, user, persistAnswer) ?: modelCall(entry, system, user)
             } catch (c: kotlinx.coroutines.CancellationException) {
-                // [premerge-1203] Cancellation is not a provider failure. The
-                // old `catch (Throwable)` turned it into ModelOutcome.Failed,
-                // which meant "user stopped" was recorded as a provider error,
-                // armed a retry and (for a transferable code) walked on to the
-                // next model. It must unwind: release the claim first so the
-                // next cycle is not blocked by a batch nobody is running.
-                saveState(
-                    MemoryMaintenanceModel.afterFailure(
-                        state, clock(), MemoryMaintenanceModel.STATUS_FAILED,
-                        "cancelled while the model was running",
-                        retryable = true, callsToday = state.callsToday, day = day,
-                    ).copy(claim = null),
-                )
+                if (received == null) markUnknown(loadState(), claim, "cancelled after debit; outcome unknown", calls)
+                // A saved answer stays recoverable even if usage recording is cancelled.
                 throw c
-            } catch (t: Throwable) {
-                ModelOutcome.Failed("exception", t.message ?: t.javaClass.simpleName)
+            } catch (_: Throwable) {
+                if (received != null) return resumeReceipt(received!!, calls)
+                return markUnknown(loadState(), claim, "provider return interrupted before durable receipt", calls)
             }
             when (outcome) {
+                is ModelOutcome.Answer -> {
+                    try { persistAnswer(outcome) } catch (_: Exception) {
+                        return markUnknown(loadState(), claim, "answer received but private receipt write failed", calls)
+                    }
+                    return resumeReceipt(received!!, calls)
+                }
                 is ModelOutcome.Missing -> {
                     lastKind = MemoryMaintenanceModel.FailKind.MODEL_MISSING
-                    lastDetail = "model $entryId no longer resolves"
-                    continue
+                    lastError = "model_missing: configured entry unavailable"
                 }
                 is ModelOutcome.Failed -> {
                     val kind = MemoryMaintenanceModel.classifyFailure(outcome.code, outcome.message)
                     lastKind = kind
-                    lastDetail = "${outcome.code}: ${outcome.message}".take(200)
+                    lastError = "${outcome.code.take(60)}: provider request failed"
+                    if (kind == MemoryMaintenanceModel.FailKind.SERVER || kind == MemoryMaintenanceModel.FailKind.RATE_LIMIT ||
+                        kind == MemoryMaintenanceModel.FailKind.MODEL_MISSING) {
+                        // A structured gateway failure is definitive; a thrown
+                        // transport error above is unknown and never falls back.
+                        continue
+                    }
+                    if (kind == MemoryMaintenanceModel.FailKind.TIMEOUT || kind == MemoryMaintenanceModel.FailKind.CANCELLED ||
+                        kind == MemoryMaintenanceModel.FailKind.OTHER) {
+                        // Transport errors are not proof that the service did not bill.
+                        return markUnknown(loadState(), claim, lastError, calls)
+                    }
                     if (!MemoryMaintenanceModel.isTransferable(kind)) break
-                    continue
-                }
-                is ModelOutcome.Answer -> {
-                    // Re-check the sources: a log edited while the model ran
-                    // must invalidate this answer instead of publishing rules
-                    // about a version nobody can see any more.
-                    val stale = MemoryMaintenanceModel.staleSources(claim, state, observe())
-                    if (stale.isNotEmpty()) {
-                        val next = MemoryMaintenanceModel.afterFailure(
-                            state, clock(), MemoryMaintenanceModel.STATUS_FAILED,
-                            "source changed while the batch ran: ${stale.joinToString()}",
-                            retryable = true, callsToday = state.callsToday, day = day,
-                        )
-                        saveState(next)
-                        return Outcome(next.lastStatus, next.lastError, modelCalls = calls)
-                    }
-                    val validation = MemoryMaintenanceModel.validate(outcome.text, batch)
-                    if (validation is MemoryMaintenanceModel.Validation.Rejected) {
-                        lastKind = MemoryMaintenanceModel.FailKind.BAD_OUTPUT
-                        // [maintenance-ux-1203] Report the budget, not the
-                        // parser. A truncated answer that also fails validation
-                        // (empty text, or JSON cut mid-object) used to surface
-                        // as `not_json` / `no JSON object in the answer`, which
-                        // sends the user looking at the model's formatting when
-                        // the real cause is that the output ceiling ran out.
-                        lastDetail = if (outcome.truncated) {
-                            // No reject reason appended on purpose: for a cut
-                            // answer it is always NOT_JSON or NO_RULES_FIELD,
-                            // i.e. the same misleading word this branch exists
-                            // to stop showing.
-                            "output_ceiling: the model stopped at the " +
-                                "${MemoryMaintenancePolicy.MAX_OUTPUT_TOKENS}-token ceiling " +
-                                "before finishing its answer"
-                        } else {
-                            "${validation.reason}: ${validation.detail}"
-                        }
-                        break
-                    }
-                    val rules = (validation as MemoryMaintenanceModel.Validation.Accepted).rules
-                    // [premerge-1203] Fence against the CURRENT persisted state,
-                    // not the snapshot read before the call: a user revoking
-                    // consent (one tap) or another writer advancing the
-                    // generation while the provider ran must stop the publish.
-                    // Read fresh on purpose — `state` in this frame is stale by
-                    // construction.
-                    val fence = MemoryMaintenanceModel.publishFence(
-                        claim, loadState(), availableEntryIds(), liveConsentEnabled(),
-                    )
-                    if (fence != null) {
-                        // Base the failure transition on the FRESH state, not on
-                        // this frame's snapshot: writing the stale copy back
-                        // would restore the consent the user just revoked (the
-                        // exact bug this fence exists to prevent).
-                        val fresh = loadState()
-                        val next = MemoryMaintenanceModel.afterFailure(
-                            fresh, clock(), MemoryMaintenanceModel.STATUS_FAILED, fence,
-                            retryable = true, callsToday = fresh.callsToday, day = day,
-                        ).copy(claim = null)
-                        saveState(next)
-                        log("publish fenced: $fence")
-                        return Outcome(next.lastStatus, next.lastError, modelCalls = calls)
-                    }
-                    val published = publish(
-                        state, claim, rules, batchLabel(claim), state.callsToday, day,
-                    )
-                    return Outcome(
-                        published.first.lastStatus,
-                        published.first.lastError,
-                        publishedRules = rules.size,
-                        modelCalls = calls,
-                    )
                 }
             }
         }
+        val fresh = loadState()
+        val attempts = fresh.consecutiveFailures + 1
+        // Decided from the CLASSIFIED kind, never from the display text: the
+        // reason carries a provider code (`401: …`), so string matching would
+        // treat a credential failure as transient and retry it with backoff.
+        val retryable = lastKind == MemoryMaintenanceModel.FailKind.SERVER ||
+            lastKind == MemoryMaintenanceModel.FailKind.RATE_LIMIT
+        // A definitive route failure is retried with backoff while attempts
+        // remain; only an exhausted batch is parked. Parked route failures stay
+        // releasable by the user's own actions (model/credential change).
+        state = if (retryable && attempts < MemoryMaintenancePolicy.MAX_ATTEMPTS_PER_BATCH) {
+            fresh.copy(claim = null, phase = "idle", consecutiveFailures = attempts,
+                nextAttemptAtMs = clock() + MemoryMaintenancePolicy.backoffMs(attempts - 1),
+                lastStatus = MemoryMaintenanceModel.STATUS_FAILED, lastError = lastError.take(400))
+        } else {
+            park(fresh.copy(claim = null, phase = "idle", consecutiveFailures = attempts),
+                claim.sourceHashes, lastError, true)
+        }
+        saveState(state)
+        return Outcome(state.lastStatus, state.lastError, modelCalls = calls)
+    }
 
-        val kind = lastKind ?: MemoryMaintenanceModel.FailKind.OTHER
-        val next = MemoryMaintenanceModel.afterFailure(
-            state, clock(), MemoryMaintenanceModel.STATUS_FAILED, lastDetail,
-            retryable = MemoryMaintenanceModel.isTransferable(kind),
-            callsToday = state.callsToday, day = day,
-            // [fix after CI run 47047997827] Park the exact bytes that failed.
-            // `nextAttemptAtMs = 0` reads as "retry now", so without this
-            // snapshot the next foreground resume re-sent the same batch — a
-            // paid call per resume for an outcome that cannot change until a
-            // source or the model does. A publish clears it; so does an edit
-            // (hash mismatch) or a model change.
-            parkedHashes = claim.sourceHashes,
-        )
+    private fun day(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(clock()))
+
+    private fun park(state: MemoryMaintenanceModel.State, hashes: Map<String, String>, reason: String,
+                     releaseOnRouteChange: Boolean): MemoryMaintenanceModel.State = state.copy(
+        parkedHashes = state.parkedHashes + hashes,
+        parked = state.parked.filterNot { it.sourceName in hashes } + hashes.map { (n, h) ->
+            MemoryMaintenanceModel.Parked(n, h, reason, routeRevision = state.routeRevision,
+                releaseOnRouteChange = releaseOnRouteChange)
+        }, lastStatus = MemoryMaintenanceModel.STATUS_FAILED, lastError = reason.take(400),
+    )
+
+    private fun storageBlocked(state: MemoryMaintenanceModel.State, reason: String): Outcome {
+        saveState(state.copy(phase = "blocked", storageHealth = "blocked", lastStatus = "blocked", lastError = reason))
+        return Outcome("blocked", reason)
+    }
+
+    private fun markUnknown(state: MemoryMaintenanceModel.State, claim: MemoryMaintenanceModel.Claim,
+                            reason: String, calls: Int): Outcome {
+        val honest = if (reason.startsWith("outcome_unknown")) reason else "outcome_unknown: $reason"
+        val next = markDisposition(park(state, claim.sourceHashes, honest, false), claim,
+            MemoryMaintenanceModel.DISPOSITION_UNKNOWN, listOf(honest)).copy(claim = null, phase = "idle")
         saveState(next)
         return Outcome(next.lastStatus, next.lastError, modelCalls = calls)
     }
 
-    /**
-     * Human-readable label for one batch's section heading.
-     *
-     * Deliberately NOT a bare date: a batch may cover several logs, and a
-     * `## Rollup <date>` heading is also a legacy coverage anchor — a
-     * multi-source batch written as one date would claim that date as covered
-     * even if it was not in the batch. A range heading matches neither the
-     * legacy anchor nor the ledger, so the ledger block stays the only
-     * authority for coverage.
-     */
-    private fun batchLabel(claim: MemoryMaintenanceModel.Claim): String {
-        val dates = claim.sources.map { it.removeSuffix(".md") }.sorted()
-        return if (dates.size == 1) dates.first() else "${dates.first()}..${dates.last()}"
+    private fun markDisposition(state: MemoryMaintenanceModel.State, claim: MemoryMaintenanceModel.Claim,
+                                disposition: String, reasons: List<String>): MemoryMaintenanceModel.State {
+        val sources = state.sources.associateBy { it.name }.toMutableMap()
+        claim.sourceHashes.forEach { (name, hash) -> sources[name] = MemoryMaintenanceModel.SourceState(
+            name, observedHash = hash, versionHash = hash, disposition = disposition,
+            attemptId = claim.attemptId, reasons = reasons,
+        ) }
+        return state.copy(sources = sources.values.sortedBy { it.name },
+            lastStatus = statusForDisposition(disposition),
+            lastError = reasons.joinToString().take(400), lastCheckedAtMs = clock())
     }
 
     /**
-     * Publish [rules] for [claim]. The file write is the commit point: the
-     * state is advanced only after the bytes are on disk, and the previous
-     * file content is left untouched on any failure.
-     *
-     * [gpt62-memory-1204 / M-03] EVERY step of this function — reading the old
-     * file, parsing it, rendering the new document, writing it — is inside one
-     * recoverable boundary. The read used to sit OUTSIDE the `try` that
-     * guarded only `atomicWrite`, so an I/O error while re-reading
-     * MEMORY-ROLLUP.md escaped `publish()` and `runOnce()` entirely: no
-     * `afterFailure`, no claim release, no failure counter. The provider call
-     * had already been paid for and debited, and the claim stayed RUNNING until
-     * its lease expired — after which the next cycle found the same
-     * undistilled sources and paid for them again. A publish failure is a
-     * publish failure whichever step raised it, so all of them now land in the
-     * same transition: fresh state, claim released, previous bytes untouched,
-     * the batch's hashes parked so a lease expiry cannot re-buy the same
-     * answer.
-     *
-     * `CancellationException` is deliberately NOT converted into a publish
-     * failure: the caller's scope being cancelled means "stop", not "the write
-     * failed", and swallowing it would arm a retry for a batch nobody is
-     * running.
+     * The RUN status vocabulary stays what the existing status row and its
+     * tests already speak ("failed" for an unusable answer); the exact reason
+     * is a per-source disposition, readable from [snapshot] and carried in the
+     * error text. That keeps "运行阶段 / 源处置 / 存储健康" separated instead of
+     * overloading one string.
      */
-    private fun publish(
-        state: MemoryMaintenanceModel.State,
-        claim: MemoryMaintenanceModel.Claim,
-        rules: List<MemoryMaintenanceModel.Rule>,
-        dateLabel: String,
-        callsToday: Int,
-        day: String,
-    ): Pair<MemoryMaintenanceModel.State, Boolean> {
-        val rollupFile = File(memoryDir, MemoryRollupEngine.ROLLUP_FILE)
-        try {
-            val previous = if (rollupFile.exists()) readText(rollupFile) else ""
-            val generatedAt =
-                SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(clock()))
-            val section = MemoryMaintenanceModel.renderSection(
-                rules, dateLabel, generatedAt, sourceCount = claim.sources.size,
-            )
+    private fun statusForDisposition(disposition: String): String = when (disposition) {
+        MemoryMaintenanceModel.STATUS_PUBLISHED -> MemoryMaintenanceModel.STATUS_PUBLISHED
+        MemoryMaintenanceModel.DISPOSITION_CHECKED -> MemoryMaintenanceModel.DISPOSITION_CHECKED
+        MemoryMaintenanceModel.DISPOSITION_PARTIAL -> MemoryMaintenanceModel.DISPOSITION_PARTIAL
+        else -> MemoryMaintenanceModel.STATUS_FAILED
+    }
 
-            // Build the v2 document from the OLD file's coverage + the new
-            // section, so an upgrade from the legacy format happens exactly
-            // once and the old dates stay covered.
+    /** Resume a paid answer locally: NEVER calls provider or replays usage. */
+    private fun resumeReceipt(receipt: MemoryMaintenanceReceiptStore.Receipt, calls: Int): Outcome {
+        val claim = receipt.claim
+        var state = loadState()
+        try {
+            val previous = documentText()
             val parsed = MemoryRollupDocument.parse(previous)
-            val body = (parsed.body.trimEnd() + "\n\n" + section).trim()
-            val covered =
-                (parsed.ledgerDates + claim.sources.map { it.removeSuffix(".md") }).distinct()
-            atomicWrite(rollupFile, MemoryRollupDocument.render(covered, body))
+            val commit = parsed.commits.firstOrNull { it.attemptId == claim.attemptId }
+            if (commit != null) {
+                state = MemoryMaintenanceModel.afterCommit(state, commit)
+                saveState(state)
+                receipts.finish(receipt)
+                return Outcome(commit.disposition, publishedRules = commit.acceptedCount, modelCalls = calls)
+            }
+            val observations = observe()
+            val fence = MemoryMaintenanceModel.publishFence(claim, state, availableEntryIds(), liveConsentEnabled(), liveConfiguration())
+            val stale = MemoryMaintenanceModel.staleSources(claim, state, observations)
+            if (fence != null || stale.isNotEmpty()) {
+                val reason = fence ?: "source changed while the batch ran: ${stale.joinToString()}"
+                state = markDisposition(park(state, claim.sourceHashes, reason, false), claim, "blocked", listOf(reason))
+                    .copy(claim = null, phase = "idle")
+                saveState(state)
+                receipts.finish(receipt)
+                return Outcome(MemoryMaintenanceModel.STATUS_FAILED, reason, modelCalls = calls)
+            }
+            val attemptedReceipt = receipt.copy(policyVersion = MemoryMaintenanceModel.POLICY_VERSION)
+            val batch = observations.filter { it.name in claim.sources }
+            val validation = if (receipt.answer.truncated) MemoryMaintenanceModel.Validation.Rejected(
+                MemoryMaintenanceModel.RejectReason.NOT_JSON, "incomplete answer",
+            ) else MemoryMaintenanceModel.validate(receipt.answer.text, batch)
+            if (validation is MemoryMaintenanceModel.Validation.Rejected) {
+                // A cut answer must not be reported as a JSON problem: the
+                // parser is innocent, the output ceiling ran out.
+                val reason = if (receipt.answer.truncated) {
+                    "output_ceiling: the model stopped at the " +
+                        "${MemoryMaintenancePolicy.MAX_OUTPUT_TOKENS}-token ceiling before finishing its answer"
+                } else {
+                    "${validation.reason}: ${validation.detail}"
+                }
+                state = markDisposition(park(state, claim.sourceHashes, reason, false), claim,
+                    MemoryMaintenanceModel.DISPOSITION_INVALID, listOf(reason)).copy(claim = null, phase = "blocked")
+                saveState(state)
+                receipts.save(attemptedReceipt)
+                // Keep the raw answer OPEN for local-only policy revalidation. No new bill.
+                return Outcome(state.lastStatus, reason, modelCalls = calls)
+            }
+            validation as MemoryMaintenanceModel.Validation.Accepted
+            val existingIds = MemoryMaintenanceModel.documentRuleIds(previous)
+            val newRules = validation.rules.filterNot { it.id in existingIds }
+            val section = if (newRules.isEmpty()) "" else MemoryMaintenanceModel.renderSection(newRules,
+                "batch-${claim.attemptId}", SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(clock())), claim.sources.size)
+            if (section.toByteArray(Charsets.UTF_8).size > MemoryMaintenancePolicy.MAX_RULES_BYTES) {
+                val reason = "OVER_BUDGET: final rendered section exceeds UTF-8 hard budget"
+                state = markDisposition(park(state, claim.sourceHashes, reason, false), claim, "invalid_output", listOf(reason))
+                    .copy(claim = null, phase = "blocked")
+                saveState(state)
+                return Outcome(state.lastStatus, reason, modelCalls = calls)
+            }
+            val provenance = org.json.JSONArray()
+            for (rule in validation.rules) provenance.put(org.json.JSONObject().apply {
+                put("ruleId", rule.id); put("policyVersion", MemoryMaintenanceModel.POLICY_VERSION)
+                put("modelEntryId", receipt.answer.actualEntryId); put("modelId", receipt.answer.actualModelId)
+                put("evidenceCheck", "quote_present_not_entailment_or_authorization")
+                put("evidence", org.json.JSONArray().apply { rule.evidence.forEach { e ->
+                    put(org.json.JSONObject().apply {
+                        put("sourceName", e.sourceName); put("sourceHash", e.sourceHash)
+                        put("quote", e.quote); put("offset", e.offset)
+                    })
+                } })
+            })
+            val nextCommit = MemoryRollupDocument.VersionCommit(claim.attemptId, claim.generation + 1, clock(),
+                claim.sourceHashes, validation.disposition, validation.rules.size, validation.rejected.size,
+                validation.rejected, provenance.toString())
+            // Source/generation/config/consent fence immediately before commit.
+            val fresh = loadState()
+            val finalFence = MemoryMaintenanceModel.publishFence(claim, fresh, availableEntryIds(), liveConsentEnabled(), liveConfiguration())
+            if (finalFence != null || MemoryMaintenanceModel.staleSources(claim, fresh, observe()).isNotEmpty()) {
+                val reason = finalFence ?: "source changed at publication fence"
+                state = markDisposition(park(fresh, claim.sourceHashes, reason, false), claim, "blocked", listOf(reason)).copy(claim = null)
+                saveState(state); receipts.finish(receipt)
+                return Outcome(MemoryMaintenanceModel.STATUS_FAILED, reason, modelCalls = calls)
+            }
+            atomicWrite(File(memoryDir, MemoryRollupEngine.ROLLUP_FILE), MemoryRollupDocument.withCommit(previous, nextCommit, section))
+            state = MemoryMaintenanceModel.afterCommit(fresh, nextCommit)
+            saveState(state)
+            receipts.finish(receipt)
+            log("published ${newRules.size} new rule(s); disposition=${validation.disposition}")
+            return Outcome(state.lastStatus, state.lastError, validation.rules.size, calls)
         } catch (c: kotlinx.coroutines.CancellationException) {
             throw c
-        } catch (t: Throwable) {
-            log("publish failed, keeping previous rules: ${t.message}")
-            return publishFailed(state, claim, t, callsToday, day) to false
+        } catch (_: Exception) {
+            // A receipt already exists. All further work is local, even if this
+            // failure follows the document commit but precedes state update.
+            val fresh = loadState()
+            state = park(fresh, claim.sourceHashes, "could not publish MEMORY-ROLLUP.md; paid answer retained for local retry", false)
+                .copy(claim = null, phase = "publish_pending", storageHealth = "write_failed",
+                    consecutiveFailures = fresh.consecutiveFailures + 1,
+                    nextAttemptAtMs = clock() + MemoryMaintenancePolicy.backoffMs(fresh.consecutiveFailures))
+            saveState(state)
+            return Outcome(state.lastStatus, state.lastError, modelCalls = calls)
         }
-
-        log(
-            "published ${rules.size} rule(s) for ${claim.sources.joinToString()} " +
-                "(generation ${claim.generation} → ${claim.generation + 1})",
-        )
-        val advanced = MemoryMaintenanceModel.afterPublish(state, claim, clock(), callsToday, day)
-        // Persisted HERE, not by the caller: the file bytes and the coverage
-        // ledger they imply must land together. A crash between the two would
-        // otherwise leave the claim looking live and block the next cycle.
-        saveState(advanced)
-        return advanced to true
-    }
-
-    /**
-     * The ONE failure transition for a publish that did not commit.
-     *
-     * Based on the freshest persisted state (not this frame's snapshot): the
-     * provider call may have taken long enough for a user gesture to change
-     * consent or for another writer to advance the generation, and writing the
-     * stale copy back would undo that.
-     *
-     * [parkedHashes] carries the exact bytes that were paid for. `afterFailure`
-     * ignores it while a backoff is armed and keeps it once attempts are
-     * exhausted, which is exactly the intent: bounded retries for a transient
-     * disk problem, and a hard stop — no further provider call — for a batch
-     * whose answer already exists.
-     */
-    private fun publishFailed(
-        frameState: MemoryMaintenanceModel.State,
-        claim: MemoryMaintenanceModel.Claim,
-        cause: Throwable,
-        callsToday: Int,
-        day: String,
-    ): MemoryMaintenanceModel.State {
-        val fresh = try {
-            loadState()
-        } catch (t: Throwable) {
-            // The state file itself is unreadable (truncated). Do not lose the
-            // failure transition on the floor: fall back to the frame snapshot,
-            // which still has the claim and the debit.
-            log("state unreadable while recording a publish failure: ${t.message}")
-            frameState
-        }
-        val failed = MemoryMaintenanceModel.afterFailure(
-            fresh, clock(), MemoryMaintenanceModel.STATUS_FAILED,
-            "could not publish ${MemoryRollupEngine.ROLLUP_FILE}: " +
-                (cause.message ?: cause.javaClass.simpleName),
-            retryable = true,
-            callsToday = maxOf(callsToday, fresh.callsToday),
-            day = day,
-            parkedHashes = claim.sourceHashes,
-        ).copy(claim = null)
-        saveState(failed)
-        return failed
     }
 
     private fun statusOf(trigger: MemoryMaintenancePolicy.Trigger): String = when (trigger) {
@@ -633,90 +724,6 @@ class MemoryMaintenanceRunner(
         else -> ""
     }
 
-    /**
-     * Manual entry point — the `memory_rollup` tool. Takes the SAME lock, so a
-     * tool call and a scheduled cycle serialize, and reports the loop's own
-     * status vocabulary (completed / queued / waiting / failed) instead of a
-     * success/failure boolean.
-     */
-    /**
-     * An explicit request to distill now.
-     *
-     * [premerge-1203-b] **This does NOT bypass consent.** The two callers are
-     * (a) the `memory_rollup` TOOL, which the model may dispatch on its own —
-     * a model-initiated tool call is not the user authorising an outbound send
-     * — and (b) a user gesture. Only (b) may mean "go", and the two are
-     * indistinguishable here, so the safe reading is the one that holds for
-     * both: a manual run bypasses the THRESHOLDS, the backoff and the parked
-     * snapshot, and nothing else. With `aiEnabled = false` this returns
-     * [MemoryMaintenanceModel.STATUS_DISABLED] without calling a provider and
-     * without touching the flag — the switch in Settings → Memory stays the
-     * only thing that turns on outbound sending.
-     */
-    suspend fun runManual(): Outcome = lock.withLock {
-        var state = loadState()
-        // Consent first: everything below is a decision to SEND, and this is
-        // the one gate a manual call may not lift.
-        if (!state.aiEnabled) {
-            val next = state.copy(lastStatus = MemoryMaintenanceModel.STATUS_DISABLED)
-            saveState(next)
-            return Outcome(
-                next.lastStatus,
-                "AI maintenance is off — turn it on in Settings → Memory; " +
-                    "a tool call cannot authorise sending your logs to a provider",
-            )
-        }
-        if (state.claim != null && MemoryMaintenanceStore.leaseAlive(state.claim, clock())) {
-            return Outcome(
-                MemoryMaintenanceModel.STATUS_RUNNING,
-                "an automatic batch is already running (generation ${state.claim!!.generation})",
-            )
-        }
-        // [premerge-1203] An explicit request is the ONE action that releases a
-        // parked batch without a source edit (the user typically just fixed the
-        // credential or picked another model). It has to happen BEFORE the
-        // pending check: a parked source is by definition "no work" to
-        // pendingOf, so the old order returned "no undistilled daily log" and
-        // the user could never retry by hand — the batch was un-retryable
-        // except by editing a file.
-        if (state.parkedHashes.isNotEmpty()) {
-            state = state.copy(parkedHashes = emptyMap(), consecutiveFailures = 0)
-            saveState(state)
-        }
-        // A manual run is an explicit request: it bypasses the trigger
-        // thresholds but not the source/state fencing.
-        val observations = observe()
-        state = MemoryMaintenanceModel.applyDocumentCoverage(state, observations, documentCoverage())
-        val pending = MemoryMaintenanceModel.pendingOf(observations, state)
-        if (!pending.hasWork) {
-            return Outcome(MemoryMaintenanceModel.STATUS_NEVER, "no undistilled daily log")
-        }
-        val resolution = MemoryMaintenanceStore.resolve(
-            MemoryMaintenanceStore.ModelConfig(state.primaryEntryId, state.fallbackEntryIds),
-            availableEntryIds(),
-        )
-        if (resolution.primary == null) {
-            return Outcome(
-                MemoryMaintenanceModel.STATUS_WAITING_MODEL,
-                "no maintenance model selected — set one in Settings → Memory",
-            )
-        }
-        // Arm the trigger so the very next decide() answers DUE regardless of
-        // thresholds. `aiEnabled` is deliberately NOT set here: it is the
-        // user's consent, and this function may be reached from a model tool
-        // call. It is true at this point only because the guard above let us
-        // through.
-        val armed = state.copy(
-            pendingSinceMs = clock() - MemoryMaintenancePolicy.MAX_WAIT_MS,
-            nextAttemptAtMs = 0L,
-            // An explicit request may release a parked batch without editing a
-            // source (they typically just fixed the credential or the model).
-            parkedHashes = emptyMap(),
-            consecutiveFailures = 0,
-        )
-        saveState(armed)
-        // Already holding [lock]: call the body, not the public wrapper (a
-        // re-entrant withLock on a non-reentrant Mutex would deadlock).
-        runCycleLocked()
-    }
+    /** Manual requests share every recovery, consent and spend boundary. */
+    suspend fun runManual(): Outcome = lock.withLock { runCycleLocked(manual = true) }
 }

@@ -12,6 +12,10 @@ import com.rikkaminis.app.data.usage.InternalUsageSources
 import com.rikkaminis.app.logging.AppLogger
 import com.rikkaminis.app.sandbox.offload.ProviderExecutionGateway
 import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 
 /**
  * [memory-maintenance-batch-1203] Android wiring for the maintenance loop.
@@ -24,16 +28,51 @@ import java.io.File
  *    `:modelservice` path (never in-process, never a second HTTP client),
  *  - run the cycle on an IO coroutine so a slow provider never blocks chat.
  *
- * Deliberately NOT a scheduler: the task contract allows the minimum honest
- * implementation ("run at a reliable existing execution opportunity"), and a
- * JobScheduler/AlarmManager path would need a device to prove Doze behaviour
- * that this batch cannot verify. `MinisApp.runMemoryMaintenanceIfDue()` is
- * called from the app's existing foreground/startup hooks, which is a real
- * opportunity on every launch and every return to the app.
+ * One runner is installed by the main-process Application only. UI, tools,
+ * lifecycle, preference and write hooks signal that owner; read surfaces never
+ * create it. Foreground due scheduling lives in MemoryMaintenanceCoordinator.
  */
 object MemoryMaintenanceHost {
 
     private const val TAG = "MemoryMaintenanceHost"
+    @Volatile private var owner: MemoryMaintenanceCoordinator? = null
+    private val unavailable = MutableStateFlow(MemoryMaintenanceCoordinatorSnapshot.unknown())
+    // SharedPreferences stores listeners weakly. Keep the application-lifetime holder.
+    private var configurationListener: android.content.SharedPreferences.OnSharedPreferenceChangeListener? = null
+
+    @Synchronized
+    fun install(
+        context: Context,
+        scope: CoroutineScope,
+        repository: com.rikkaminis.app.data.repository.MemoryRepository,
+        providerRepository: ProviderRepository,
+        chatDao: ChatDao,
+    ): MemoryMaintenanceCoordinator {
+        owner?.let { return it }
+        val app = context.applicationContext
+        val runner = runner(app, repository.memoryDirectory(), providerRepository, chatDao)
+        val coordinator = MemoryMaintenanceCoordinator(scope, runner, { syncConfig(runner) },
+            repository::loadRollupView, { availableEntryIds(providerRepository) })
+        owner = coordinator
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+            // B's monotonic revision primer is authoritative, regardless of listener order.
+            AgentRuntimeLimitsPrefs.prime(app)
+            coordinator.signal()
+        }
+        configurationListener = listener
+        app.getSharedPreferences(AgentRuntimeLimitsPrefs.PREFS, Context.MODE_PRIVATE)
+            .registerOnSharedPreferenceChangeListener(listener)
+        scope.launch { providerRepository.config.collect { coordinator.signal() } }
+        return coordinator
+    }
+
+    /** Strict read surfaces: never install, normalize, run or clear parked work. */
+    fun snapshots(): StateFlow<MemoryMaintenanceCoordinatorSnapshot> = owner?.snapshots ?: unavailable
+    fun snapshot(): MemoryMaintenanceCoordinatorSnapshot = snapshots().value
+    fun signal() { owner?.signal() }
+    fun setForeground(foreground: Boolean) { owner?.setForeground(foreground) }
+    suspend fun runManual(): MemoryMaintenanceRunner.Outcome = owner?.runManual()
+        ?: MemoryMaintenanceRunner.Outcome("blocked", "main-process maintenance owner unavailable")
 
     /**
      * When a daily log was last appended to, in process memory.
@@ -51,6 +90,7 @@ object MemoryMaintenanceHost {
     /** Called from the daily-log write path. Cheap, non-blocking, no I/O. */
     fun noteDailyLogWritten() {
         pendingSignal.note()
+        signal()
     }
 
     /** Test/诊断 hook: the unconsumed signal, 0 when there is none. */
@@ -67,6 +107,14 @@ object MemoryMaintenanceHost {
             fallbackEntryIds = AgentRuntimeLimitsPrefs.memoryMaintenanceFallbackEntryIds(),
         )
 
+    fun configuration(): MemoryMaintenanceModel.Configuration =
+        AgentRuntimeLimitsPrefs.memoryMaintenanceConfiguration().let {
+            MemoryMaintenanceModel.Configuration(
+                it.enabled && it.revisionHealthy, it.primaryEntryId, it.fallbackEntryIds,
+                it.consentRevision, it.routeRevision,
+            )
+        }
+
     /** Entry ids the configured provider list actually still contains. */
     fun availableEntryIds(providerRepository: ProviderRepository): Set<String> =
         providerRepository.config.value.modelEntries.map { it.id }.toSet()
@@ -80,14 +128,16 @@ object MemoryMaintenanceHost {
      * without resetting coverage, and lets the loop advance without touching
      * preferences from a background coroutine.
      */
-    fun syncConfig(
+    private fun syncConfig(
         runner: MemoryMaintenanceRunner,
         enabled: Boolean = AgentRuntimeLimitsPrefs.memoryMaintenanceAiEnabled(),
         config: MemoryMaintenanceStore.ModelConfig = modelConfig(),
     ) {
         val state = runner.loadState()
+        val live = configuration()
         val synced = MemoryMaintenanceModel.adoptPendingSignal(
-            config.toState(state).copy(aiEnabled = enabled),
+            config.toState(state).copy(aiEnabled = enabled && live.enabled,
+                consentRevision = live.consentRevision, routeRevision = live.routeRevision),
             // [gpt62-memory-1204 / M-04] CONSUME, don't just read. The old
             // code copied the timestamp in whenever `pendingSinceMs` was 0 and
             // never cleared it, so after one successful publish every later
@@ -116,7 +166,7 @@ object MemoryMaintenanceHost {
      * rejected by validation anyway, so offering tools only wastes tokens and
      * invites a schema the loop cannot consume.
      */
-    fun runner(
+    private fun runner(
         context: Context,
         memoryDir: File,
         providerRepository: ProviderRepository,
@@ -132,6 +182,10 @@ object MemoryMaintenanceHost {
             modelCall = { entryId, systemPrompt, userPrompt ->
                 callModel(appContext, providerRepository, entryId, systemPrompt, userPrompt, chatDao)
             },
+            modelCallWithReceipt = { entryId, systemPrompt, userPrompt, saveReceipt ->
+                callModel(appContext, providerRepository, entryId, systemPrompt, userPrompt, chatDao, saveReceipt)
+            },
+            liveConfiguration = { configuration() },
             // [gpt62-memory-1204 / M-06] The publish fence's consent source is
             // the user's PREFERENCE, not the state file. The state file is only
             // refreshed at cycle start, so a switch flipped while a request is
@@ -148,14 +202,16 @@ object MemoryMaintenanceHost {
      * One model call. Returns a typed outcome so the loop can apply its
      * fallback policy — this function never decides what to do next.
      */
-    suspend fun callModel(
+    private suspend fun callModel(
         context: Context,
         providerRepository: ProviderRepository,
         entryId: String,
         systemPrompt: String,
         userPrompt: String,
         chatDao: ChatDao? = null,
+        onAnswerReceived: (MemoryMaintenanceRunner.ModelOutcome.Answer) -> Unit = {},
     ): MemoryMaintenanceRunner.ModelOutcome {
+        owner?.refreshProgress() // debit is already durable: collectors can see calling before the await
         val config: ProviderConfig = providerRepository.config.value
         val entry = config.modelEntries.firstOrNull { it.id == entryId }
             ?: return MemoryMaintenanceRunner.ModelOutcome.Missing
@@ -205,6 +261,32 @@ object MemoryMaintenanceHost {
             }
             when (result) {
                 is ProviderExecutionGateway.SendResult.Success -> {
+                    val usage = result.response.usage
+                    val answer = MemoryMaintenanceRunner.ModelOutcome.Answer(
+                        text = result.response.text,
+                        truncated = com.rikkaminis.app.provider.nonStreamOutputCeilingCut(result.response.stopReason),
+                        stopReason = result.response.stopReason.orEmpty(), actualEntryId = entry.id,
+                        actualModelId = entry.model.id,
+                        usageJson = org.json.JSONObject().apply {
+                            usage?.let {
+                                put("inputTokens", it.inputTokens); put("outputTokens", it.outputTokens)
+                                put("cacheCreationInputTokens", it.cacheCreationInputTokens)
+                                put("cacheReadInputTokens", it.cacheReadInputTokens)
+                            }
+                        }.toString(),
+                        usageLedger = if (chatDao == null) "not_available" else "attempted_or_unknown",
+                    )
+                    // No suspension between gateway Success and atomic receipt.
+                    // A death before this checkpoint is explicitly outcome_unknown.
+                    // If the receipt write itself fails the answer is lost, but
+                    // the tokens were still spent: record them and then rethrow
+                    // so the caller marks the outcome unknown rather than silent.
+                    var receiptFailure: Throwable? = null
+                    try {
+                        onAnswerReceived(answer)
+                    } catch (t: Throwable) {
+                        receiptFailure = t
+                    }
                     // [T-internal-usage-events] Same rule as every other
                     // gateway call site: the tokens were spent, so the ledger
                     // must see them — including when the answer is later
@@ -223,20 +305,11 @@ object MemoryMaintenanceHost {
                             usage = result.response.usage,
                         )
                     }
-                    // [maintenance-ux-1203] A reasoning model can spend the
-                    // whole output ceiling on thoughts and return ZERO content
-                    // characters with `finish_reason=length`. Passing that empty
-                    // string on made validation report `not_json`, which blamed
-                    // the parser for a budget problem. The flag travels with the
-                    // answer so the runner names the real cause; it is NOT a
-                    // failure here because the ledger above must still record
-                    // the tokens that were spent.
-                    MemoryMaintenanceRunner.ModelOutcome.Answer(
-                        text = result.response.text,
-                        truncated = com.rikkaminis.app.provider.nonStreamOutputCeilingCut(
-                            result.response.stopReason,
-                        ),
-                    )
+                    // The recorder has no cross-crash idempotency key and may
+                    // swallow an insert failure. Never replay it from a receipt
+                    // or call this exactly-once; retain attempted_or_unknown.
+                    receiptFailure?.let { throw it }
+                    answer
                 }
                 is ProviderExecutionGateway.SendResult.RemoteFailure ->
                     MemoryMaintenanceRunner.ModelOutcome.Failed(result.code, result.message)
