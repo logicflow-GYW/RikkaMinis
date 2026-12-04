@@ -445,6 +445,41 @@ internal fun compactMarkerIsOrphaned(
  * history is no longer trustworthy, and the next auto-compact builds a fresh
  * one from what actually remains.
  */
+/**
+ * [D-03/AS-02] Drop the marker because a DELETE removed a row its summary
+ * folds — a case [dropCompactMarkerIfRewound] structurally cannot see.
+ *
+ * That function asks "is any anchor still alive?". The anchor of a v2 marker
+ * (`lastCompactedMessageId`) is the LAST row the fold covers, so deleting any
+ * turn *inside* the folded range leaves the anchor alive and the answer is
+ * "not orphaned" — while the summary now describes a turn the user deleted, and
+ * the next send re-injects it as live context. The caller decides coverage
+ * (see `compactMarkerCoversDeletedRows`, which is pure and unit-tested); this
+ * function performs the same teardown the rewind path performs, because the
+ * outcome is identical: no marker describes this transcript any more.
+ */
+internal suspend fun ChatViewModel.dropCompactMarkerAfterDelete(sid: String) {
+    val marker = _cachedLatestMarker ?: return
+    val deleted = runCatching { chatRepository.dao.deleteCompactMarkers(sid) }
+        .onFailure { Log.w(ChatViewModel.TAG, "[Compact] marker drop after delete failed: ${it.message}") }
+        .isSuccess
+    _cachedLatestMarker = null
+    _compactSummary.value = null
+    // Same reason as the rewind path: clearing the marker is the statement
+    // "this fold is gone", so the transcript must stop LOOKING folded —
+    // otherwise half-opacity bubbles and a divider offering "Revert Compact"
+    // outlive the marker they describe.
+    withContext(Dispatchers.Main) {
+        _messages.value = neutralizeCompactArtifacts(_messages.value)
+    }
+    Log.w(
+        ChatViewModel.TAG,
+        "[Compact] deleted a row inside the folded range " +
+            "(anchor=${marker.lastCompactedMessageId?.take(8)}, deleted=$deleted) — " +
+            "summary cleared so it cannot be re-injected into the next request",
+    )
+}
+
 internal suspend fun ChatViewModel.dropCompactMarkerIfRewound(sid: String) {
     val marker = _cachedLatestMarker ?: return
     val anchors = listOfNotNull(

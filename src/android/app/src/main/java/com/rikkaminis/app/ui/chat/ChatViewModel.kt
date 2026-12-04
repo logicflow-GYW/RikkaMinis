@@ -1248,6 +1248,54 @@ class ChatViewModel(
      */
     internal val _canResume = MutableStateFlow(false)
     val canResume: StateFlow<Boolean> = _canResume.asStateFlow()
+
+    // ── [gpt62-chat-state S2] live bubble → persisted row identity ──────────
+    /**
+     * The DB row ids each LIVE assistant bubble actually stands for.
+     *
+     * A bubble restored from disk carries its rows in [ChatMessage.sourceDbIds]
+     * because the transcript rebuild filled them in. A bubble the RUNNING turn
+     * created carries nothing: its id is a runtime `assistant_<millis>` that
+     * exists in no table, and its rows are minted later by the agent loop under
+     * the deterministic `TranscriptCommit.rowIdFor` names. Deleting a turn in
+     * that window therefore matched nothing for the assistant bubble and left
+     * the answer on screen over a transcript that no longer had it (AS-01) —
+     * and the same empty identity made the tail look untouched, so Resume /
+     * fallback / error survived a delete that had in fact removed the tail.
+     *
+     * This is the missing half of that mapping, filled by
+     * [persistAssistantTurn] as each row lands. Not derived from the bubble id
+     * (that would be guessing): it is the id the insert actually returned.
+     */
+    private val liveRowIdsByBubble =
+        java.util.concurrent.ConcurrentHashMap<String, List<String>>()
+
+    /**
+     * The bubble the current turn is writing rows into — set when the turn's
+     * placeholder is appended, replaced when the next turn's is. One session
+     * runs one agent loop at a time (the streaming claim guarantees it), so
+     * "the bubble I created for this run" is unambiguous and needs no
+     * per-call plumbing through [AgentLoopHost].
+     */
+    @Volatile internal var persistingBubbleId: String? = null
+
+    internal fun liveRowIdsSnapshot(): Map<String, List<String>> = liveRowIdsByBubble.toMap()
+
+    /** Record that [rowId] was persisted for [bubbleId]. Idempotent. */
+    internal fun recordLiveRow(bubbleId: String?, rowId: String?) {
+        if (bubbleId.isNullOrEmpty() || rowId.isNullOrEmpty()) return
+        liveRowIdsByBubble.compute(bubbleId) { _, prev ->
+            if (prev != null && rowId in prev) prev else prev.orEmpty() + rowId
+        }
+    }
+
+    /**
+     * Drop the live identity of a bubble whose rows are gone (or whose session
+     * was reloaded from disk, where `sourceDbIds` takes over).
+     */
+    internal fun forgetLiveRows(bubbleIds: Collection<String>) {
+        for (id in bubbleIds) liveRowIdsByBubble.remove(id)
+    }
     // Arm-only explicit continuation for a fully exhausted group fallback.
     // Separate from `_canResume` on purpose — see [FallbackContinueState].
     internal val _fallbackContinue = MutableStateFlow(FallbackContinueState())
@@ -1705,6 +1753,12 @@ class ChatViewModel(
         }
         override fun unavailableGroupMembers(): List<String> = this@ChatViewModel.unavailableGroupMembers()
         override suspend fun addAssistantPlaceholder(assistantId: String, thinkingLevel: ThinkingLevel?) {
+            // [gpt62-chat-state S2] From here until the next turn's placeholder,
+            // every assistant row this run persists belongs to THIS bubble. That
+            // is what lets a delete issued before a reload match the running
+            // turn's rows: the bubble id is a runtime `assistant_<millis>` with
+            // no row of its own, so without this binding its identity was empty.
+            persistingBubbleId = assistantId
             // [T-android-stream-flush-review] Restores the placeholder-bubble
             // append lost in the FE-5 route C extraction (be7d3a5). Mirrors the
             // pre-extraction runAgentLoop entry: empty assistant message with

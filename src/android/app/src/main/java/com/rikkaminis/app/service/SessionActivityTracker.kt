@@ -493,6 +493,13 @@ object SessionActivityTracker {
             _activeSessions.value = _activeSessions.value + sessionId
             was
         }
+        // [gpt62-chat-state S3] A run just started. The interrupted-tail set that
+        // MinisApp derives from the DB stops describing this session the moment
+        // the tracker says it is streaming — `badgeReconcileInput` subtracts the
+        // active set, so a derivation that read it BEFORE this point would add
+        // PAUSED to a session that is now demonstrably running. Bumping here is
+        // what makes that stale derivation refusable instead of merely unlikely.
+        SessionBadgeRevision.bump()
         if (onStop != null) {
             synchronized(streamCancellers) { streamCancellers[sessionId] = onStop }
         }
@@ -549,6 +556,13 @@ object SessionActivityTracker {
             was
         }
         synchronized(streamCancellers) { streamCancellers.remove(sessionId) }
+        // [gpt62-chat-state S3] A run just ENDED. Any badge derivation that read
+        // the tail before this point may still believe this session is
+        // interrupted (it can also have read a tail that a final persist has
+        // since extended). Bumping invalidates that derivation, which is the
+        // difference between "the completed task usually shows clean" and "the
+        // completed task cannot come back as paused".
+        SessionBadgeRevision.bump()
         val wasError = pendingErrorFlag.consume(sessionId)
         AppLogger.info(TAG, "Session deactivated: $sessionId (total: ${_activeSessions.value.size})")
 

@@ -114,6 +114,60 @@ object SessionBadgeStore {
         Log.d(TAG, "reconcileInterruptedSessions: ${interruptedIds.size} interrupted")
     }
 
+    /**
+     * [gpt62-chat-state S3] Reconcile ONLY if nothing that invalidates the
+     * derivation happened while it was being read.
+     *
+     * `interruptedIds` is computed from a SUSPENDING DB query; the answer stops
+     * being true the moment a run finishes, a new turn starts, the tail is
+     * deleted, or a session loads. Writing it anyway is how a task that
+     * completed mid-read got its PAUSED badge re-added — and because
+     * `canResume.collect` only fires on a VALUE CHANGE, a later `false` that
+     * was already `false` never came back to clear it.
+     *
+     * [revisionAtRead] is [SessionBadgeRevision.current] sampled BEFORE the
+     * query. When the revision moved, this returns false and writes NOTHING:
+     * the live path (canResume → [publishPausedFromCanResume]) owns the badge
+     * for that session, and a stale set-difference must not overwrite it.
+     *
+     * @return true when the reconcile was applied.
+     */
+    fun reconcileInterruptedSessionsIfCurrent(
+        interruptedIds: Set<String>,
+        revisionAtRead: Long,
+    ): Boolean {
+        if (!SessionBadgeRevision.isCurrent(revisionAtRead)) {
+            Log.d(
+                TAG,
+                "reconcile skipped: transcript/run state changed during the tail read " +
+                    "(rev $revisionAtRead → ${SessionBadgeRevision.current()})",
+            )
+            return false
+        }
+        reconcileInterruptedSessions(interruptedIds)
+        return true
+    }
+
+    /**
+     * [gpt62-chat-state S2/S3] Publish ONE session's PAUSED badge from its
+     * authoritative live flag.
+     *
+     * This is the single write path for the live badge, and it is idempotent
+     * on purpose: the old shape relied on `canResume.collect` firing, so a
+     * `false → false` transition (deleting the tail of an already-resumable
+     * session, or a cold load that resolved to false) produced no emission and
+     * left a reconcile-added PAUSED standing. Callers that CHANGE the
+     * transcript's tail call this directly instead of hoping for an event.
+     */
+    fun publishPausedFromCanResume(sessionId: String, canResume: Boolean) {
+        if (sessionId.isEmpty()) return
+        if (canResume) {
+            push(sessionId, SessionBadgeState.PAUSED)
+        } else {
+            remove(sessionId, SessionBadgeState.PAUSED)
+        }
+    }
+
     // ── internals ────────────────────────────────────────────────────────
 
     private fun mutate(block: (Map<String, List<SessionBadgeState>>) -> Map<String, List<SessionBadgeState>>) {

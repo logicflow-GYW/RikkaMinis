@@ -430,3 +430,27 @@ internal fun ChatMessage.isCompactDividerRow(): Boolean {
     if (role != "system") return false
     return toolBlocks.any { it.toolName == "compact" && it.toolArgs.isNotEmpty() }
 }
+
+// ─── session status: thin ChatMessage adapters ──────────────────────────────
+//
+// [gpt62-chat-state] The decisions themselves live in `SessionStatusLogic.kt`
+// (pure Kotlin, JVM-testable). These two are the only parts that need the
+// `ChatMessage` shape, so they stay here — `ChatModels.kt` pulls in Android and
+// Compose and cannot be compiled off-device.
+
+/**
+ * Every DB row id this bubble stands for. See [sourceIdsFor] for the rule and
+ * why a live bubble's runtime id is not an identity.
+ */
+internal fun ChatMessage.effectiveSourceDbIds(
+    liveRows: Map<String, List<String>>,
+): List<String> = sourceIdsFor(id, sourceDbIds, liveRows)
+
+/**
+ * True when EVERY DB row behind this bubble is leaving. See [isFullyDeleted]
+ * for why the answer is "all", not "any".
+ */
+internal fun ChatMessage.isFullyDeletedBy(
+    doomed: Set<String>,
+    liveRows: Map<String, List<String>>,
+): Boolean = isFullyDeleted(effectiveSourceDbIds(liveRows), doomed)
