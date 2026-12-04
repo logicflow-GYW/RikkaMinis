@@ -237,7 +237,15 @@ object MemoryMaintenanceHost {
                     )
                     // No suspension between gateway Success and atomic receipt.
                     // A death before this checkpoint is explicitly outcome_unknown.
-                    onAnswerReceived(answer)
+                    // If the receipt write itself fails the answer is lost, but
+                    // the tokens were still spent: record them and then rethrow
+                    // so the caller marks the outcome unknown rather than silent.
+                    var receiptFailure: Throwable? = null
+                    try {
+                        onAnswerReceived(answer)
+                    } catch (t: Throwable) {
+                        receiptFailure = t
+                    }
                     // [T-internal-usage-events] Same rule as every other
                     // gateway call site: the tokens were spent, so the ledger
                     // must see them — including when the answer is later
@@ -259,6 +267,7 @@ object MemoryMaintenanceHost {
                     // The recorder has no cross-crash idempotency key and may
                     // swallow an insert failure. Never replay it from a receipt
                     // or call this exactly-once; retain attempted_or_unknown.
+                    receiptFailure?.let { throw it }
                     answer
                 }
                 is ProviderExecutionGateway.SendResult.RemoteFailure ->
