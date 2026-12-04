@@ -179,22 +179,36 @@ class MemoryRepository(private val memoryDir: File) {
             .takeIf { it.isFile }
             ?.let { runCatching { it.readText() }.getOrDefault("") }
             .orEmpty()
+        // ONE parse for the whole walk: which names have an EXACT version record,
+        // and whether the ledger can be trusted at all. A name with exact records
+        // is decided by those records (so an edited log is new work and a partial
+        // is not complete); a name with none keeps the shared rollup candidate
+        // predicate, which the executor uses too — the hint and the tool must not
+        // drift. A damaged ledger proves nothing, so every source stays eligible.
+        val parsed = com.rikkaminis.app.workspace.MemoryRollupDocument.parse(rollupContent)
+        val exactNames = parsed.commits.flatMap { it.sourceHashes.keys }.toSet()
         return memoryDir.listFiles()
             ?.filter { it.isFile }
             ?.filter { file ->
-                // The old date-only candidate predicate silently hid a newer
-                // hash and could call partial complete. Exact B decisions win.
                 if (!com.rikkaminis.app.workspace.MemoryRollupEngine.isPastDailyLog(
                         file.name, file.length(), todayStr)) return@filter false
                 val bytes = runCatching { file.readBytes() }.getOrNull() ?: return@filter false
-                val decision = com.rikkaminis.app.workspace.MemoryRollupDocument.versionDecision(
-                    rollupContent, file.name,
-                    com.rikkaminis.app.workspace.MemoryMaintenanceModel.hashOf(bytes),
-                )
-                !decision.complete && decision.disposition != "legacy_covered" &&
-                    com.rikkaminis.app.workspace.MemoryRollupEngine.distillableEntries(
-                        com.rikkaminis.app.workspace.MemoryRollupEngine.extractEntries(String(bytes, Charsets.UTF_8)),
-                    ).isNotEmpty()
+                val incomplete = when {
+                    !parsed.versionsHealthy -> true
+                    file.name in exactNames -> {
+                        val decision = com.rikkaminis.app.workspace.MemoryRollupDocument.versionDecision(
+                            rollupContent, file.name,
+                            com.rikkaminis.app.workspace.MemoryMaintenanceModel.hashOf(bytes),
+                        )
+                        !decision.complete && decision.disposition != "legacy_covered"
+                    }
+                    else -> com.rikkaminis.app.workspace.MemoryRollupEngine.isRollupCandidate(
+                        file.name, file.length(), todayStr, rollupContent,
+                    ) { runCatching { file.readText() }.getOrNull() }
+                }
+                incomplete && com.rikkaminis.app.workspace.MemoryRollupEngine.distillableEntries(
+                    com.rikkaminis.app.workspace.MemoryRollupEngine.extractEntries(String(bytes, Charsets.UTF_8)),
+                ).isNotEmpty()
             }
             ?.map { it.name to it.length() }
             ?.sortedByDescending { it.second }
