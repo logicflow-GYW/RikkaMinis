@@ -99,17 +99,24 @@ class MemoryMaintenanceQuoteEvidenceTest {
     }
 
     @Test
-    fun quoteFoundInTheSecondDeclaredSource_isAccepted() {
-        // A rule may cite several sources; the quote only has to appear in ONE
-        // of them. This pins that the fix did not over-tighten into "quote must
-        // be in the first source".
+    fun quoteFoundInOnlySecondSource_doesNotAuthorizeFirstSource() {
+        // Every cited source needs its OWN matching evidence; borrowing the
+        // second source's quote used to manufacture first-source provenance.
         val answer = """{"rules":[
             {"text":"分支隔离","sources":["2026-09-01.md","2026-09-02.md"],"quote":"纪律：分支隔离"}
         ]}""".trimIndent()
         val result = MemoryMaintenanceModel.validate(answer, listOf(s1, s2))
-        val accepted = result as MemoryMaintenanceModel.Validation.Accepted
-        assertEquals(1, accepted.rules.size)
-        assertEquals(listOf("2026-09-01.md", "2026-09-02.md"), accepted.rules[0].sources)
+        assertTrue(result is MemoryMaintenanceModel.Validation.Rejected)
+    }
+
+    @Test
+    fun separateQuoteForEverySource_isAccepted() {
+        val answer = """{"rules":[
+            {"text":"分支隔离","sources":["2026-09-01.md","2026-09-02.md"],
+             "quotes":{"2026-09-01.md":"改门前先跑门","2026-09-02.md":"纪律：分支隔离"}}
+        ]}""".trimIndent()
+        val accepted = MemoryMaintenanceModel.validate(answer, listOf(s1, s2)) as MemoryMaintenanceModel.Validation.Accepted
+        assertEquals(2, accepted.rules.single().evidence.size)
     }
 
     @Test

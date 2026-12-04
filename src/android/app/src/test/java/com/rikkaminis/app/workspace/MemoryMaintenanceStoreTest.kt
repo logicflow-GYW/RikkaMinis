@@ -90,6 +90,7 @@ class MemoryMaintenanceStoreTest {
             primaryEntryId = "a",
             fallbackEntryIds = listOf("b"),
             parkedHashes = mapOf("2026-09-01.md" to "h1"),
+            parked = listOf(MemoryMaintenanceModel.Parked("2026-09-01.md", "h1", "auth", releaseOnRouteChange = true)),
         )
         // Same configuration (what syncConfig does on every cycle): keep it.
         assertEquals(
@@ -104,19 +105,15 @@ class MemoryMaintenanceStoreTest {
     }
 
     @Test
-    fun decode_blank_isDefaults() {
-        val s = MemoryMaintenanceStore.decode("").state
-        assertEquals(false, s.aiEnabled)
-        assertTrue(s.sources.isEmpty())
-        assertNull(s.claim)
-        assertEquals(MemoryMaintenanceModel.STATUS_NEVER, s.lastStatus)
+    fun decode_blank_isCorruptNotMissing() {
+        val snapshot = MemoryMaintenanceStore.decode("")
+        assertEquals(MemoryMaintenanceStore.Health.CORRUPT, snapshot.health)
+        assertEquals(MemoryMaintenanceStore.Health.MISSING, MemoryMaintenanceStore.inspect(null).health)
     }
 
     @Test
-    fun decode_corruptJson_degradesToDefaults() {
-        val s = MemoryMaintenanceStore.decode("{ this is not json").state
-        assertEquals(false, s.aiEnabled)
-        assertNull(s.claim)
+    fun decode_corruptJson_neverDegradesToFreshInstall() {
+        assertEquals(MemoryMaintenanceStore.Health.CORRUPT, MemoryMaintenanceStore.decode("{ this is not json").health)
     }
 
     @Test

@@ -973,24 +973,11 @@ internal suspend fun ChatViewModel.executeMemoryRollupTool(): ToolExecutionResul
     // (below): a session with /memory off must not let a rollup call write
     // MEMORY-ROLLUP.md. Covers both dispatch sites (main loop + sub-agent
     // loop) — they share this single wrapper.
-    // The loop's wiring needs the app singletons (provider repository, state
-    // file location). A ViewModel built without them (tests, previews) simply
-    // passes null and the executor keeps the legacy path — never a silent
-    // second writer, just the pre-existing behaviour.
-    val app = context.applicationContext as? com.rikkaminis.app.MinisApp
-    val maintenance: (suspend () -> com.rikkaminis.app.workspace.MemoryMaintenanceRunner.Outcome)? =
-        app?.let {
-            {
-                val runner = com.rikkaminis.app.workspace.MemoryMaintenanceHost.runner(
-                    context = it,
-                    memoryDir = repo.memoryDirectory(),
-                    providerRepository = it.providerRepository,
-                    chatDao = chatRepository.dao,
-                )
-                com.rikkaminis.app.workspace.MemoryMaintenanceHost.syncConfig(runner)
-                runner.runManual()
-            }
-        }
+    // Always supply the shared owner, even without app wiring: fail closed rather
+    // than falling through to the legacy writer. The executor checks memory-off FIRST.
+    val maintenance: suspend () -> com.rikkaminis.app.workspace.MemoryMaintenanceRunner.Outcome = {
+        com.rikkaminis.app.workspace.MemoryMaintenanceHost.runManual()
+    }
     return com.rikkaminis.app.ui.chat.executeMemoryRollupTool(
         repo,
         _memoryEnabled.value,
@@ -1651,10 +1638,8 @@ Sub-agent routing: sub-agent dispatch is currently DISABLED (runtime.subagentEna
     // When the largest daily log is large, suggest the agent run
     // memory_rollup to distill stable rules. MEMORY-ROLLUP.md (if it
     // exists) is injected as a compact alternative to raw logs.
-    // [fix/send-prompt-bloat] Injection now goes through
-    // MemoryRepository.loadRollupFragment() (tail-preferring byte cap)
-    // instead of a verbatim readText() — the rollup grows monotonically
-    // and previously inflated the send/retry prompt prefix unboundedly.
+    // Whole-entry read-only projection; its separator + explanation are already
+    // included in the current byte cap. Never add an unbudgeted wrapper below.
     // [debt-1026 B5] ONE snapshot for both values. `dailyLogSizeSummary()` and
     // `largestDailyLogBytes()` each re-walked `dailyLogSizes()` — which reads
     // MEMORY-ROLLUP.md plus every candidate daily log in full — so each
@@ -1692,7 +1677,6 @@ Sub-agent routing: sub-agent dispatch is currently DISABLED (runtime.subagentEna
         // fragment (moved below, after Runtime context), which changes
         // on EVERY memory_write.
         if (rollupFragment != null) {
-            append("\n\nMemory rollup (MEMORY-ROLLUP.md — stable rules distilled from daily logs):\n")
             append(rollupFragment)
         }
         // Runtime context: deterministic ordering (date → tz → lang →

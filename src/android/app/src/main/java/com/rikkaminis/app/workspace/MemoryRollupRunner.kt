@@ -66,16 +66,18 @@ class MemoryRollupRunner(
                 return Outcome.NO_LOG_YESTERDAY
             }
 
+            if (!MemoryRollupEngine.isPastDailyLog(logFile.name, logFile.length(), dateFmt.format(now()))) return Outcome.NO_LOG_YESTERDAY
+            val logText = logFile.readText()
             val rollupFile = File(memoryDir, MemoryRollupEngine.ROLLUP_FILE)
             if (rollupFile.exists()) {
-                val existing = runCatching { rollupFile.readText() }.getOrDefault("")
-                if (MemoryRollupEngine.hasRollupForDate(existing, resolvedDate)) {
-                    Log.i(TAG, "$resolvedDate already rolled up — skip (idempotent)")
+                val existing = rollupFile.readText()
+                val decision = MemoryRollupDocument.versionDecision(existing, logFile.name, MemoryMaintenanceModel.hashOf(logText))
+                if (!decision.maySendAutomatically) {
+                    Log.i(TAG, "$resolvedDate already handled (${decision.disposition}) — skip")
                     return Outcome.SKIPPED_ALREADY
                 }
             }
 
-            val logText = logFile.readText()
             val entries = MemoryRollupEngine.extractEntries(logText)
             // [dv28-A3] Candidacy owns the content dimension now, so the picker
             // can only select a log that holds a distillable entry. This branch

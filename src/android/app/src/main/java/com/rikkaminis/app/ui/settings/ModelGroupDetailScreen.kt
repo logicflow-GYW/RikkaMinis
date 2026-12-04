@@ -316,6 +316,7 @@ fun ModelGroupDetailScreen(
                     val entry = SystemVoiceEntries.resolveIn(config.modelEntries, entryId)
 
                     if (entry == null) {
+                        var showMenu by remember(entryId) { mutableStateOf(false) }
                         // Stale member: UUID no longer resolves to any ModelEntry
                         ReorderableItem(reorderState, key = entryId) { isDragging ->
                             ListItem(
@@ -349,16 +350,24 @@ fun ModelGroupDetailScreen(
                                     )
                                 },
                                 trailingContent = {
-                                    IconButton(onClick = {
-                                        val newIds = memberIds.toMutableList().apply { remove(entryId) }
-                                        memberIds = newIds
-                                        providerRepository.updateGroup(currentGroup().copy(memberEntryIds = newIds.toMutableList()))
-                                    }) {
-                                        Icon(
-                                            imageVector = Icons.Default.Delete,
-                                            contentDescription = stringResource(R.string.common_remove),
-                                            tint = MaterialTheme.colorScheme.error,
-                                        )
+                                    Box {
+                                        IconButton(onClick = { showMenu = true }) {
+                                            Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.model_group_detail_more_options))
+                                        }
+                                        com.rikkaminis.app.ui.components.MinisMenu(
+                                            expanded = showMenu,
+                                            onDismissRequest = { showMenu = false },
+                                        ) {
+                                            DropdownMenuItem(
+                                                text = { Text(stringResource(R.string.model_group_detail_remove_from_group), color = MaterialTheme.colorScheme.error) },
+                                                onClick = {
+                                                    showMenu = false
+                                                    val newIds = memberIds.toMutableList().apply { remove(entryId) }
+                                                    memberIds = newIds
+                                                    providerRepository.updateGroup(currentGroup().copy(memberEntryIds = newIds.toMutableList()))
+                                                },
+                                            )
+                                        }
                                     }
                                 },
                             )

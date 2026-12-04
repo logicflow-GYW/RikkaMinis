@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_action_more_options">추가 옵션</string>
+    <string name="settings_state_expanded">펼쳐짐</string>
+    <string name="settings_state_collapsed">접힘</string>
+</resources>

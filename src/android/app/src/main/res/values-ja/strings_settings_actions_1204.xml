@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_action_more_options">その他のオプション</string>
+    <string name="settings_state_expanded">展開済み</string>
+    <string name="settings_state_collapsed">折りたたみ済み</string>
+</resources>

@@ -45,6 +45,12 @@ object MemoryMaintenanceModel {
         val publishedHash: String? = null,
         /** Hash observed at the last scan — the version a retry must match. */
         val observedHash: String? = null,
+        val versionHash: String? = null,
+        val disposition: String = "pending",
+        val attemptId: String? = null,
+        val acceptedCount: Int = 0,
+        val rejectedCount: Int = 0,
+        val reasons: List<String> = emptyList(),
     )
 
     /**
@@ -83,13 +89,47 @@ object MemoryMaintenanceModel {
          * matching) and by the user picking a different model.
          */
         val parkedHashes: Map<String, String> = emptyMap(),
+        val parked: List<Parked> = emptyList(),
+        val consentRevision: Long = 0,
+        val routeRevision: Long = 0,
+        val phase: String = "idle",
+        val storageHealth: String = "valid",
+        val lastActualEntryId: String = "",
+        val lastCheckedAtMs: Long = 0,
     ) {
         fun sourceFor(name: String): SourceState? = sources.firstOrNull { it.name == name }
     }
 
+    const val POLICY_VERSION = 2
+    const val DISPOSITION_CHECKED = "checked_no_rules"
+    const val DISPOSITION_PARTIAL = "partial"
+    const val DISPOSITION_INVALID = "invalid_output"
+    const val DISPOSITION_BLOCKED = "blocked"
+    const val DISPOSITION_UNKNOWN = "outcome_unknown"
+
+    /** One reason string so the UI, the state file and the tests agree. */
+    const val LEDGER_UNREADABLE_REASON =
+        "rollup version ledger is unreadable — coverage cannot be proven; nothing was sent"
+
+    data class Parked(
+        val sourceName: String,
+        val sourceHash: String,
+        val reason: String,
+        val policyVersion: Int = POLICY_VERSION,
+        val routeRevision: Long = 0,
+        val releaseOnRouteChange: Boolean = false,
+    )
+
+    data class Configuration(
+        val enabled: Boolean,
+        val primaryEntryId: String,
+        val fallbackEntryIds: List<String>,
+        val consentRevision: Long,
+        val routeRevision: Long,
+    )
+
     /**
-     * An in-flight batch. [leaseUntilMs] fences a dead process: a claim whose
-     * lease expired may be taken over, a live one may not.
+     * An in-flight batch. Lease is diagnostic, NEVER permission to buy again.
      */
     data class Claim(
         val generation: Long,
@@ -116,6 +156,10 @@ object MemoryMaintenanceModel {
          */
         val primaryEntryId: String = "",
         val fallbackEntryIds: List<String> = emptyList(),
+        val attemptId: String = "",
+        val consentRevision: Long = 0,
+        val routeRevision: Long = 0,
+        val attemptedEntryIds: List<String> = emptyList(),
     )
 
     const val STATUS_NEVER = "never"
@@ -138,53 +182,98 @@ object MemoryMaintenanceModel {
         val hasWork: Boolean,
     )
 
-    /**
-     * [premerge-1203] Seed coverage from the ROLLUP FILE.
-     *
-     * The published coverage used to live only in this state file, so the
-     * rollup file's own coverage (the ledger block, and for a legacy file its
-     * `## Rollup <date>` headings) was consulted at PUBLISH time only. An
-     * install upgrading from the legacy format therefore had an empty
-     * `sources` list and re-billed every old log once — the file said
-     * "2026-09-01 is distilled", the loop said "never seen it".
-     *
-     * A date covered by the file counts as covered for the bytes the log has
-     * NOW: the file records dates, not hashes, so that is the strongest claim
-     * it can make — and it is exactly what [MemoryRollupEngine.hasRollupForDate]
-     * already means for the manual tool. An edit afterwards changes the hash
-     * and makes the log pending again, so this can never hide new content.
-     *
-     * Pure: takes the covered dates, returns a state, no I/O.
-     */
+    /** Legacy coverage never invents an exact historical hash. */
     fun applyDocumentCoverage(
         state: State,
         observations: List<SourceObservation>,
         coveredDates: Set<String>,
     ): State {
-        if (coveredDates.isEmpty()) return state
-        val covered = state.sources.associateBy { it.name }.toMutableMap()
-        var changed = false
-        for (obs in observations) {
-            val date = obs.name.removeSuffix(".md")
-            if (date !in coveredDates) continue
-            val prev = covered[obs.name]
-            if (prev?.publishedHash != null) continue
-            covered[obs.name] = (prev ?: SourceState(obs.name)).copy(publishedHash = obs.hash)
-            changed = true
+        val sources = state.sources.associateBy { it.name }.toMutableMap()
+        for (o in observations) {
+            val previous = sources[o.name]
+            if (o.name.removeSuffix(".md") !in coveredDates || previous != null) continue
+            sources[o.name] = SourceState(o.name, observedHash = o.hash, disposition = "legacy_covered")
         }
-        if (!changed) return state
-        return state.copy(sources = covered.values.sortedBy { it.name })
+        return state.copy(sources = sources.values.sortedBy { it.name })
     }
 
-    /**
-     * Park [sources] as un-sendable, keeping any other parked entry.
-     *
-     * [premerge-1203] A log whose own bytes exceed the batch cap can never be
-     * put in a prompt, so it must not be retried every cycle (that is a
-     * status flap now and a paid call the moment a cap bug lets it through).
-     * Parking it uses the SAME release rule as every other parked batch: an
-     * edit (hash change), a model change or an explicit manual run.
-     */
+    /** The same exact-version decision is used by automatic and manual paths. */
+    fun applyDocument(state: State, observations: List<SourceObservation>, raw: String): State {
+        val p = MemoryRollupDocument.parse(raw)
+        // A damaged version ledger cannot prove completion of anything, and its
+        // date lines must not be promoted either: "unknown" is the only honest
+        // answer and it never authorises a send.
+        if (!p.versionsHealthy) {
+            // FAIL CLOSED, and fail closed for EVERY observed source — including
+            // one the state file has never seen. Mapping only the sources that
+            // are already in `state` left a fresh log with `sourceFor == null`,
+            // and `needsAutomaticSend` reads null as "never sent" => the damaged
+            // document authorised a brand-new paid call (F-B1).
+            //
+            // Nothing about the document is trusted here: a previously recorded
+            // `publishedHash` came from that same ledger, so it cannot prove
+            // coverage either. Budget, claim and parked state are left untouched.
+            val merged = state.sources.associateBy { it.name }.toMutableMap()
+            for (o in observations) {
+                merged[o.name] = (merged[o.name] ?: SourceState(o.name)).copy(
+                    observedHash = o.hash,
+                    disposition = DISPOSITION_BLOCKED,
+                    reasons = listOf(LEDGER_UNREADABLE_REASON),
+                )
+            }
+            return state.copy(
+                storageHealth = "corrupt",
+                sources = merged.values.sortedBy { it.name },
+                lastStatus = DISPOSITION_BLOCKED,
+                lastError = LEDGER_UNREADABLE_REASON,
+            )
+        }
+        // Only a newly verified healthy document releases the block owned by
+        // that document. Unrelated unknown outcomes, parked bytes and budgets
+        // are not reset; their reasons have independent lifecycles.
+        val recovered = if (state.storageHealth == "corrupt" &&
+            state.lastError == LEDGER_UNREADABLE_REASON
+        ) state.copy(storageHealth = "valid", lastError = "", sources = state.sources.filterNot {
+            it.disposition == DISPOSITION_BLOCKED && it.reasons == listOf(LEDGER_UNREADABLE_REASON)
+        }) else state
+        val exactNames = p.commits.flatMap { it.sourceHashes.keys }.toSet()
+        var next = applyDocumentCoverage(recovered, observations, p.ledgerDates.toSet() - exactNames.map { it.removeSuffix(".md") }.toSet())
+        val sources = next.sources.associateBy { it.name }.toMutableMap()
+        for (o in observations) {
+            val decision = MemoryRollupDocument.versionDecision(raw, o.name, o.hash)
+            if (decision.attemptId == null) {
+                if (o.name in exactNames) sources[o.name] = SourceState(o.name, observedHash = o.hash)
+                continue
+            }
+            sources[o.name] = SourceState(
+                name = o.name,
+                publishedHash = o.hash.takeIf { decision.complete }, observedHash = o.hash,
+                versionHash = o.hash, disposition = decision.disposition, attemptId = decision.attemptId,
+                acceptedCount = decision.acceptedCount ?: 0, rejectedCount = decision.rejectedCount ?: 0,
+            )
+        }
+        next = next.copy(sources = sources.values.sortedBy { it.name })
+        return next
+    }
+
+    fun needsAutomaticSend(observation: SourceObservation, state: State): Boolean {
+        // A blocked/unknown disposition for THESE bytes is a decision not to
+        // send, whichever reason produced it (damaged ledger, unprovable
+        // coverage). Without this arm a blocked entry fell through to the
+        // publishedHash comparison and looked like new work.
+        val blocked = state.sourceFor(observation.name)
+        if (blocked != null && blocked.observedHash == observation.hash &&
+            blocked.disposition in setOf(DISPOSITION_BLOCKED, DISPOSITION_UNKNOWN)
+        ) return false
+        val s = state.sourceFor(observation.name)
+        if (state.parkedHashes[observation.name] == observation.hash) return false
+        if (s == null) return true
+        if (s.versionHash == observation.hash && s.disposition != "pending") return false
+        if (s.disposition == "legacy_covered" && s.observedHash == observation.hash) return false
+        return s.publishedHash != observation.hash
+    }
+
+    /** Park [sources] with a reason, without releasing unrelated blocked bytes. */
     fun parkUnsendable(
         state: State,
         sources: List<SourceObservation>,
@@ -315,7 +404,16 @@ object MemoryMaintenanceModel {
          * preference is the authority; the state file is a cache of it.
          */
         liveConsentEnabled: Boolean? = null,
+        liveConfiguration: Configuration? = null,
     ): String? = when {
+        liveConfiguration != null && (
+            !liveConfiguration.enabled || liveConfiguration.consentRevision != claim.consentRevision ||
+                liveConfiguration.routeRevision != claim.routeRevision ||
+                liveConfiguration.primaryEntryId != claim.primaryEntryId ||
+                liveConfiguration.fallbackEntryIds != claim.fallbackEntryIds
+            ) -> "configuration/consent revision changed while the batch ran"
+        current.consentRevision != claim.consentRevision || current.routeRevision != claim.routeRevision ->
+            "persisted configuration/consent revision changed while the batch ran"
         liveConsentEnabled == false ->
             "consent was revoked while the batch ran — nothing was published"
         !current.aiEnabled ->
@@ -349,20 +447,7 @@ object MemoryMaintenanceModel {
      * sort lexicographically) so a backlog drains chronologically.
      */
     fun pendingOf(observations: List<SourceObservation>, state: State): Pending {
-        val changed = observations
-            .filter { obs ->
-                val prev = state.sourceFor(obs.name)
-                prev?.publishedHash != obs.hash
-            }
-            // [fix after CI run 47047997827] A parked batch is not work until
-            // its inputs move. Without this the same bytes came back as
-            // "pending" on every trigger and the loop re-sent a batch that had
-            // already exhausted its attempts (or hit an auth error), one paid
-            // call per resume. Any source whose hash differs from the parked
-            // snapshot releases the whole batch — the user edited something, so
-            // a new attempt is legitimate.
-            .filter { obs -> state.parkedHashes.isEmpty() || state.parkedHashes[obs.name] != obs.hash }
-            .sortedBy { it.name }
+        val changed = observations.filter { needsAutomaticSend(it, state) }.sortedBy { it.name }
         return Pending(
             sources = changed,
             entries = changed.sumOf { it.entries },
@@ -427,6 +512,9 @@ object MemoryMaintenanceModel {
             // and a member test cannot see a reorder or a switch-and-back.
             primaryEntryId = state.primaryEntryId,
             fallbackEntryIds = state.fallbackEntryIds,
+            attemptId = java.util.UUID.randomUUID().toString(),
+            consentRevision = state.consentRevision,
+            routeRevision = state.routeRevision,
         )
     }
 
@@ -467,7 +555,12 @@ object MemoryMaintenanceModel {
         append("(to-do, pending, unverified). Each rule must be self-contained and understandable ")
         append("without the log. At most ")
         append(MemoryMaintenancePolicy.MAX_RULES_PER_BATCH)
-        append(" rules. If nothing qualifies, return {\"rules\":[]}.")
+        append(" rules. Target <= 6000 UTF-8 bytes; HARD limit ")
+        append(MemoryMaintenancePolicy.MAX_RULES_BYTES)
+        append(" UTF-8 bytes INCLUDING bullets, headings and separators. Do not exceed the target. ")
+        append("For multiple sources use quotes:{sourceFile:verbatimExcerpt} with evidence for EVERY cited source. ")
+        append("Dates/headings alone are not evidence; quote a substantive sentence. ")
+        append("If nothing qualifies, return {\"rules\":[]}.")
     }
 
     /** One batch's user message: the source table plus their entry text. */
@@ -493,94 +586,85 @@ object MemoryMaintenanceModel {
         SUPERSEDED,
     }
 
-    /** One validated rule. */
-    data class Rule(val text: String, val sources: List<String>)
+    /** Quote presence is a mechanical provenance check, NEVER entailment or consent. */
+    data class Evidence(val sourceName: String, val sourceHash: String, val quote: String, val offset: Int)
+    data class Rule(
+        val text: String,
+        val sources: List<String>,
+        val evidence: List<Evidence> = emptyList(),
+    ) {
+        val id: String get() = MemoryRuleIdentity.idFor(text)
+    }
 
     sealed class Validation {
-        data class Accepted(val rules: List<Rule>) : Validation()
+        data class Accepted(
+            val rules: List<Rule>,
+            val rejected: List<String> = emptyList(),
+            val checkedNoRules: Boolean = false,
+        ) : Validation() {
+            val disposition: String get() = when {
+                checkedNoRules -> DISPOSITION_CHECKED
+                rejected.isNotEmpty() -> DISPOSITION_PARTIAL
+                else -> STATUS_PUBLISHED
+            }
+        }
         data class Rejected(val reason: RejectReason, val detail: String) : Validation()
     }
 
-    /**
-     * Validate a model answer against the batch it was produced for.
-     *
-     * Rules are dropped (not the whole answer) when they are individually
-     * unusable: empty text, over the per-rule cap, citing a source outside
-     * the batch, or carrying a quote that does not appear in the cited source.
-     * A rule that cannot be tied to the batch is a hallucination and must not
-     * become a "stable rule" — but one bad rule must not discard the good ones.
-     *
-     * The answer as a whole is rejected when it is not JSON, has no `rules`
-     * array, or yields no valid rule at all.
-     */
+    /** Parse a complete answer. Empty array != all returned entries rejected. */
     fun validate(raw: String, batch: List<SourceObservation>): Validation {
         val jsonText = extractJsonObject(raw)
-            ?: return Validation.Rejected(RejectReason.NOT_JSON, "no JSON object in the answer")
+            ?: return Validation.Rejected(RejectReason.NOT_JSON, "no complete JSON object")
         val root = runCatching { org.json.JSONObject(jsonText) }.getOrNull()
             ?: return Validation.Rejected(RejectReason.NOT_JSON, "answer is not parseable JSON")
-        if (!root.has("rules")) {
-            return Validation.Rejected(RejectReason.NO_RULES_FIELD, "answer has no `rules` array")
-        }
         val arr = root.optJSONArray("rules")
-            ?: return Validation.Rejected(RejectReason.NO_RULES_FIELD, "`rules` is not an array")
-
+            ?: return Validation.Rejected(RejectReason.NO_RULES_FIELD, "missing rules array")
+        if (arr.length() == 0) return Validation.Accepted(emptyList(), checkedNoRules = true)
         val byName = batch.associateBy { it.name }
-        val accepted = ArrayList<Rule>(arr.length())
-        var dropped = 0
+        val accepted = ArrayList<Rule>()
+        val rejected = ArrayList<String>()
         for (i in 0 until arr.length()) {
-            val obj = arr.optJSONObject(i) ?: run { dropped++; null } ?: continue
-            val text = obj.optString("text").trim()
-            if (text.isEmpty() || text.length > MemoryMaintenancePolicy.MAX_RULE_CHARS) {
-                dropped++
-                continue
-            }
-            val names = obj.optJSONArray("sources")?.let { a ->
-                (0 until a.length()).mapNotNull { a.optString(it).takeIf { s -> s.isNotBlank() } }
+            val obj = arr.optJSONObject(i)
+            if (obj == null) { rejected.add("$i:not_object"); continue }
+            val text = (obj.opt("text") as? String)?.let(MemoryRuleIdentity::canonicalText).orEmpty()
+            if (text.isEmpty() || text.length > MemoryMaintenancePolicy.MAX_RULE_CHARS ||
+                text.contains("<!--") || text.lineSequence().any { it.startsWith("#") }
+            ) { rejected.add("$i:invalid_text"); continue }
+            val namesArray = obj.optJSONArray("sources")
+            val names = namesArray?.let { a ->
+                (0 until a.length()).mapNotNull { a.opt(it) as? String }.distinct()
             }.orEmpty()
-            if (names.isEmpty() || names.any { it !in byName }) {
-                dropped++
-                continue
+            if (names.isEmpty() || names.size != namesArray?.length() || names.any { it !in byName }) {
+                rejected.add("$i:invalid_sources"); continue
             }
-            // [gpt62-memory-1204 / M-01] `quote` is the EVIDENCE field: it is
-            // what makes a published rule traceable to a sentence the user
-            // actually wrote. It used to be optional (`quote.isEmpty() ||
-            // …`), so a model that simply omitted it — or returned `""` /
-            // whitespace — passed validation and its paraphrase became a
-            // permanent "stable rule" with nothing to check it against. A
-            // missing, blank, whitespace-only or non-matching quote now drops
-            // the rule, and one dropped rule still never discards the good
-            // ones in the same answer.
-            val quote = obj.optString("quote").trim()
-            val quoteOk = quote.isNotEmpty() && names.any { n ->
-                val src = byName[n] ?: return@any false
-                src.text.contains(quote)
+            val quotes = obj.optJSONObject("quotes")
+            val evidence = names.mapNotNull { name ->
+                val src = byName.getValue(name)
+                val quote = ((quotes?.opt(name) ?: obj.opt("quote")) as? String)?.trim().orEmpty()
+                // Bare dates/headings are locators, not evidence sentences.
+                val locatorOnly = quote.matches(Regex("[0-9\\s:./_-]+"))
+                val offset = src.text.indexOf(quote)
+                if (quote.isEmpty() || locatorOnly || offset < 0) null
+                else Evidence(name, src.hash, quote, offset)
             }
-            if (!quoteOk) {
-                dropped++
-                continue
-            }
-            accepted.add(Rule(text, names.distinct()))
+            if (evidence.size != names.size) { rejected.add("$i:missing_source_evidence"); continue }
+            accepted.add(Rule(text, names, evidence))
         }
-
-        if (accepted.isEmpty()) {
-            return Validation.Rejected(
-                RejectReason.NO_VALID_RULES,
-                "0 of ${arr.length()} rule(s) survived validation (dropped $dropped)",
+        if (accepted.isEmpty()) return Validation.Rejected(
+            RejectReason.NO_VALID_RULES, "0 of ${arr.length()} survived: ${rejected.joinToString()}",
+        )
+        val distinct = accepted.groupBy { it.id }.values.map { rules ->
+            rules.first().copy(
+                sources = rules.flatMap { it.sources }.distinct(),
+                evidence = rules.flatMap { it.evidence }.distinct(),
             )
         }
-        // Budget is a hard ceiling on ONE publish: an over-budget answer is not
-        // trimmed (trimming would publish a silently different rule set) — it
-        // is rejected so the next batch starts from the same sources.
-        val totalBytes = accepted.sumOf { it.text.toByteArray(Charsets.UTF_8).size }
-        if (accepted.size > MemoryMaintenancePolicy.MAX_RULES_PER_BATCH ||
-            totalBytes > MemoryMaintenancePolicy.MAX_RULES_BYTES
-        ) {
-            return Validation.Rejected(
-                RejectReason.OVER_BUDGET,
-                "${accepted.size} rules / $totalBytes bytes exceed the publish budget",
-            )
+        val rendered = renderSection(distinct, "batch", "0000-00-00 00:00")
+        val bytes = rendered.toByteArray(Charsets.UTF_8).size
+        if (arr.length() > MemoryMaintenancePolicy.MAX_RULES_PER_BATCH || bytes > MemoryMaintenancePolicy.MAX_RULES_BYTES) {
+            return Validation.Rejected(RejectReason.OVER_BUDGET, "${arr.length()} candidates / $bytes rendered UTF-8 bytes exceed hard budget")
         }
-        return Validation.Accepted(accepted)
+        return Validation.Accepted(distinct, rejected)
     }
 
     /** First balanced `{…}` in [raw] — models sometimes wrap JSON in prose. */
@@ -637,7 +721,7 @@ object MemoryMaintenanceModel {
         append(" — stable rules distilled from the daily logs. The originals are untouched. -->\n\n")
         append("### 维护提炼\n\n")
         for (r in rules) {
-            append("- ").append(r.text.replace('\n', ' ').trim()).append('\n')
+            append("- ").append(MemoryRuleIdentity.canonicalText(r.text).replace("\n", "\n  ")).append('\n')
         }
     }
 
@@ -680,6 +764,48 @@ object MemoryMaintenanceModel {
             lastStatus = STATUS_PUBLISHED,
             lastError = "",
             lastPublishAtMs = nowMs,
+        )
+    }
+
+    /** Conservative full-text IDs; multiline continuations retain their bytes. */
+    fun documentRuleIds(raw: String): Set<String> {
+        val body = MemoryRollupDocument.injectableBody(raw).orEmpty()
+        val rules = ArrayList<String>()
+        var current: StringBuilder? = null
+        for (line in body.lineSequence()) {
+            if (line.startsWith("- ")) {
+                current?.let { rules.add(it.toString()) }
+                current = StringBuilder(line.removePrefix("- "))
+            } else if (line.startsWith("  ") && current != null) {
+                current.append('\n').append(line.removePrefix("  "))
+            } else {
+                current?.let { rules.add(it.toString()) }; current = null
+            }
+        }
+        current?.let { rules.add(it.toString()) }
+        return rules.map(MemoryRuleIdentity::idFor).toSet()
+    }
+
+    /** Reconcile a committed document after any crash; never changes spend. */
+    fun afterCommit(state: State, commit: MemoryRollupDocument.VersionCommit): State {
+        val sources = state.sources.associateBy { it.name }.toMutableMap()
+        for ((name, hash) in commit.sourceHashes) {
+            sources[name] = SourceState(
+                name, publishedHash = hash.takeIf {
+                    commit.disposition == STATUS_PUBLISHED || commit.disposition == DISPOSITION_CHECKED
+                }, observedHash = hash, versionHash = hash, disposition = commit.disposition,
+                attemptId = commit.attemptId, acceptedCount = commit.acceptedCount,
+                rejectedCount = commit.rejectedCount, reasons = commit.reasons,
+            )
+        }
+        return state.copy(
+            sources = sources.values.sortedBy { it.name }, generation = maxOf(state.generation, commit.generation),
+            claim = null, phase = "idle", storageHealth = "valid", nextAttemptAtMs = 0,
+            consecutiveFailures = 0, pendingSinceMs = 0,
+            parkedHashes = state.parkedHashes - commit.sourceHashes.keys,
+            parked = state.parked.filterNot { it.sourceName in commit.sourceHashes },
+            lastStatus = commit.disposition, lastError = commit.reasons.joinToString().take(400),
+            lastPublishAtMs = commit.committedAtMs, lastCheckedAtMs = commit.committedAtMs,
         )
     }
 
@@ -744,7 +870,7 @@ object MemoryMaintenanceModel {
         /** 429 / quota — the provider is throttling; another model may work. */
         RATE_LIMIT,
 
-        /** 5xx / connection reset / provider unavailable. */
+        /** An explicit provider 5xx/server error, not an ambiguous transport loss. */
         SERVER,
 
         /** The entry no longer resolves (model deleted, provider removed). */
@@ -793,14 +919,17 @@ object MemoryMaintenanceModel {
         return when {
             has("cancel", "abort") -> FailKind.CANCELLED
             has("missing_api_key", "invalid_api_key", "unauthorized", "401", "403",
-                "auth", "permission") -> FailKind.AUTH
+                "auth", "permission", "provider_disabled") -> FailKind.AUTH
             has("model_not_found", "model_missing", "no_such_model", "model not found") ->
                 FailKind.MODEL_MISSING
             has("429", "rate_limit", "rate limit", "quota", "too many requests") ->
                 FailKind.RATE_LIMIT
             has("timeout", "timed out", "deadline") -> FailKind.TIMEOUT
-            has("500", "502", "503", "504", "server_error", "unavailable",
-                "connection", "reset", "eof") -> FailKind.SERVER
+            // Worker JSON is an envelope, not proof that the provider rejected
+            // a call. Connection loss / unreadable IPC results may follow billing.
+            c == "unavailable" -> FailKind.OTHER
+            has("500", "502", "503", "504", "529", "server_error") -> FailKind.SERVER
+            has("connection", "reset", "eof", "unavailable") -> FailKind.OTHER
             has("json", "schema", "truncat", "no_rules", "invalid",
                 "ceiling", "output_ceiling") -> FailKind.BAD_OUTPUT
             else -> FailKind.OTHER

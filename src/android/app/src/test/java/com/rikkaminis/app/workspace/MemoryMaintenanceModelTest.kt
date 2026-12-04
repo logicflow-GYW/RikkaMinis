@@ -223,13 +223,11 @@ class MemoryMaintenanceModelTest {
     }
 
     @Test
-    fun validate_emptyRules_isRejected_notPublished() {
-        val result = MemoryMaintenanceModel.validate("""{"rules":[]}""", listOf(s1))
-        assertEquals(
-            "an empty answer must not publish an empty section",
-            MemoryMaintenanceModel.RejectReason.NO_VALID_RULES,
-            (result as MemoryMaintenanceModel.Validation.Rejected).reason,
-        )
+    fun validate_emptyRules_isCheckedWithoutRulePublication() {
+        val result = MemoryMaintenanceModel.validate("""{"rules":[]}""", listOf(s1)) as MemoryMaintenanceModel.Validation.Accepted
+        assertEquals("checked_no_rules", result.disposition)
+        assertTrue(result.rules.isEmpty())
+        assertTrue(result.checkedNoRules)
     }
 
     @Test

@@ -23,6 +23,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -45,6 +47,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -236,7 +240,7 @@ fun SettingsRow(
     icon: ImageVector? = null,
     iconColor: Color = MaterialTheme.colorScheme.primary,
     onClick: (() -> Unit)? = null,
-    showChevron: Boolean = onClick != null,
+    showChevron: Boolean = false,
     showDivider: Boolean = true,
     titleColor: Color = MaterialTheme.colorScheme.onSurface,
     trailing: (@Composable () -> Unit)? = null,
@@ -244,10 +248,11 @@ fun SettingsRow(
     // two-line content (e.g. the model list: name + id) passes 72dp for the MD3
     // double-line height. Default keeps every other row at the single-line 56dp.
     minHeight: Dp = 56.dp,
+    modifier: Modifier = Modifier,
 ) {
     Column {
         Row(
-            modifier = Modifier
+            modifier = modifier
                 .fillMaxWidth()
                 // [T-android-settings-ui-md3] #1/#8 fixed List Item height so every
                 // toggle/value/nav row in a section is uniform (was content-driven
@@ -330,6 +335,25 @@ fun SettingsRow(
     }
 }
 
+/** Expansion state belongs to the clickable row, not a second touch target. */
+@Composable
+fun Modifier.settingsExpansionState(expanded: Boolean): Modifier {
+    val description = stringResource(
+        if (expanded) R.string.settings_state_expanded else R.string.settings_state_collapsed,
+    )
+    return semantics { stateDescription = description }
+}
+
+/** One icon pair for settings disclosure rows; this is state, not navigation. */
+@Composable
+fun SettingsExpansionIndicator(expanded: Boolean) {
+    Icon(
+        imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+        contentDescription = null,
+        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
 /** Title + Switch row. */
 @Composable
 fun SettingsSwitchRow(
@@ -364,13 +388,9 @@ fun SettingsSwitchRow(
 /**
  * Title + right-aligned value text (tap opens picker/detail).
  *
- * [gpt62-memory-1204 / ADD-memory-ui] [showChevron] is an OPT-IN override, not
- * a new default: it defaults to null, which keeps the historical
- * `onClick != null` rule for every existing caller. Only a row that does NOT
- * navigate — it opens a dialog, or performs an action — passes `false`, so the
- * decorative `>` stops implying "there is a next screen". Added as the LAST
- * parameter with a default so every positional call site keeps compiling and
- * behaving identically.
+ * [settings-consistency-1204] Decorative arrows are off for every ordinary
+ * settings row, including navigation. Keep the nullable tail parameter for
+ * source compatibility; null follows the same arrow-free default as SettingsRow.
  */
 @Composable
 fun SettingsValueRow(
@@ -390,7 +410,7 @@ fun SettingsValueRow(
         icon = icon,
         iconColor = iconColor,
         onClick = onClick,
-        showChevron = showChevron ?: (onClick != null),
+        showChevron = showChevron ?: false,
         showDivider = showDivider,
         trailing = {
             Text(

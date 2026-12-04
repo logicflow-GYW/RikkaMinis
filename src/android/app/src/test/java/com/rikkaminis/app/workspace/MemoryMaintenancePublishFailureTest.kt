@@ -155,10 +155,11 @@ class MemoryMaintenancePublishFailureTest {
         // survived to its lease expiry and every following resume could take
         // the batch over and pay again, forever.
         //
-        // The fix routes it through afterFailure, so the retries are bounded by
-        // MAX_ATTEMPTS_PER_BATCH and then the exact bytes are parked: the loop
-        // stops buying the same answer until a source edit or a model change
-        // gives it a reason to believe the outcome can differ.
+        // [memory-reliability-core-1204] The paid answer is persisted the
+        // moment it arrives, so a publish failure retries LOCALLY for as long
+        // as the disk stays broken: the provider is called ONCE no matter how
+        // many resumes happen, and the batch never returns to the queue as
+        // spendable work.
         val dir = tmp.newFolder("memory")
         seedLog(dir)
         val state = File(tmp.root, "state.json")
@@ -166,42 +167,32 @@ class MemoryMaintenancePublishFailureTest {
         val rollup = File(dir, MemoryRollupEngine.ROLLUP_FILE)
         rollup.writeText("## Rollup 2026-08-01\n\n- 旧规则\n")
         val calls = intArrayOf(0)
+        // The ledger write never succeeds: a full/denied disk does not fix
+        // itself, and this arm is about what the loop does while it is broken.
+        val brokenWriter: (File, String) -> Unit = { f, content ->
+            if (f == rollup) throw IOException("write denied for publish")
+            MemoryMaintenanceFileOps.replace(f, content)
+        }
 
-        publishOnlyReadFailure(dir, state, calls).runOnce()
+        runner(dir, state, calls, writer = brokenWriter).runOnce()
         assertEquals(1, calls[0])
 
-        // Every following cycle is a full day later, i.e. the claim lease (and
-        // every backoff) has long expired — and the publish-stage reader keeps
-        // failing, because a truncated/permission-denied ledger does not fix
-        // itself. The flag is armed by the provider call, so the coverage read
-        // (which happens BEFORE the call) always succeeds: that is the exact
-        // "only the publish reader fails" shape.
         var clock = now
-        var failPublishRead = false
         val failing = MemoryMaintenanceRunner(
             dir, state,
-            { _, _, _ ->
-                calls[0]++
-                failPublishRead = true
-                answer
-            },
+            { _, _, _ -> calls[0]++; answer },
             { clock }, { setOf("primary") }, {},
-            MemoryMaintenanceFileOps::replace,
-            { f ->
-                if (f == rollup && failPublishRead) throw IOException("read denied during publish")
-                f.readText()
-            },
+            brokenWriter,
         )
         repeat(MemoryMaintenancePolicy.MAX_ATTEMPTS_PER_BATCH + 3) {
             clock += 25L * 60L * 60L * 1000L
-            failPublishRead = false
             failing.runOnce()
         }
 
         assertEquals(
-            "the same bytes must stop being bought: after the bounded attempts the batch is " +
-                "parked, so no number of resumes can resurrect a paid call",
-            MemoryMaintenancePolicy.MAX_ATTEMPTS_PER_BATCH,
+            "the same bytes must stop being bought: the paid answer is resumed " +
+                "locally, so no number of resumes can resurrect a second call",
+            1,
             calls[0],
         )
         val after = MemoryMaintenanceRunner(dir, state, { _, _, _ -> answer }, { clock }, { setOf("primary") }).loadState()
@@ -212,6 +203,25 @@ class MemoryMaintenancePublishFailureTest {
             "## Rollup 2026-08-01\n\n- 旧规则\n",
             rollup.readText(),
         )
+        assertTrue(
+            "an open receipt is kept for the local retry: ${after.lastError}",
+            after.phase == "publish_pending",
+        )
+
+        // The other half of the contract: once the disk works again the SAME
+        // paid answer must be published locally — "stops buying" alone would
+        // also be satisfied by never publishing at all.
+        val healed = MemoryMaintenanceRunner(dir, state, { _, _, _ ->
+            calls[0]++
+            answer
+        }, { clock }, { setOf("primary") })
+        healed.runOnce()
+        assertEquals("the healed cycle publishes without a second call", 1, calls[0])
+        assertTrue(
+            "the retained answer must reach the document: ${healed.loadState().lastError}",
+            rollup.readText().contains("规则已落地"),
+        )
+        assertNull(healed.loadState().claim)
     }
 
     @Test
