@@ -9,7 +9,9 @@ class MemoryRuleSearchTest {
         val result = MemoryRuleSearch.search(raw, "ALPHA beta", 60, 30000)
         assertEquals(1, result.matchedCount)
         assertEquals(1, result.entries.size)
-        assertTrue(result.text.contains("value  1\n  ```"))
+        // The writer's one-level continuation indent is not rule content; the
+        // rule's own double space inside the code line is.
+        assertTrue(result.text.contains("value  1\n```"))
         assertTrue(result.text.contains("provenance=unknown"))
     }
     @Test fun keywordsCannotMatchAcrossTwoRules() {

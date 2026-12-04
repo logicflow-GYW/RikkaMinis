@@ -23,6 +23,11 @@ checks['identity-shared'] = 'MemoryRuleIdentity.idFor(text)' in c['projection'] 
 checks['whole-entry-budget'] = 'used.toLong() + cost <= cap' in c['projection'] and 'bytes(render(emptyList()))' in c['projection']
 checks['round-robin'] = 'for (entry in roundRobin(entries))' in c['projection'] and not re.search(r'return\s+groups\.', c['projection'])
 checks['no-tail-slicing'] = not re.search(r'rollupTailAtBoundary|headDropped|\.takeLast\(', c['projection']) and 'rollupTailAtBoundary' not in c['repo']
+# F-C1: the writer's one-level continuation indent must be undone exactly once,
+# inside the bullet path, and never applied to legacy blocks.
+checks['continuation-indent-undone'] = ('if (bulletBlock && line.startsWith("  ")) line.substring(2) else line' in c['projection']
+    and c['projection'].count('continuation(line, isBullet)') == 3)
+checks['legacy-block-untouched'] = 'if (line.startsWith("  ")) line.substring(2) else line' not in c['projection']
 checks['rollup-keywords-only'] = re.search(r'if \(scope == "all" && keywordList.isNotEmpty\(\)\)', raw['repo']) is not None and 'MemoryRuleSearch.searchEntries(' in c['repo']
 checks['search-shared-parse'] = 'MemoryRuleProjection.parse(raw)' in c['search'] and 'MemoryRuleProjection.parse(content)' in c['repo']
 checks['memory-off-read-gate'] = all(f'if (memoryOn) memoryRepository?.{name}() else null' in c['prompt'] for name in ('loadRollupFragment','loadGlobalMemoryFragment','loadRecentDailyMemoryFragment','dailyLogRollupMetrics'))

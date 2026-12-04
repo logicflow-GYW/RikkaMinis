@@ -8,7 +8,10 @@ class MemoryRuleProjectionTest {
         val raw = "## Rollup 2026-01-01\n- alpha\n  continuation\n  - child\n  ```kt\n- not another rule\n## Rollup hidden\n<!-- code comment -->\n  ```\n- omega\n"
         val entries = MemoryRuleProjection.parse(raw)
         assertEquals(2, entries.size)
-        assertEquals("alpha\n  continuation\n  - child\n  ```kt\n- not another rule\n## Rollup hidden\n<!-- code comment -->\n  ```", entries[0].text)
+        // The two-space prefix is the WRITER's continuation indent, not rule
+        // content: B renders every logical newline as "\n  ". Deeper
+        // indentation inside the rule keeps its relative depth.
+        assertEquals("alpha\ncontinuation\n- child\n```kt\n- not another rule\n## Rollup hidden\n<!-- code comment -->\n```", entries[0].text)
         assertEquals("omega", entries[1].text)
     }
 
