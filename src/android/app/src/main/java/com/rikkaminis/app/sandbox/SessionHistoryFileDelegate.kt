@@ -38,7 +38,7 @@ class SessionHistoryFileDelegate(private val context: Context) {
      * it does NOT prove a particular L2S unlink will.
      */
     fun healthy(): Boolean =
-        runCatching { prepareProot() }.getOrDefault(false) && run("/bin/busybox true") == 0
+        runCatching { prepareProot() }.isSuccess && run("/bin/busybox true") == 0
 
     fun prepare(id: String): SessionHistoryFiles.Plan {
         prepareProot()

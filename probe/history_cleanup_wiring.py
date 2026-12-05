@@ -38,15 +38,28 @@ for forbidden in ['ExecutionCoordinator.execute(', 'buildProotCommand(', 'bindMo
 # The cleanup entry point gained a bounded-batch parameter; a defaulted parameter
 # placed before the trailing lambda is exactly how the first CI push failed to
 # compile (`run(ids, dryRun, cancelled)` bound the lambda to a Long).
+# `runCatching { Unit }` must be read with isSuccess: getOrDefault(false) on a
+# Result<Unit> infers Unit and fails the production compile.
+_del=(a/'sandbox/SessionHistoryFileDelegate.kt').read_text()
+if 'runCatching { prepareProot() }.getOrDefault' in _del:
+ failed.append('healthy(): Result<Unit> cannot use getOrDefault(false)')
+if 'runCatching { prepareProot() }.isSuccess' not in _del: failed.append('healthy(): preflight must read isSuccess')
 cleanup=(a/'data/SessionHistoryCleanup.kt').read_text()
 sig=cleanup[cleanup.index('suspend fun run('):]
 sig=sig[:sig.index('): List<Result>')]
 if not sig.rstrip().endswith('cancelled: () -> Boolean'):
  failed.append('run(): cancelled must be the LAST parameter')
+import re as _re
 for rel in ['sandbox/offload/SessionHistoryAccess.kt']:
  for line in (a/rel).read_text().splitlines():
-  if '.run(ids' in line and 'cancelled' in line and not (line.rstrip().endswith('cancelled)') or 'cancelled =' in line):
+  if '.run(ids' not in line: continue
+  named = 'cancelled =' in line
+  if not (line.rstrip().endswith('cancelled)') or named):
    failed.append(rel+': cleanup call must pass cancelled last/named')
+  # A defaulted Long sits BEFORE the trailing lambda; omitting it binds the
+  # lambda to the Long position (the second CI compile failure).
+  if not named and not _re.search(r'\d[\d_]*L\s*,', line):
+   failed.append(rel+': cleanup call must pass the bounded duration before the lambda')
 
 if failed:
  print('\n'.join('FAIL '+f for f in failed));sys.exit(1)
