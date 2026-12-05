@@ -174,7 +174,15 @@ object MemoryRuleProjection {
 
     /** Stable first-seen group round-robin: a large new batch cannot monopolise the view. */
     fun roundRobin(entries: List<Entry>): List<Entry> {
-        val groups = entries.groupBy { it.sources.firstOrNull()?.documentGroup ?: "legacy/unknown" }.values.toList()
+        // [maint-inject-1205] Groups are visited newest-first. The rotation is
+        // unchanged (every group contributes one entry per depth, so a huge new
+        // batch cannot monopolise the window and no old group is starved), but
+        // when the byte cap cuts the selection mid-depth, the sections that just
+        // arrived are the ones that made it in — the document is append-only, so
+        // the previous "first group first" order spent the window on the oldest
+        // material by construction.
+        val groups = entries.groupBy { it.sources.firstOrNull()?.documentGroup ?: "legacy/unknown" }
+            .values.toList().asReversed()
         return buildList {
             for (index in 0 until (groups.maxOfOrNull { it.size } ?: 0)) {
                 for (g in groups) g.getOrNull(index)?.let { add(it) }
@@ -205,10 +213,14 @@ object MemoryRuleProjection {
                 used += cost
             }
         }
+        // Render in document order so the injected text still reads chronologically
+        // and the prompt prefix stays byte-stable for the same selected set.
+        val chosen = selected.map { it.id }.toSet()
+        val ordered = entries.filter { it.id in chosen }
         // No half-header for tiny/zero caps. A fitting header can still explain 0/N.
-        val rendered = render(selected).takeIf { bytes(it) <= cap && entries.isNotEmpty() }
+        val rendered = render(ordered).takeIf { bytes(it) <= cap && entries.isNotEmpty() }
         return View(
-            selected.toList(), entries.size, entries.size - selected.size, oversized,
+            ordered, entries.size, entries.size - ordered.size, oversized,
             entries.count { it.legacyBlock }, entries.count { e -> e.sources.any { it.provenanceUnknown } },
             rendered?.let { bytes(it) } ?: 0, cap, rendered,
         )

@@ -579,9 +579,11 @@ class MemoryMaintenanceRunnerTest {
     }
 
     // ── [maintenance-ux-1203] truncation is named, not blamed on the parser ──
+    // [maint-shard-1205] …and it is no longer a dead end: a cut answer now
+    // starts a split instead of parking the source forever.
 
     @Test
-    fun truncatedEmptyAnswer_reportsTheCeilingNotNotJson() = runBlocking {
+    fun truncatedEmptyAnswer_splitsInsteadOfParking() = runBlocking {
         setup()
         seedState(fallbacks = emptyList())
         val outcome = runner(
@@ -592,19 +594,31 @@ class MemoryMaintenanceRunnerTest {
             },
         ).runOnce()
 
-        assertEquals(MemoryMaintenanceModel.STATUS_FAILED, outcome.status)
+        // Not "failed": the bytes are not unusable, the batch was too big. The
+        // cycle records a split and the next one sends the first slice.
+        assertEquals(MemoryMaintenanceModel.STATUS_ACCUMULATING, outcome.status)
         assertTrue(
             "the status must name the output ceiling, not blame the parser: ${outcome.detail}",
-            outcome.detail.contains("output_ceiling"),
+            outcome.detail.contains("output_ceiling") || outcome.detail.contains("split"),
         )
         assertFalse(
             "a budget failure must not be reported as a JSON problem: ${outcome.detail}",
             outcome.detail.contains("NOT_JSON"),
         )
+        val progress = MemoryMaintenanceModel.shardProgressFor(
+            MemoryMaintenanceModel.State().let { _ ->
+                // Read what the cycle persisted: a split must be resumable.
+                runner(call = { _, _, _ -> MemoryMaintenanceRunner.ModelOutcome.Answer("") })
+                    .loadState()
+            },
+            "2026-09-01.md",
+            MemoryMaintenanceModel.hashOf(File(memoryDir, "2026-09-01.md").readBytes()),
+        )
+        assertTrue("the cut source must carry a resumable split plan", progress != null && !progress.complete)
     }
 
     @Test
-    fun truncatedJsonAnswer_alsoReportsTheCeiling() = runBlocking {
+    fun truncatedJsonAnswer_alsoSplits() = runBlocking {
         setup()
         seedState(fallbacks = emptyList())
         val outcome = runner(
@@ -614,11 +628,29 @@ class MemoryMaintenanceRunnerTest {
             },
         ).runOnce()
 
-        assertEquals(MemoryMaintenanceModel.STATUS_FAILED, outcome.status)
+        assertEquals(MemoryMaintenanceModel.STATUS_ACCUMULATING, outcome.status)
         assertTrue(
             "a half-written answer at the ceiling must say so: ${outcome.detail}",
-            outcome.detail.contains("output_ceiling"),
+            outcome.detail.contains("output_ceiling") || outcome.detail.contains("split"),
         )
+    }
+
+    @Test
+    fun aSingleEntrySourceStillParksBecauseThereIsNothingToSplit() = runBlocking {
+        // The split is not a blanket "never fail": one entry that overruns the
+        // ceiling is a real limit, and it must still park (not loop forever).
+        memoryDir = tmp.newFolder("memory-one")
+        stateFile = File(tmp.newFolder("state-one"), MemoryMaintenanceStore.FILE_NAME)
+        writeLog("2026-09-01.md", "2026-09-01", 1, "甲")
+        // Force the trigger: one entry is below every threshold, so without an
+        // aged pending clock the cycle would simply wait (accumulating) and the
+        // model would never be called.
+        seedState(fallbacks = emptyList(), pendingSinceMs = nowMs - MemoryMaintenancePolicy.MAX_WAIT_MS)
+        val outcome = runner(
+            call = { _, _, _ -> MemoryMaintenanceRunner.ModelOutcome.Answer("", truncated = true) },
+        ).runOnce()
+        assertEquals(MemoryMaintenanceModel.STATUS_FAILED, outcome.status)
+        assertTrue("the reason must still name the ceiling", outcome.detail.contains("output_ceiling"))
     }
 
     @Test

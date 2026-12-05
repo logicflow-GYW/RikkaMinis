@@ -849,6 +849,11 @@ private fun maintenanceStatusDetails(
         stringResource(R.string.maint_detail_fallbacks, fallbackLines),
         stringResource(R.string.maint_detail_actual, actual),
         stringResource(R.string.memory_status_hot, n(s.hot?.count), n(s.hot?.total), n(s.hot?.bytes), n(s.hot?.omitted)),
+        // [maint-coverage-1205] "distilled" must not silently mean "heading only":
+        // 120 dates on this device carry no rule, so the number is shown instead
+        // of leaving the user with a coverage figure that cannot be checked.
+        if ((s.hot?.emptyLedgerDates ?: 0) > 0)
+            stringResource(R.string.memory_status_empty_dates, n(s.hot?.emptyLedgerDates)) else "",
         stringResource(R.string.memory_status_reason,
             if (m.lastError.isNullOrBlank()) "—" else maintenanceReasonText(m.lastError),
             stringResource(maintenanceReleaseTextRes(s.releaseCondition))),

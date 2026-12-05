@@ -431,9 +431,15 @@ class MemoryMaintenanceRunner(
             return Outcome(status, detail)
         }
         if (trigger != MemoryMaintenancePolicy.Trigger.DUE) {
-            val status = statusOf(trigger)
-            saveState(state.copy(lastStatus = status, phase = "idle"))
-            return Outcome(status, pendingDetail(pending, trigger))
+            // [maint-shard-1205] A split in progress outranks the threshold: its
+            // remaining slices are the tail of a batch that was already paid for.
+            // Waiting for "enough new entries" would keep the source half done.
+            val pendingShard = shardClaimFor(observations, state, state.primaryEntryId)
+            if (pendingShard == null) {
+                val status = statusOf(trigger)
+                saveState(state.copy(lastStatus = status, phase = "idle"))
+                return Outcome(status, pendingDetail(pending, trigger))
+            }
         }
         val resolution = MemoryMaintenanceStore.resolve(
             MemoryMaintenanceStore.ModelConfig(state.primaryEntryId, state.fallbackEntryIds), availableEntryIds())
@@ -442,9 +448,24 @@ class MemoryMaintenanceRunner(
             saveState(state.copy(lastStatus = MemoryMaintenanceModel.STATUS_WAITING_MODEL, lastError = "no maintenance model selected or available"))
             return Outcome(MemoryMaintenanceModel.STATUS_WAITING_MODEL, "no maintenance model selected or available")
         }
-        val formed = MemoryMaintenanceModel.formClaim(pending, state, primary, clock())
+        // A recorded split wins over a fresh whole-log batch: finishing the
+        // remainder of a paid batch is cheaper and more honest than starting a
+        // new one that would be cut the same way.
+        val shardClaim = shardClaimFor(observations, state, primary)
+        val formed = shardClaim ?: MemoryMaintenanceModel.formClaim(pending, state, primary, clock())
             ?: return Outcome(state.lastStatus, "nothing fits one batch")
-        val batch = observations.filter { it.name in formed.sources }
+        val batch = if (shardClaim != null) {
+            observations.filter { it.name == shardClaim.shardSource }.map { src ->
+                // The model must see ONLY this slice, and the validator must check
+                // quotes against the same text, so the observation is narrowed
+                // here instead of at the two call sites.
+                val entries = MemoryRollupEngine.distillableEntries(MemoryRollupEngine.extractEntries(src.text))
+                src.copy(
+                    text = MemoryShardPlan.at(src.name, src.hash, entries, shardClaim.shardFrom,
+                        state.shards[src.name]?.perShard ?: MemoryShardPlan.ENTRIES_PER_SHARD)?.text ?: "",
+                )
+            }
+        } else observations.filter { it.name in formed.sources }
         val system = MemoryMaintenanceModel.systemPrompt()
         val user = MemoryMaintenanceModel.userPrompt(batch)
         if (user.toByteArray(Charsets.UTF_8).size > MemoryMaintenancePolicy.BATCH_MAX_BYTES + PROMPT_ENVELOPE_BYTES) {
@@ -657,6 +678,29 @@ class MemoryMaintenanceRunner(
                 } else {
                     "${validation.reason}: ${validation.detail}"
                 }
+                // [maint-shard-1205] A cut answer means "this batch was too big",
+                // not "this source is unusable". Record a split plan and stop
+                // this cycle: the next cycle sends the first slice, and each
+                // slice publishes on its own. The old behaviour parked the bytes
+                // until the user edited the file — forever, because the same
+                // bytes get cut again.
+                val split = if (receipt.answer.truncated) {
+                    planShardAfterTruncation(claim, batch, state)
+                } else null
+                if (split != null) {
+                    saveState(split)
+                    // [maint-shard-1205] The cut answer must be DISCARDED, not kept
+                    // for local revalidation: a kept receipt is resumed before any
+                    // new call, so every later cycle would re-read this same
+                    // truncated text and re-plan the split forever (the source
+                    // would never actually be sent as shards).
+                    receipts.finish(receipt)
+                    log("answer cut at the output ceiling; split ${claim.sources} " +
+                        "into ${split.shards[claim.sources.first()]?.totalEntries ?: 0} entries per " +
+                        "${split.shards[claim.sources.first()]?.perShard ?: 0}")
+                    return Outcome(MemoryMaintenanceModel.STATUS_ACCUMULATING,
+                        "answer cut at the output ceiling; source split into smaller pieces", modelCalls = calls)
+                }
                 state = markDisposition(park(state, claim.sourceHashes, reason, false), claim,
                     MemoryMaintenanceModel.DISPOSITION_INVALID, listOf(reason)).copy(claim = null, phase = "blocked")
                 saveState(state)
@@ -690,7 +734,9 @@ class MemoryMaintenanceRunner(
             })
             val nextCommit = MemoryRollupDocument.VersionCommit(claim.attemptId, claim.generation + 1, clock(),
                 claim.sourceHashes, validation.disposition, validation.rules.size, validation.rejected.size,
-                validation.rejected, provenance.toString())
+                validation.rejected, provenance.toString(),
+                shardSource = claim.shardSource, shardFrom = claim.shardFrom,
+                shardTo = claim.shardTo, shardTotal = claim.shardTotal)
             // Source/generation/config/consent fence immediately before commit.
             val fresh = loadState()
             val finalFence = MemoryMaintenanceModel.publishFence(claim, fresh, availableEntryIds(), liveConsentEnabled(), liveConfiguration())
@@ -719,6 +765,58 @@ class MemoryMaintenanceRunner(
             saveState(state)
             return Outcome(state.lastStatus, state.lastError, modelCalls = calls)
         }
+    }
+
+    /**
+     * [maint-shard-1205] Turn a cut whole-log answer into a shard plan.
+     *
+     * Only sources that can actually be split get a plan; a single-entry source
+     * that overruns the ceiling is a real limit, and the caller parks it as
+     * before. The plan is recorded per source with `nextEntry = 0`, so the next
+     * cycle sends the first slice instead of re-sending the whole log.
+     */
+    private fun planShardAfterTruncation(
+        claim: MemoryMaintenanceModel.Claim,
+        batch: List<MemoryMaintenanceModel.SourceObservation>,
+        state: MemoryMaintenanceModel.State,
+    ): MemoryMaintenanceModel.State? {
+        var next = state
+        var planned = false
+        for (src in batch) {
+            val entries = MemoryRollupEngine.distillableEntries(MemoryRollupEngine.extractEntries(src.text))
+            if (!MemoryShardPlan.canSplit(entries.size)) continue
+            next = MemoryMaintenanceModel.advanceShard(
+                next, src.name, src.hash, nextEntry = 0, total = entries.size,
+                perShard = MemoryShardPlan.ENTRIES_PER_SHARD,
+            )
+            planned = true
+        }
+        return next.takeIf { planned }?.copy(claim = null, phase = "idle", nextAttemptAtMs = 0,
+            lastStatus = MemoryMaintenanceModel.STATUS_ACCUMULATING,
+            lastError = "answer cut at the output ceiling; splitting into smaller pieces")
+    }
+
+    /**
+     * [maint-shard-1205] The shard batch to send right now, if any source has an
+     * unfinished split for its CURRENT bytes.
+     *
+     * A shard is deliberately sent even when the pending set is below every
+     * batch threshold: it is the remainder of a batch that was already paid for,
+     * and leaving it waiting would keep the source half-distilled for up to a
+     * day.
+     */
+    private fun shardClaimFor(
+        observations: List<MemoryMaintenanceModel.SourceObservation>,
+        state: MemoryMaintenanceModel.State,
+        modelEntryId: String,
+    ): MemoryMaintenanceModel.Claim? {
+        for (src in observations) {
+            val progress = MemoryMaintenanceModel.shardInProgress(state, src.name, src.hash) ?: continue
+            val entries = MemoryRollupEngine.distillableEntries(MemoryRollupEngine.extractEntries(src.text))
+            val shard = MemoryShardPlan.at(src.name, src.hash, entries, progress.nextEntry, progress.perShard) ?: continue
+            return MemoryMaintenanceModel.formShardClaim(state, modelEntryId, clock(), shard)
+        }
+        return null
     }
 
     private fun statusOf(trigger: MemoryMaintenancePolicy.Trigger): String = when (trigger) {

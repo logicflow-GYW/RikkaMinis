@@ -68,6 +68,17 @@ object MemoryMaintenanceStore {
             for ((k, v) in state.parkedHashes) parked.put(k, v)
             root.put("parkedHashes", parked)
         }
+        // [maint-shard-1205] Shard progress must survive a restart: the loop is
+        // rebuilt on every resume, so an in-memory offset would restart the
+        // source from shard 0 and pay for the same entries again.
+        if (state.shards.isNotEmpty()) {
+            root.put("shards", org.json.JSONObject().apply {
+                for ((name, p) in state.shards) put(name, org.json.JSONObject().apply {
+                    put("sourceHash", p.sourceHash); put("nextEntry", p.nextEntry)
+                    put("totalEntries", p.totalEntries); put("perShard", p.perShard)
+                })
+            })
+        }
         val src = org.json.JSONArray()
         for (s in state.sources) {
             src.put(
@@ -95,6 +106,12 @@ object MemoryMaintenanceStore {
                 put("attemptId", c.attemptId)
                 put("consentRevision", c.consentRevision); put("routeRevision", c.routeRevision)
                 put("attemptedEntryIds", org.json.JSONArray(c.attemptedEntryIds))
+                // [maint-shard-1205] A shard claim resumed by a new process must
+                // still know which slice of the source it is paying for.
+                if (c.shardSource.isNotEmpty()) {
+                    put("shardSource", c.shardSource); put("shardFrom", c.shardFrom)
+                    put("shardTo", c.shardTo); put("shardTotal", c.shardTotal)
+                }
                 // [premerge-1203-c] The claim's configuration snapshot has to
                 // survive a restart: the batch may be resumed by a new process
                 // (the loop is re-created on every resume), and a fence that
@@ -170,6 +187,10 @@ object MemoryMaintenanceStore {
                     modelEntryId = o.optString("modelEntryId"),
                     attemptId = o.optString("attemptId"),
                     consentRevision = o.optLong("consentRevision"), routeRevision = o.optLong("routeRevision"),
+                    shardSource = o.optString("shardSource"),
+                    shardFrom = o.optInt("shardFrom", 0),
+                    shardTo = o.optInt("shardTo", 0),
+                    shardTotal = o.optInt("shardTotal", 0),
                     attemptedEntryIds = o.optJSONArray("attemptedEntryIds")?.let { a ->
                         (0 until a.length()).map { a.optString(it) }
                     } ?: if (schema == 1) {
@@ -221,6 +242,23 @@ object MemoryMaintenanceStore {
                 MemoryMaintenanceModel.Parked(name, hash, "legacy reason unknown", policyVersion = 0)
             },
             consentRevision = root.optLong("consentRevision"), routeRevision = root.optLong("routeRevision"),
+            shards = root.optJSONObject("shards")?.let { o ->
+                buildMap {
+                    o.keys()?.forEach { name ->
+                        val v = o.optJSONObject(name) ?: return@forEach
+                        val hash = v.optString("sourceHash")
+                        val total = v.optInt("totalEntries", 0)
+                        if (hash.isBlank() || total <= 0) return@forEach
+                        put(name, MemoryMaintenanceModel.ShardProgress(
+                            sourceName = name, sourceHash = hash,
+                            nextEntry = v.optInt("nextEntry", 0).coerceIn(0, total),
+                            totalEntries = total,
+                            perShard = v.optInt("perShard", MemoryShardPlan.ENTRIES_PER_SHARD)
+                                .coerceAtLeast(MemoryShardPlan.MIN_ENTRIES_PER_SHARD),
+                        ))
+                    }
+                }
+            }.orEmpty(),
             phase = root.optString("phase").ifBlank { if (claim != null) "outcome_unknown" else "idle" },
             // Persisted, not recomputed: "corrupt" is a statement about the
             // ROLLUP document, which the state file cannot re-derive. Writing a

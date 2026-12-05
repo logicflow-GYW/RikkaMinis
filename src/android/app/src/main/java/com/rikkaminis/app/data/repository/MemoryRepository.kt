@@ -619,6 +619,23 @@ class MemoryRepository(
         return try { MemoryRuleProjection.project(content, maxBytes) } catch (_: Exception) { null }
     }
 
+    /**
+     * [maint-coverage-1205] How many ledger dates were recorded without ever
+     * producing a rule.
+     *
+     * Read-only and cheap (one file, one parse) but deliberately separate from
+     * [loadRollupView]: the projection is on the prompt path and must not pay for
+     * a statistic the settings screen alone consumes.
+     */
+    fun rollupEmptyLedgerDates(): Int {
+        val rollupFile = File(memoryDir, ROLLUP_FILE)
+        if (!rollupFile.isFile) return 0
+        val content = try { rollupFile.readText() } catch (_: Exception) { return 0 }
+        return try {
+            com.rikkaminis.app.workspace.MemoryMaintenanceModel.ledgerDatesWithoutRules(content).size
+        } catch (_: Exception) { 0 }
+    }
+
     /** Shared by all prompt read paths; never slices a rule's bytes or writes a hot file. */
     fun loadRollupFragment(): String? = loadRollupView()?.fragment
 

@@ -92,14 +92,26 @@ class MemoryRuleProjectionTest {
         assertEquals(1, tooBig.omittedCount)
     }
 
-    @Test fun roundRobinIncludesOldAndNewBeforeSecondFromEither() {
+    /**
+     * [maint-inject-1205] The window must be shared, and the NEWEST section must
+     * be the one that survives a cut — the document is append-only, so "first
+     * group first" spent the whole window on the oldest material.
+     */
+    @Test fun rotationSharesTheWindowAndFavoursTheNewestSection() {
         val raw = "## Rollup 2026-01-01\n- old 1\n- old 2\n- old 3\n## Rollup 2026-02-01\n" +
             (1..30).joinToString("\n") { "- new $it" }
-        assertEquals(listOf("old 1", "new 1", "old 2", "new 2"),
-            MemoryRuleProjection.roundRobin(MemoryRuleProjection.parse(raw)).take(4).map { it.text })
+        val order = MemoryRuleProjection.roundRobin(MemoryRuleProjection.parse(raw))
+        // Both sections contribute before either contributes a second entry.
+        assertEquals(setOf("old 1", "new 1"), order.take(2).map { it.text }.toSet())
         val view = MemoryRuleProjection.project(raw, 440)
-        assertTrue(view.entries.any { it.text == "old 1" })
-        assertTrue(view.entries.any { it.text == "new 1" })
+        assertTrue("the newest section must be represented", view.entries.any { it.text == "new 1" })
+        assertTrue("old rules still get a turn", view.entries.any { it.text == "old 1" })
+        // The discriminating case: a cap that fits exactly ONE rule. Fair rotation
+        // alone cannot decide it — the leftover group does, and that is where the
+        // newest section must win.
+        val tiny = MemoryRuleProjection.project(raw, 280)
+        assertEquals("the one surviving rule must be the newest", listOf("new 1"),
+            tiny.entries.map { it.text })
     }
 
     @Test fun repeatInputIsByteIdentical() {

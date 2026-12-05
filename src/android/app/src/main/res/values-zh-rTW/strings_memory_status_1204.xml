@@ -13,4 +13,5 @@
     <string name="memory_status_reason">原因 %1$s · 解除條件 %2$s</string>
     <string name="memory_status_semantic_unknown">語義索引：新鮮度未知（與蒸餾分開）</string>
     <string name="memory_status_foreground_only">僅保證前景機會，不保證冷背景或 Doze 準時</string>
+    <string name="memory_status_empty_dates">%1$d 天標記為已蒸餾但沒有規則（可編輯或暫不處理）</string>
 </resources>

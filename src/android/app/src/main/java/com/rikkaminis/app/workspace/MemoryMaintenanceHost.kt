@@ -52,7 +52,8 @@ object MemoryMaintenanceHost {
         val app = context.applicationContext
         val runner = runner(app, repository.memoryDirectory(), providerRepository, chatDao)
         val coordinator = MemoryMaintenanceCoordinator(scope, runner, { syncConfig(runner) },
-            repository::loadRollupView, { availableEntryIds(providerRepository) })
+            repository::loadRollupView, { availableEntryIds(providerRepository) },
+            emptyLedgerDates = repository::rollupEmptyLedgerDates)
         owner = coordinator
         val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
             // B's monotonic revision primer is authoritative, regardless of listener order.

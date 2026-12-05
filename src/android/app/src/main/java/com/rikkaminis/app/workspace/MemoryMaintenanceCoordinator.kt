@@ -19,6 +19,12 @@ class MemoryMaintenanceCoordinator(
     private val hotView: () -> MemoryRuleProjection.View?,
     private val availableEntryIds: () -> Set<String> = { emptySet() },
     private val clock: () -> Long = { System.currentTimeMillis() },
+    /**
+     * [maint-coverage-1205] Ledger dates that carry no rule. Appended AFTER the
+     * existing positional parameters so no caller has to re-order its arguments
+     * for a statistic; the host owns the read, this class only formats it.
+     */
+    private val emptyLedgerDates: () -> Int = { 0 },
 ) {
     companion object {
         const val MAX_NEW_BATCHES = 2
@@ -98,6 +104,7 @@ class MemoryMaintenanceCoordinator(
         mutableSnapshot.value = MemoryMaintenanceCoordinatorSnapshot.capture(
             runner.snapshot(), runCatching { runner.loadState() }.getOrNull(),
             availableEntryIds(), runCatching { hotView() }.getOrNull(), clock(), foreground,
+            runCatching { emptyLedgerDates() }.getOrDefault(0),
         )
     }
 

@@ -21,7 +21,15 @@ data class MemoryMaintenanceCoordinatorSnapshot(
     val semanticIndexHealth: String = "unknown",
 ) {
     data class Hot(val count: Int, val total: Int, val bytes: Int, val omitted: Int,
-                   val legacyBlocks: Int, val provenanceUnknown: Int)
+                   val legacyBlocks: Int, val provenanceUnknown: Int,
+                   /**
+                    * [maint-coverage-1205] Ledger dates whose section carries no
+                    * rule at all. They are reported as "distilled" and are
+                    * therefore never revisited, so the number has to be visible:
+                    * a coverage claim nobody can check is how 120 logs stayed
+                    * undistilled while the screen said everything was handled.
+                    */
+                   val emptyLedgerDates: Int = 0)
 
     companion object {
         fun unknown() = MemoryMaintenanceCoordinatorSnapshot(
@@ -32,7 +40,7 @@ data class MemoryMaintenanceCoordinatorSnapshot(
 
         fun capture(raw: MemoryMaintenanceSnapshot, state: MemoryMaintenanceModel.State?,
                     available: Set<String>, view: MemoryRuleProjection.View?, now: Long,
-                    foreground: Boolean): MemoryMaintenanceCoordinatorSnapshot {
+                    foreground: Boolean, emptyLedgerDates: Int = 0): MemoryMaintenanceCoordinatorSnapshot {
             val day = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(now))
             val remaining = raw.callsToday?.let {
                 if (raw.callsDay == day) (MemoryMaintenancePolicy.MAX_CALLS_PER_DAY - it).coerceAtLeast(0)
@@ -46,7 +54,7 @@ data class MemoryMaintenanceCoordinatorSnapshot(
                 state?.aiEnabled, state?.primaryEntryId?.let { it in available }, now, foreground, null,
                 MemoryMaintenanceCoordinator.nextMidnight(now), remaining,
                 view?.let { Hot(it.entries.size, it.totalCount, it.utf8Bytes, it.omittedCount,
-                    it.legacyBlockCount, it.unknownSourceCount) })
+                    it.legacyBlockCount, it.unknownSourceCount, emptyLedgerDates) })
         }
 
         fun reasonCode(reason: String): String = when {
@@ -129,7 +137,8 @@ data class MemoryMaintenanceCoordinatorSnapshot(
         }) } })
         nullable("hot", hot?.let { JSONObject().put("count", it.count).put("total", it.total)
             .put("bytes", it.bytes).put("omitted", it.omitted).put("legacyBlocks", it.legacyBlocks)
-            .put("provenanceUnknown", it.provenanceUnknown) })
+            .put("provenanceUnknown", it.provenanceUnknown)
+            .put("emptyLedgerDates", it.emptyLedgerDates) })
         // Python index freshness is not observable in this process. Never unpickle/build/upload.
         put("semanticIndexHealth", semanticIndexHealth)
     }

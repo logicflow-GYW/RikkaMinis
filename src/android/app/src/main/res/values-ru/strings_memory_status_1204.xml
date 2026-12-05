@@ -13,4 +13,5 @@
     <string name="memory_status_reason">Причина %1$s · условие %2$s</string>
     <string name="memory_status_semantic_unknown">Семантический индекс: актуальность неизвестна (отдельно от дистилляции)</string>
     <string name="memory_status_foreground_only">Только возможности переднего плана; точное время в фоне и Doze не гарантируется</string>
+    <string name="memory_status_empty_dates">%1$d отмечено как сжатое, но без правил (измените или оставьте)</string>
 </resources>

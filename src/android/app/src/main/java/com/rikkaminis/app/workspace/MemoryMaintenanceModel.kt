@@ -90,6 +90,17 @@ object MemoryMaintenanceModel {
          */
         val parkedHashes: Map<String, String> = emptyMap(),
         val parked: List<Parked> = emptyList(),
+        /**
+         * [maint-shard-1205] Per-source shard progress for the CURRENT bytes.
+         *
+         * An oversized answer used to park the whole source forever. Now the
+         * source is split into shards and each shard publishes on its own, so
+         * the loop has to remember where it stopped: [ShardProgress.next] is the
+         * first shard not yet published, and [ShardProgress.sourceHash] ties the
+         * record to the exact bytes — editing the log starts over from shard 0
+         * instead of resuming into a plan that no longer matches.
+         */
+        val shards: Map<String, ShardProgress> = emptyMap(),
         val consentRevision: Long = 0,
         val routeRevision: Long = 0,
         val phase: String = "idle",
@@ -119,6 +130,26 @@ object MemoryMaintenanceModel {
         val routeRevision: Long = 0,
         val releaseOnRouteChange: Boolean = false,
     )
+
+    /**
+     * [maint-shard-1205] How far one source has been distilled, for the exact
+     * bytes in [sourceHash].
+     *
+     * [nextEntry] is an ABSOLUTE entry offset, not a shard index: when a shard
+     * turns out to be too large the shard size halves, and an index would then
+     * point at different text while the offset stays put. [sourceHash] ties the
+     * record to the bytes — editing the log restarts at 0 instead of resuming
+     * into a plan that no longer describes it.
+     */
+    data class ShardProgress(
+        val sourceName: String,
+        val sourceHash: String,
+        val nextEntry: Int,
+        val totalEntries: Int,
+        val perShard: Int = MemoryShardPlan.ENTRIES_PER_SHARD,
+    ) {
+        val complete: Boolean get() = totalEntries > 0 && nextEntry >= totalEntries
+    }
 
     data class Configuration(
         val enabled: Boolean,
@@ -160,6 +191,18 @@ object MemoryMaintenanceModel {
         val consentRevision: Long = 0,
         val routeRevision: Long = 0,
         val attemptedEntryIds: List<String> = emptyList(),
+        /**
+         * [maint-shard-1205] Set when this claim covers ONE shard of a source
+         * rather than the whole log.
+         *
+         * A shard commit must never be recorded as full coverage of the source,
+         * and the resumed offset has to survive a process death between two
+         * shards. Empty for a normal whole-log batch.
+         */
+        val shardSource: String = "",
+        val shardFrom: Int = 0,
+        val shardTo: Int = 0,
+        val shardTotal: Int = 0,
     )
 
     const val STATUS_NEVER = "never"
@@ -274,7 +317,53 @@ object MemoryMaintenanceModel {
         return next
     }
 
+    /**
+     * [maint-coverage-1205] Whether a date heading actually carries rules.
+     *
+     * The ledger unions two very different claims: a real distillation (the
+     * section has bullets) and a bare `## Rollup <date>` heading with nothing
+     * under it. On this device 126 ledger dates exist but only 12 sections hold
+     * any rule — 120 dates are empty headings that permanently exclude their log
+     * from distillation while claiming it was done.
+     *
+     * This does NOT change the decision (that would silently spend money on 120
+     * logs); it makes the difference VISIBLE, so the screen and the health check
+     * can say "N dates were never actually distilled" instead of reporting
+     * coverage that does not exist.
+     */
+    fun ledgerDatesWithoutRules(raw: String): Set<String> {
+        val p = MemoryRollupDocument.parse(raw)
+        if (p.ledgerDates.isEmpty()) return emptySet()
+        val withRules = HashSet<String>()
+        var current: String? = null
+        var hasRule = false
+        fun flush() {
+            val name = current ?: return
+            if (hasRule) withRules.add(name)
+        }
+        for (line in p.body.lines()) {
+            val heading = Regex("""^##\s+Rollup\s+(\S+)\s*$""").matchEntire(line)
+            if (heading != null) {
+                flush()
+                current = heading.groupValues[1]
+                hasRule = false
+                continue
+            }
+            if (current != null && Regex("""^\s*[-*+]\s+\S""").containsMatchIn(line)) hasRule = true
+        }
+        flush()
+        val out = LinkedHashSet<String>()
+        for (d in p.ledgerDates) if (d !in withRules) out.add(d)
+        return out
+    }
+
     fun needsAutomaticSend(observation: SourceObservation, state: State): Boolean {
+        // [maint-shard-1205] An in-progress split owns these bytes: the exact
+        // commit written for each shard would otherwise read as "these bytes
+        // were already decided" and stop the source after its FIRST shard —
+        // the source would be permanently half-distilled while looking handled.
+        val progress = state.shards[observation.name]
+        if (progress != null && progress.sourceHash == observation.hash && !progress.complete) return true
         // A blocked/unknown disposition for THESE bytes is a decision not to
         // send, whichever reason produced it (damaged ledger, unprovable
         // coverage). Without this arm a blocked entry fell through to the
@@ -535,6 +624,78 @@ object MemoryMaintenanceModel {
             routeRevision = state.routeRevision,
         )
     }
+
+    /** [maint-shard-1205] The progress record for these exact bytes, if any. */
+    fun shardProgressFor(state: State, name: String, hash: String): ShardProgress? =
+        state.shards[name]?.takeIf { it.sourceHash == hash }
+
+    /**
+     * [maint-shard-1205] Whether this source has a split in progress for the
+     * bytes currently on disk. Drives "send now" (a shard is below every batch
+     * threshold) and the commit disposition (a shard must not claim the whole
+     * source as covered).
+     */
+    fun shardInProgress(state: State, name: String, hash: String): ShardProgress? =
+        shardProgressFor(state, name, hash)?.takeIf { !it.complete }
+
+    /** Record how far a source's split has advanced; a no-op for a finished plan. */
+    fun advanceShard(state: State, name: String, hash: String, nextEntry: Int, total: Int, perShard: Int): State {
+        val p = ShardProgress(name, hash, nextEntry.coerceIn(0, total), total, perShard)
+        return state.copy(shards = state.shards + (name to p))
+    }
+
+    /** Forget a split entirely (source edited, or the whole log published). */
+    fun clearShard(state: State, name: String): State =
+        if (name in state.shards) state.copy(shards = state.shards - name) else state
+
+    /**
+     * [maint-shard-1205] Claim exactly ONE shard of one source.
+     *
+     * A shard batch carries a single source on purpose: the answer must stay
+     * small (that is the whole point), and `staleSources`/`publishFence` keep
+     * working unchanged because they only look at names and hashes.
+     */
+    fun formShardClaim(
+        state: State,
+        modelEntryId: String,
+        nowMs: Long,
+        shard: MemoryShardPlan.Shard,
+        leaseMs: Long = MemoryMaintenancePolicy.CALL_DEADLINE_MS * 2,
+    ): Claim = Claim(
+        generation = state.generation,
+        sources = listOf(shard.sourceName),
+        sourceHashes = mapOf(shard.sourceName to shard.sourceHash),
+        startedAtMs = nowMs,
+        leaseUntilMs = nowMs + leaseMs,
+        attempt = state.consecutiveFailures + 1,
+        modelEntryId = modelEntryId,
+        primaryEntryId = state.primaryEntryId,
+        fallbackEntryIds = state.fallbackEntryIds,
+        attemptId = java.util.UUID.randomUUID().toString(),
+        consentRevision = state.consentRevision,
+        routeRevision = state.routeRevision,
+        shardSource = shard.sourceName,
+        shardFrom = shard.from,
+        shardTo = shard.to,
+        shardTotal = shard.total,
+    )
+
+    /** [maint-shard-1205] The shard one claim covers, or null for a whole-log batch. */
+    fun shardOf(claim: Claim): MemoryShardPlan.Shard? {
+        if (claim.shardSource.isEmpty() || claim.shardTotal <= 0) return null
+        return MemoryShardPlan.Shard(
+            sourceName = claim.shardSource,
+            sourceHash = claim.sourceHashes[claim.shardSource].orEmpty(),
+            from = claim.shardFrom,
+            to = claim.shardTo,
+            total = claim.shardTotal,
+            text = "",
+        )
+    }
+
+    /** [maint-shard-1205] Whether [claim]'s shard was the LAST piece of its source. */
+    fun shardIsLast(claim: Claim): Boolean =
+        claim.shardTotal > 0 && claim.shardTo >= claim.shardTotal
 
     /**
      * Whether [claim] is still allowed to publish against [observations]:
@@ -807,22 +968,33 @@ object MemoryMaintenanceModel {
     /** Reconcile a committed document after any crash; never changes spend. */
     fun afterCommit(state: State, commit: MemoryRollupDocument.VersionCommit): State {
         val sources = state.sources.associateBy { it.name }.toMutableMap()
+        // [maint-shard-1205] A shard commit advances the offset, not the
+        // coverage: `publishedHash` is a whole-source claim, and setting it from
+        // a slice would end the source after its first piece.
+        val shardDone = commit.isShard && commit.shardTo >= commit.shardTotal
         for ((name, hash) in commit.sourceHashes) {
+            val full = !commit.isShard || shardDone
             sources[name] = SourceState(
                 name, publishedHash = hash.takeIf {
-                    commit.disposition == STATUS_PUBLISHED || commit.disposition == DISPOSITION_CHECKED
-                }, observedHash = hash, versionHash = hash, disposition = commit.disposition,
+                    full && (commit.disposition == STATUS_PUBLISHED || commit.disposition == DISPOSITION_CHECKED)
+                }, observedHash = hash, versionHash = hash,
+                disposition = if (commit.isShard && !shardDone) "partial" else commit.disposition,
                 attemptId = commit.attemptId, acceptedCount = commit.acceptedCount,
                 rejectedCount = commit.rejectedCount, reasons = commit.reasons,
             )
         }
+        val shards = if (!commit.isShard) state.shards else state.shards + (commit.shardSource to
+            ShardProgress(commit.shardSource, commit.sourceHashes[commit.shardSource].orEmpty(),
+                nextEntry = commit.shardTo, totalEntries = commit.shardTotal))
         return state.copy(
             sources = sources.values.sortedBy { it.name }, generation = maxOf(state.generation, commit.generation),
+            shards = if (shardDone) shards - commit.shardSource else shards,
             claim = null, phase = "idle", storageHealth = "valid", nextAttemptAtMs = 0,
             consecutiveFailures = 0, pendingSinceMs = 0,
             parkedHashes = state.parkedHashes - commit.sourceHashes.keys,
             parked = state.parked.filterNot { it.sourceName in commit.sourceHashes },
-            lastStatus = commit.disposition, lastError = commit.reasons.joinToString().take(400),
+            lastStatus = if (commit.isShard && !shardDone) STATUS_PUBLISHED else commit.disposition,
+            lastError = commit.reasons.joinToString().take(400),
             lastPublishAtMs = commit.committedAtMs, lastCheckedAtMs = commit.committedAtMs,
         )
     }
