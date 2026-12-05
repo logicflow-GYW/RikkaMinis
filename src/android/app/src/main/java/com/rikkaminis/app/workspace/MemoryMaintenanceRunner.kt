@@ -303,6 +303,10 @@ class MemoryMaintenanceRunner(
         val observations = try { observe() } catch (_: Exception) {
             return storageBlocked(state, "daily logs unreadable; nothing sent")
         }
+        // applyDocument projects the last committed source attempt. Keep the
+        // current stop decision too: an older ledger must not hide a newer
+        // paid-unknown attempt when deciding whether a receipt is obsolete.
+        val beforeProjection = state
         state = MemoryMaintenanceModel.applyDocument(state, observations, raw)
         // F-B1: an unreadable version ledger is a HARD stop for this cycle. The
         // model layer already marked every observed source blocked; this arm is
@@ -335,14 +339,32 @@ class MemoryMaintenanceRunner(
                     val src = state.sourceFor(n)
                     val park = state.parked.firstOrNull { it.sourceName == n && it.sourceHash == h }
                     val knownCut = src?.disposition == MemoryMaintenanceModel.DISPOSITION_INVALID &&
+                        src.attemptId == r.claim.attemptId &&
                         park?.reason?.startsWith(MemoryMaintenanceModel.REASON_OUTPUT_CEILING) == true
                     val obsoleteFence = src?.disposition == MemoryMaintenanceModel.DISPOSITION_BLOCKED &&
                         src.attemptId == r.claim.attemptId && park != null &&
                         MemoryMaintenanceCoordinatorSnapshot.reasonCode(park.reason) == "consent_or_route_changed"
                     val releasedCut = !r.terminal && src?.attemptId == r.claim.attemptId &&
                         MemoryMaintenanceModel.shardInProgress(state, n, h)?.nextEntry == 0
-                    obs != null && MemoryShardPlan.canSplit(obs.entries) &&
-                        (obsoleteFence || (!r.terminal && knownCut) || releasedCut)
+                    // An old whole-log cut may survive several NEW shard
+                    // attempts. Their ids differ by design; exact-byte progress
+                    // proves the cut is obsolete, not a valid late answer.
+                    val progress = MemoryMaintenanceModel.shardInProgress(state, n, h)
+                    val stopped = state.parkedHashes[n] == h
+                    val recoverablePark = !stopped || (park != null &&
+                        MemoryMaintenanceCoordinatorSnapshot.reasonCode(park.reason) == "consent_or_route_changed")
+                    val previous = beforeProjection.sourceFor(n)
+                    val unknown = previous?.observedHash == h &&
+                        previous.disposition == MemoryMaintenanceModel.DISPOSITION_UNKNOWN ||
+                        state.parked.any { it.sourceName == n && it.sourceHash == h &&
+                            it.reason.startsWith("outcome_unknown") } ||
+                        state.claim?.let { it.sourceHashes[n] == h && it.attemptId != r.claim.attemptId &&
+                            it.attemptedEntryIds.isNotEmpty() } == true
+                    val progressedCut = progress != null && progress.totalEntries == obs?.entries && recoverablePark
+                    val checkpoint = document.commits.lastOrNull { it.sourceHashes[n] == h }
+                    val settled = checkpoint != null && (!checkpoint.isShard || checkpoint.shardTo >= checkpoint.shardTotal)
+                    obs != null && MemoryShardPlan.canSplit(obs.entries) && !unknown && !settled &&
+                        (obsoleteFence || (!r.terminal && knownCut) || releasedCut || progressedCut)
                 }
         }
         for (r in obsolete) {
@@ -377,6 +399,14 @@ class MemoryMaintenanceRunner(
                 val stale = r.claim.sourceHashes.any { (n, h) -> byName[n]?.hash != h }
                 if (!stale) {
                     val s = r.claim.sourceHashes.entries.associate { (n, _) -> n to state.sourceFor(n) }
+                    val alreadySettled = r.claim.sourceHashes.all { (n, h) ->
+                        document.commits.lastOrNull { it.sourceHashes[n] == h }?.let {
+                            !it.isShard || it.shardTo >= it.shardTotal
+                        } == true
+                    }
+                    if (alreadySettled && r.policyVersion < MemoryMaintenanceModel.POLICY_VERSION &&
+                        r.answer.truncated && r.claim.shardSource.isEmpty()
+                    ) { receipts.finish(r); continue }
                     val alreadyTerminal = s.values.all { it != null && it.disposition in setOf(
                         MemoryMaintenanceModel.DISPOSITION_BLOCKED, MemoryMaintenanceModel.DISPOSITION_UNKNOWN,
                     ) }
@@ -388,6 +418,11 @@ class MemoryMaintenanceRunner(
                         receipts.finish(r)
                         continue
                     }
+                    // A different old answer cannot replace the stop decision
+                    // of a newer invalid shard (including an indivisible cut).
+                    if (s.any { (n, source) -> source?.disposition == MemoryMaintenanceModel.DISPOSITION_INVALID &&
+                        source.attemptId != r.claim.attemptId && state.parkedHashes[n] == r.claim.sourceHashes[n]
+                    }) continue
                     // Leave an invalid paid answer OPEN for explicit local review
                     // or a new validator policy; an ordinary signal is not disposal.
                     if (revalidatable && !manual) continue

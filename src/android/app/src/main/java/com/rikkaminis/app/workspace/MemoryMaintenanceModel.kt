@@ -318,6 +318,25 @@ object MemoryMaintenanceModel {
                 if (o.name in exactNames) sources[o.name] = SourceState(o.name, observedHash = o.hash)
                 continue
             }
+            // Restore a lost cache offset from the healthy exact-byte commit,
+            // never from a different version or from a terminal whole-source
+            // partial. Preserve a smaller adaptive shard size already on disk.
+            val checkpoint = p.commits.lastOrNull { it.sourceHashes[o.name] == o.hash && o.name in it.sourceHashes }
+            if (checkpoint != null && (!checkpoint.isShard || checkpoint.shardTo >= checkpoint.shardTotal)) {
+                next = clearShard(next, o.name) // terminal partial is decided too, not permission to re-buy
+            } else if (checkpoint != null && checkpoint.isShard && checkpoint.shardSource == o.name &&
+                checkpoint.shardTotal == o.entries && checkpoint.shardTo < checkpoint.shardTotal
+            ) {
+                val progress = shardProgressFor(next, o.name, o.hash)
+                if (progress == null || progress.nextEntry < checkpoint.shardTo) {
+                    next = advanceShard(next, o.name, o.hash, checkpoint.shardTo, checkpoint.shardTotal,
+                        progress?.perShard ?: (checkpoint.shardTo - checkpoint.shardFrom).coerceAtLeast(1))
+                }
+            }
+            val stopped = sources[o.name]
+            if (stopped?.observedHash == o.hash && (stopped.disposition == DISPOSITION_UNKNOWN ||
+                (next.parkedHashes[o.name] == o.hash && stopped.disposition in setOf(DISPOSITION_BLOCKED, DISPOSITION_INVALID)))
+            ) continue
             sources[o.name] = SourceState(
                 name = o.name,
                 publishedHash = o.hash.takeIf { decision.complete }, observedHash = o.hash,
@@ -421,6 +440,12 @@ object MemoryMaintenanceModel {
         val released = state.parked.filter { park ->
             park.policyVersion < POLICY_VERSION && park.reason.startsWith(REASON_OUTPUT_CEILING) &&
                 byName[park.sourceName]?.hash == park.sourceHash &&
+                state.sourceFor(park.sourceName)?.let {
+                    it.observedHash != park.sourceHash || it.disposition != DISPOSITION_UNKNOWN
+                } != false &&
+                state.claim?.let {
+                    it.sourceHashes[park.sourceName] == park.sourceHash && it.attemptedEntryIds.isNotEmpty()
+                } != true &&
                 // Only when the new policy can actually change the outcome: a
                 // single entry that overruns the ceiling is a real limit, and
                 // releasing it would buy one more call that must park again.
@@ -442,8 +467,10 @@ object MemoryMaintenanceModel {
         // a call we know will fail. The first post-upgrade attempt is a shard.
         for (name in released) {
             val obs = byName[name] ?: continue
-            next = advanceShard(next, name, obs.hash, nextEntry = 0,
-                total = obs.entries, perShard = MemoryShardPlan.ENTRIES_PER_SHARD)
+            if (shardProgressFor(next, name, obs.hash) == null) {
+                next = advanceShard(next, name, obs.hash, nextEntry = 0,
+                    total = obs.entries, perShard = MemoryShardPlan.ENTRIES_PER_SHARD)
+            }
         }
         return next
     }
