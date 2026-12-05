@@ -10,6 +10,40 @@ import java.util.Date
 import java.util.Locale
 
 /**
+ * [memory-hot-path-1205] Whether the ledger alone proves a source needs no
+ * read. A version record carries the time its source bytes were observed as
+ * `committedAtMs`; a source last written BEFORE that record cannot hold
+ * content observed after it. Only a COMPLETE disposition is cover — a
+ * partial/invalid record is still pending work, and the NEWEST record decides,
+ * so an older complete cover cannot override a newer partial one. [marginMs]
+ * keeps equal or rounded timestamps on the READ side: skipping a pending log
+ * loses the only chance to distil it, one extra read loses nothing.
+ */
+fun ledgerProvesSettled(
+    versionsHealthy: Boolean,
+    newestRecord: com.rikkaminis.app.workspace.MemoryRollupDocument.VersionCommit?,
+    fileModifiedMs: Long,
+    marginMs: Long = 1_000L,
+): Boolean = versionsHealthy && newestRecord != null &&
+    com.rikkaminis.app.workspace.MemoryRollupDocument.VersionDecision(newestRecord.disposition).complete &&
+    newestRecord.committedAtMs - fileModifiedMs > marginMs
+
+/**
+ * The newest version record for each source name, complete or not: the newest
+ * one is the only evidence allowed to speak for that name. One pass, so the
+ * per-file check is a map lookup rather than a scan of the ledger.
+ */
+private fun newestRecordsByName(
+    commits: List<com.rikkaminis.app.workspace.MemoryRollupDocument.VersionCommit>,
+): Map<String, com.rikkaminis.app.workspace.MemoryRollupDocument.VersionCommit> {
+    val latest = HashMap<String, com.rikkaminis.app.workspace.MemoryRollupDocument.VersionCommit>()
+    for (commit in commits) {
+        for (source in commit.sourceHashes.keys) latest[source] = commit
+    }
+    return latest
+}
+
+/**
  * Manages the memory directory (`minis-global/memory/`).
  * Mirrors iOS memory system:
  *   - GLOBAL.md: user-owned for agent — edit only after the user approves a proposal
@@ -165,7 +199,15 @@ class MemoryRepository(private val memoryDir: File) {
      */
     fun largestDailyLogBytes(): Long = dailyLogRollupMetrics().largestBytes
 
-    private fun dailyLogSizes(): List<Pair<String, Long>> {
+    private fun dailyLogSizes(): List<Pair<String, Long>> =
+        dailyLogSizes { file -> file.readBytes() }
+
+    /**
+     * [memory-hot-path-1205] [readDailyLog] is the only way a source's bytes
+     * enter this walk; it is a parameter so a test can prove a settled log is
+     * never read, without changing the production call site.
+     */
+    internal fun dailyLogSizes(readDailyLog: (File) -> ByteArray): List<Pair<String, Long>> {
         // Read-only incomplete-source statistics, NOT permission to run a batch.
         // Partial/unknown remain incomplete even if an old heading names the date.
         // [dv28-A3] That predicate now also owns the content dimension ("does
@@ -177,7 +219,8 @@ class MemoryRepository(private val memoryDir: File) {
         // passed the cheap dimensions (date shape / not yet distilled), and the
         // statistics stay read-only.
         val todayStr = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
-        val rollupContent = File(memoryDir, ROLLUP_FILE)
+        val rollupFile = File(memoryDir, ROLLUP_FILE)
+        val rollupContent = rollupFile
             .takeIf { it.isFile }
             ?.let { runCatching { it.readText() }.getOrDefault("") }
             .orEmpty()
@@ -189,12 +232,28 @@ class MemoryRepository(private val memoryDir: File) {
         // drift. A damaged ledger proves nothing, so every source stays eligible.
         val parsed = com.rikkaminis.app.workspace.MemoryRollupDocument.parse(rollupContent)
         val exactNames = parsed.commits.flatMap { it.sourceHashes.keys }.toSet()
-        return memoryDir.listFiles()
+        val newestRecord = newestRecordsByName(parsed.commits)
+        val allFiles = memoryDir.listFiles()
+        var pastLogCount = 0
+        var readCount = 0
+        var settledSkipCount = 0
+        val candidates = allFiles
             ?.filter { it.isFile }
             ?.filter { file ->
                 if (!com.rikkaminis.app.workspace.MemoryRollupEngine.isPastDailyLog(
                         file.name, file.length(), todayStr)) return@filter false
-                val bytes = runCatching { file.readBytes() }.getOrNull() ?: return@filter false
+                pastLogCount++
+                // [memory-hot-path-1205] A COMPLETE version record whose source
+                // was written before that record's commit proves the log already
+                // holds exactly what the ledger covered, so nothing below (hash,
+                // candidate regexes, distillable entries) can change the answer.
+                // Anything less falls through to the byte-for-byte old path.
+                if (ledgerProvesSettled(parsed.versionsHealthy, newestRecord[file.name], file.lastModified())) {
+                    settledSkipCount++
+                    return@filter false
+                }
+                readCount++
+                val bytes = runCatching { readDailyLog(file) }.getOrNull() ?: return@filter false
                 val incomplete = when {
                     !parsed.versionsHealthy -> true
                     file.name in exactNames -> {
@@ -214,9 +273,15 @@ class MemoryRepository(private val memoryDir: File) {
             }
             ?.map { it.name to it.length() }
             ?.sortedByDescending { it.second }
-            ?: emptyList()  // F-9: empty result, never null — callers can't
-                            // confuse "no dir" with "no logs" and both mean
-                            // "nothing to roll up"
+        // One low-frequency line per call: enough to tell "shortcut took effect"
+        // from "fail-safe fell back", never one line per file.
+        // `total` counts the daily logs that reached the per-file decision, so
+        // read + settled-skip == total is a checkable invariant.
+        Log.i(TAG, "dailyLogSizes: total=$pastLogCount read=$readCount " +
+            "settled-skip=$settledSkipCount ledgerHealthy=${parsed.versionsHealthy}")
+        return candidates ?: emptyList()  // F-9: empty result, never null — callers can't
+                                          // confuse "no dir" with "no logs" and both mean
+                                          // "nothing to roll up"
     }
 
     // -- memory_write --
