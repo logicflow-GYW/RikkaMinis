@@ -233,10 +233,17 @@ class MemoryRepository(
         val parsed = com.rikkaminis.app.workspace.MemoryRollupDocument.parse(rollupContent)
         val exactNames = parsed.commits.flatMap { it.sourceHashes.keys }.toSet()
         val newestRecord = newestRecordsByName(parsed.commits)
+        // [memory-hot-path-1205] The ledger's own date headings, resolved once.
+        // isRollupCandidate() answers "already covered by a heading, no exact
+        // record" BEFORE it looks at content, so that answer is reachable here
+        // from the parse we already did — without a read and without the
+        // per-file re-parse the shared predicate would otherwise repeat.
+        val coveredDates = parsed.ledgerDates.toSet()
         val allFiles = memoryDir.listFiles()
         var pastLogCount = 0
         var readCount = 0
         var settledSkipCount = 0
+        var legacySkipCount = 0
         val candidates = allFiles
             ?.filter { it.isFile }
             ?.filter { file ->
@@ -250,6 +257,16 @@ class MemoryRepository(
                 // Anything less falls through to the byte-for-byte old path.
                 if (ledgerProvesSettled(parsed.versionsHealthy, newestRecord[file.name], file.lastModified())) {
                     settledSkipCount++
+                    return@filter false
+                }
+                // Same rule as isRollupCandidate's own early return: a date
+                // heading covers this log and no exact version record
+                // overrides it, so the answer is "not a candidate" and the
+                // bytes cannot change it.
+                if (parsed.versionsHealthy && file.name !in exactNames &&
+                    file.name.removeSuffix(".md") in coveredDates
+                ) {
+                    legacySkipCount++
                     return@filter false
                 }
                 readCount++
@@ -278,7 +295,8 @@ class MemoryRepository(
         // `total` counts the daily logs that reached the per-file decision, so
         // read + settled-skip == total is a checkable invariant.
         Log.i(TAG, "dailyLogSizes: total=$pastLogCount read=$readCount " +
-            "settled-skip=$settledSkipCount ledgerHealthy=${parsed.versionsHealthy}")
+            "settled-skip=$settledSkipCount legacy-skip=$legacySkipCount " +
+            "ledgerHealthy=${parsed.versionsHealthy}")
         return candidates ?: emptyList()  // F-9: empty result, never null — callers can't
                                           // confuse "no dir" with "no logs" and both mean
                                           // "nothing to roll up"

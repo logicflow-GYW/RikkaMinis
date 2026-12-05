@@ -170,6 +170,44 @@ class MemoryDailyLogScanTest {
         assertEquals("inside the margin must be read", 1, reads.size)
     }
 
+    @Test fun legacyHeadingCoveredLogsCostZeroReads() {
+        // The shape this device actually has: 117 logs covered by legacy
+        // `## Rollup <date>` headings and NO exact version records. The shared
+        // candidate predicate answers "not a candidate" before it touches
+        // content, so the bytes cannot change the answer and must not be read.
+        val first = LocalDate.of(2025, 6, 1)
+        val names = (0 until 117).map { first.plusDays(it.toLong()).toString() + ".md" }
+        val headings = StringBuilder()
+        names.forEachIndexed { i, file ->
+            val text = "<!-- $start -->\n## entry $i\nuser confirmed done\n"
+            File(tmp.root, file).apply { writeText(text); assertTrue(setLastModified(start + i * 1_000L)) }
+            headings.append("## Rollup ").append(file.removeSuffix(".md")).append("\n\n")
+        }
+        writeRollup(headings.toString(), start + 200_000)
+        assertEquals(0, MemoryRollupDocument.parse(headings.toString()).commits.size)
+
+        val reads = mutableListOf<String>()
+        assertNull(scan(reads).summary)
+        assertEquals("legacy-covered logs must not be read", 0, reads.size)
+    }
+
+    @Test fun legacySkipDoesNotOverrideAnExactRecord() {
+        // A name that HAS an exact record is decided by that record, never by
+        // the heading — otherwise an edited log with a stale heading would be
+        // skipped as if it were already distilled.
+        val first = LocalDate.of(2025, 6, 1)
+        val old = first.toString() + ".md"
+        val text = "<!-- $start -->\n## entry\nuser confirmed done\n"
+        File(tmp.root, old).apply { writeText(text); assertTrue(setLastModified(start)) }
+        writeRollup(
+            "## Rollup ${first}\n\n" + commit(record(old, text, "partial", start + 60_000)),
+            start + 120_000,
+        )
+        val reads = mutableListOf<String>()
+        assertEquals(old, pendingName(scan(reads)))
+        assertEquals(1, reads.size)
+    }
+
     @Test fun purePredicateTruthTable() {
         val complete = record(name, body, "published", start + 60_000)
         val partial = record(name, body, "partial", start + 60_000)
