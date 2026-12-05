@@ -1,11 +1,11 @@
-# RikkaMinis 开发日志合并导出（2026-08-03 ～ 2026-12-04）
+# RikkaMinis 开发日志合并导出（2026-08-03 ～ 2026-12-05）
 
 > 📌 **注意**：本文件是 raw dump（归档快照，按时间正序排列）。
 > 按天索引见 **rikkaminis-dev-history-INDEX.md**，精炼时间线见 **RikkaMinis-开发时间线全记录.md**。
 
-- 合并范围：2026-08-03 ～ 2026-12-04，共 122 天
-- 条目总数：3181（按时间戳正序排序，已剔除与 RikkaMinis 应用开发无关的条目）
-- 总字符数：4952717 / 总行数：57818
+- 合并范围：2026-08-03 ～ 2026-12-05，共 123 天
+- 条目总数：3199（按时间戳正序排序，已剔除与 RikkaMinis 应用开发无关的条目）
+- 总字符数：4976343 / 总行数：58059
 
 ---
 
@@ -57811,6 +57811,247 @@ D已唯一send --async：会话***UUID***；已回读其读取TASK-D/ACTIVATION�
 用户明确将范围扩为：检查 parked 与 FileBrowser 两新支，同时把上一 memory/UI 并集及后续 admission fence 一起并入。初始远端51头、8个目标提交均覆盖于最终修复 SHA；R1/R2独立审查各读完整累计diff，报告在 `shared/work/premerge-two-1204/jobs/{core,ui-view}/REPORT.md`。
 审出并修10项可达问题（7项底层receipt/迁移/路由/退避，3项MemoryRepository newest-first/状态行预算）；新增13条JUnit。7个底层和2个检索修复单点变异负控各精准红，正控均绿。未调用真实provider、未写真实记忆，未真机验。
 修复支 `54af0abb11060c5624e1968e5a2b4485b00a2175` CI #3722 success：11,600 PASSED/0真FAILED、scan122/0、lint/build成功，发布步骤分支门控skip。按两层`--no-ff`合main：`070f7f51bb057cc98d00fcda0157d5db00b8c5be`，双亲=aef973b3+54af0abb，tree与绿支逐字节相同。main CI #3723同SHA全绿且Publish步骤真实success，android-latest移到该SHA，v1.0.0+3723 APK 14,715,692 B（2026-12-04 11:18Z更新）。最终远端53头；50个非main已合，剩2个旧Fastio/L2S分支未动、未删除任何分支。完整报告：`/var/minis/shared/work/premerge-two-1204/FINAL-REPORT.md`。
+
+<!-- 2026-12-04 20:01:39 -->
+## 12-04 文件夹箭头／维护详情／模型选择只读方案（待用户确认）
+
+用户要求先调查对齐，未授权施工：共享/挂载目录内部行三点旁箭头冗余；维护状态详情要折叠；压缩/维护选模底部取消冗余、列表身份难辨。真机+3723/tag070f7f51；独立main fe68f788与tag只差dev-history文档，相关源码同版。核实FileItemRow目录箭头纯装饰，整行导航独立；两picker单击即存并关闭，底部Cancel只是dismiss；choice展示/搜索仅displayName+providerLabel，真实网关codebuddy-cn与trae-cn两条DeepSeek同名同服务商，缺modelId导致不可辨。维护详情无条件铺十组诊断/UUID/内部码；维护choices仅remember(app)而压缩remember(config)。另查维护已有5备用仍有效但编辑UI隐藏，不能悄悄清掉。建议公共浏览器只删行尾装饰箭头、保面包屑/菜单/二次确认；状态行原位默认折叠、异常摘要可见；两框去取消保外点/返回、跟随会话/清空选择；统一轻量单选展示显示名+服务商+modelId及渠道检索，建议删维护重复“使用聊天模型”捷径。证据及验收方案 `shared/work/ui-polish-plan-1204/PLAN.md`。未改产品/设置、未派发/CI/外发/选模型；当前a11y只SystemUI，未假称真机点击验证。
+
+<!-- 2026-12-04 20:16:57 -->
+## 12-04 分支清理 + 文档同步 + 本地数据清理（已全部执行完）
+
+
+用户要求：总结近几天、清理云端已合并分支、处理本地遗留数据、文档云端和本地都要。
+
+**① 云端分支**：开工 53 头（main + 52）。逐个 `rev-list --count origin/main..<b>`：50 个 ahead=0、2 个 ahead=1。删 50 个已合并（每删前重核 `merge-base --is-ancestor`），终态 **3 个头**：`main` + `feat/fastio-find-linkname-1202`（0134240b）+ `fix/l2s-host-bypass-1202-25cd8f2c`（709ef63e）。两个未合并的补丁已存 `cleanup-1204/patches/*.patch`（10,674 / 27,319 B），可 `git am` 恢复。
+
+**② 文档**：`rebuild_dev_history.py` 3,095 → **3,181 条**（+86），覆盖 08-03..12-04 共 **122 天**；`build_sagas.py` 31 轴 / 孤儿 263 / multi4 290；三件套探针全 `Remaining sensitive: NONE`；结构 anchors=header=3181、outOrder=0、fences 112 even。分支 `docs/dev-history-1204@a848511e4` → API `/merges` → main **`fe68f788b`**（parents=2），`git diff HEAD origin/main` 空，本地/工作树/git blob 三源 sha256 MATCH；分支已删。README 快照口径与 12-01～12-04 阶段摘要已更新。
+
+**③ 本地**：克隆 **39 → 1**（只剩 rk-main），`shared/work` 5.04 GB/261k 文件 → **1.03 GB/58.5k 文件**；设备可用 27.2 → **36.5 GB**（`df` 34.0 GB）。删的：38 个已完成克隆、8 份变异臂源码副本（588 MB，只留 out/ 的 log+json 2.7 MB）、matrix/handoff/takeover 的可重跑 scratch、27 个被 +3723 取代的 APK/ZIP（378 MB）、3 个悬空 worktree、/tmp 405 个 L2S 测试残留目录。
+
+**两个硬约束（本轮实测）**：
+1. **`minis-fastio rm -r` 现在会拒绝含 PRoot 伪硬链接的目录**（返回 `error: l2s_hard_link`，rc 仍 0）——这是 12-01 A 支修复的预期行为，不是 bug。删克隆必须用 guest `rm -rf` 让 PRoot 维护引用计数（实测 1.3 s 删一个 70 MB 克隆）。
+2. **L2S 孤儿扫描器（`cleanup-1201/l2s_cleanup.py`）已失效**：它靠 `minis-fastio tar -cf` 读 linkname，而 tar 现在对含伪硬链接的路径直接拒绝 → 扫出 `referenced=0 / tar_errors=88`，与 rk-main 6 个在用 pack 矛盾。判据不成立，故本轮**未删任何 backing 条目**（1.5 GB 原样保留）。修法需改用别的读链机制（`find --linkname` 一类），不是放宽 tar 守卫。
+
+**未做**：未删两个未合并分支；未合并/发布/安装；未动另一会话仍在跑的 `ui-polish-plan-1204`（20:13 活跃）；`/var/minis/logs` 201 MB 未动（含取证材料）。
+
+台账：`/var/minis/shared/work/cleanup-1204/README.md`。
+
+<!-- 2026-12-04 20:51:28 -->
+## 12-04 文件夹箭头／维护折叠／选模渠道 界面批次（分支绿停，未合 main）
+
+
+用户「就按这一套来」授权按已对齐方案施工。分支 `ui/folder-memory-model-picker-1204` @ **`2a3cdf848bc3df77efd6eeaee755517266400632`**（父 = 远端 main `fe68f788b0`）。CI **#3724 / run 47335123014 success**，三源 head 逐字符一致；11,616 PASSED / 行尾真 FAILED 0，本次 20 条逐条 PASSED；scan-gate 122/0（`scripts/scan/** untouched` → 夹具机制跳过，非实跑）；lint 21 issue 与 main 基线**去行号后集合完全相同**；build success；publish 两步按非 main 正确 skipped；APK 14,737,636 B。31 文件 +818/−469。
+
+**改动**：①`FileBrowserScreen.kt` 删目录行尾装饰箭头（整行导航/面包屑/三点菜单/删除确认保留）。②维护状态默认折叠，点整行原位展开（`SettingsRow`+`settingsExpansionState`+`SettingsExpansionIndicator`），backoff/failed/blocked/存储异常在收起时仍带可读原因。③两处选模框合并为共用 `SettingsModelPickerDialog`：无底部取消/确认，返回/点外/无障碍 dismiss 关闭且不改选择；压缩保留「跟随会话」，维护清空项改名「未选择维护模型」，删掉维护「使用聊天模型」重复捷径。④共用 `SettingsModelChoice`：次行 `服务商 · modelId` 不截断，搜索覆盖 modelId（真实同服务商同名 codebuddy-cn/trae-cn 两条 DeepSeek 可辨）。⑤维护候选改 `config.collectAsState()` 实时；5 条既有备用只读展示不写入。
+
+**验证**：真实生产源 + 装运测试 20/20；8 臂变异全 EXACT（源码字节还原 sha256 对拍）；7 语言各 32 键占位符一致；`MemoryMaintenanceHost/Runner/Coordinator/Snapshot/AgentRuntimeLimitsPrefs` 5 文件与基线逐字节相同（未动调度/计费/授权）。`verify_branch.sh` 的 scan.sh 本地 exit 3 = 设计内拒跑全量门，非红门。
+
+**新坑（已登记 LRN-20261204-GUZBZ）**：变异驱动复用上一臂编译 jar，源码还原了但二进制仍是前一变异 → 多出一条无关红。改为每臂重新编译真实源码+装运测试后全部精确。
+
+边界：真机未装未点击（Compose 渲染/触控/TalkBack/长文本换行未验）；未合 main、未发布、未删支。报告 `shared/work/ui-polish-plan-1204/REPORT.md`。
+
+<!-- 2026-12-04 21:44:53 -->
+## 12-04 UI分支独立审查并合main（用户授权，正式+3725已发）
+
+用户要求检查云端分支、有问题处理、无问题合并，并确认自己已验分支包。package info核设备+3724/220003724、20:52:14更新，对应ui/folder-memory-model-picker-1204@2a3cdf848bc3df77efd6eeaee755517266400632。独立完整网络clone shared/work/premerge-ui-1204/repo，全1791行diff/31文件逐行读，未发现需修P0/P1或可达回归，未追加产品改动。独立重编真实identity/presentation/snapshot+逐字status函数体，装运20/20，独立18原因/状态组合+同名channel/主实际身份/备用顺序/UUID隐藏/存储损坏均过；7语言全资源1780键/新32键一致；7核心文件与基线字节相同；lint21项(19W2I)与main#3723去行号后XML完全同。verify_branch exit1唯一因scan本地exit3政策拒跑，云端122/0+本地memory_ui_wiring绿补足，four-way10/11（InternalUsageEventEntity既有未覆盖）。
+--no-ff合main dd1f6905f91aa73171181cfa302c1dedbfcd28e0，双亲fe68f788+2a3cdf84恰2，tree9b546744与绿支相同、diff空。main CI#3725/run47340916567 attempt1单测25s因Maven Central reorderable2.4.0 POM 429失败（测试未开始），其余scan/lint/build绿；同run rerun-failed-jobs，attempt2五job全success，原日志11616PASSED/0真FAILED，20目标逐条过，122门0失败；夹具untouched机制跳过非实跑。Publish两步真success，android-latest=dd1f6905，正式v1.0.0+3725 APK14737640B sha256 96291248f0961f712be85a485c5fcef292ddda6869d024919f921bb8937ee28c，资产12-04 21:37:18+08更新。未装包/改设置/删支；全部4远端头保留（ui ahead0已合，Fastio/L2S旧两支各ahead1未合）。用户设备仍+3724，与main源码树相同仅构建号不同。报告 shared/work/premerge-ui-1204/REPORT.md（含8项完整原始证据），终证evidence/final-proof.json。
+
+<!-- 2026-12-04 23:02:12 -->
+## 12-04 存储截图只读调查：优先聊天清理，不默认加批量UI
+
+用户给两图要求先查方案对齐；后澄清第二图真正目的是清理历史会话占用，若聊天可做就不要批量删除入口，未授权施工/删数据。真机+3724（20:52:14），main/tag dd1f6905，相关存储源码与装机2a3cdf84同字节。图1L2S标题=`"  "+stringResource`（StorageManagementScreen:972），圆点/容量没缩进；因已包含Shell统计而作子项，建议去手工空格、用说明保父子语义，不重复计数。图2:616 value拼总大小+topSubdir，SettingsValueRow尾部先占宽、标题weight两行被挤；确无多选动作。CLI实测/源码：sessions仅list/search/messages/send无clear-files，minis-config无storage主题；fastio四目录映射当前sid，输入真实/data宿主路径只会落alpine-rootfs/data并not_found；Shizuku真实sessions/media均Permission denied。现有工具不能直接在当前聊天完整清理其它会话含media；UI代点不等于接口且未验。建议若用户采纳，优先在现有sessions CLI补定向占用/清文件能力（列清单→确认明确id/类别→执行复测），不加批量UI、不删聊天，警示旧附件链接失效、运行中跳过、shared/mounts/DB/backing不碰。既有SessionFileStore宿主删除仍有已登记L2S旁路待证，不能盲说复用即安全，更不重启全历史GC。完整方案 shared/work/storage-chat-cleanup-plan-1204/PLAN.md。未开支/CI/派发/改设置/清数据。
+
+<!-- 2026-12-04 23:24:06 -->
+## 12-04 存储L2S标题对齐修复（分支绿停）；聊天历史需求澄清
+
+用户澄清目标=仅保留最近7天聊天历史、其它历史清掉，**不是**保留文字只清附件；若聊天能做则不要批量UI。已明确告知当前正式CLI仅list/search/messages/send无删除、debug chat.delete在release不启用，所以不能宣称现可直接完成。未删历史、未做7天策略/清理新命令/批量UI。用户让先修图1，分支fix/storage-l2s-label-align-1204@6cce3d06b68a58ff0c4e32c058ee477910ebdbe5，base最新main dd1f6905。2文件+23/-3，生产仅去`label="  "+stringResource`前导空格并改2行注释；保统计/partial+/review/颜色尺寸，不加次行/资源/状态。现有SettingsConsistencyWiringTest加2条，旧21/1红→新21/0，双变异空格还原/移除review各恰1红，源码SHA bbe7e67b…4265恢复。七语言label无首空格，唯一主资源调用统一覆盖。CI#3726/run47361649854同SHA五job success：11618PASSED/0真FAILED，目标21逐条PASSED；scan122/0，夹具untouched机制跳过；四层10/11既有InternalUsageEventEntity未覆盖；lint21=19W2I同数量，71编译告警去行列与main#3725集合相同，XML未再对拍；build绿、publish两步真实skip。verify_branch exit1唯一本地全量scan政策exit3拒跑，未粉饰全绿，云端补证。未合main/发布/安装/删支，main/tag仍dd1f6905，真机新渲染未验。报告shared/work/storage-label-align-1204/REPORT.md。后续7天需对齐按最近活跃整会话删除还是逐消息裁剪，不能按创建日误删近7天续聊的旧会话。
+
+<!-- 2026-12-04 23:37:29 -->
+## 12-04 L2S 对齐用户真机验收通过；历史删除接口研究已派子会话
+
+用户确认第1张图（存储页 PRoot 硬链接载体标题错位）修复已在真机验证通过，分支 `fix/storage-l2s-label-align-1204@6cce3d06b68a58ff0c4e32c058ee477910ebdbe5`（CI #3726 success）仍**未合 main、未发布**。本会话按用户要求结束，不做收口合并。
+
+聊天历史删除接口研究已派真实会话 **`***UUID***`**（model 羊毛组，status Running，已回读确认任务入史）。任务书 `/var/minis/shared/work/storage-chat-cleanup-plan-1204/jobs/history-api/TASK.md`（+ BRIEF.md 全文），只读：给"只留最近7天聊天历史"的最小可拍板方案，禁改产品/删数据/跑CI/再派子代理；交付 REPORT.md + EVIDENCE.md + 最后消息 STATUS: DONE|BLOCKED。用户说等它完成后另开一个会话做总控。
+
+**工具坑（新，可复用）**：`spawn_agent` 首次派发返回 `no_answer_this_turn`（session 8732b41c 已建、任务消息已入史但无回答），随后 `minis-sessions-cli send --session` 对该会话返回 `SEND_FAILED / send_dropped_before_stream`（status=Error），该会话不可用 → 改用**新建**会话 send 一次成功（status=Running）。判据：spawn_agent 报 no_answer_this_turn 后先 `messages --id` 回读，确认只有 user 消息、无 assistant 回答即判死，别在该会话上重试，直接新建。另：`minis-config defaults.*Group` 无按会话指定模型能力，新建会话只能用默认组。
+
+## 2026-12-05
+
+<!-- 2026-12-05 00:15:21 -->
+## 12-05 历史删除能力研究被用户采纳，已交独立实施会话
+
+用户明确采纳研究推荐并要求“开个子代理实施，这里结束”。已用minis-sessions-cli send --async一次创建真实会话 ***UUID***（羊毛组，Running），回读3条确认TASK已全文读取，非仅send成功。任务目录 shared/work/storage-chat-cleanup-plan-1204/jobs/history-implementation/{TASK,BRIEF,DISPATCH}.md，独占repo、拟branch feat/session-history-cleanup-1205，派发远端main dd1f6905。合同：默认智能体历史整会话删除、无额外授权/确认UI，最近触碰滚动168小时硬锁、置顶永久保护，内置提示词披露（memory/subagent关仍有），7天不是到期必删；冷会话+再入互斥、事务/回执/文件资格与L2S有限路径，不扩历史GC。施工者定向验证/同SHA分支CI绿停，直接在自己的会话交REPORT/EVIDENCE与STATUS；不真实删数据/改设置、不main/发版/安装/删支、不再派下级。研究会话按用户要求结束，不承担后续轮询；派发时无代码/CI成果。研究原报告在jobs/history-api/REPORT.md、EVIDENCE.md。
+
+<!-- 2026-12-05 09:47:39 -->
+## 12-05 历史会话清理能力交付（分支绿停，未合 main）
+
+
+分支 `feat/session-history-cleanup-1205` @ **`2058dde1a178369384565f606a59ba4688b9f16e`**（base 冻结 `dd1f6905`），CI **#3731 / 47461653472 success**：head_sha 三源一致、11,655 PASSED / 行尾真 FAILED 0（本次新增 39 条逐条 PASSED）、scan-gate 122/0、lint 21 issue、build 绿、publish 两步真实 skipped（分支门控）。夹具按机制跳过（`scripts/scan/** untouched`），不称夹具全绿。main 仍 `dd1f6905`。
+
+**交付内容**：`minis-sessions-cli candidates|delete --ids [--dry-run]`（默认可用，无权限开关/确认/token）；滚动 168h 触碰锁（含改名/换模型/compact，等号保留）；置顶永久保护；整会话单目标 `@Transaction`；持久回执（prepared/committed/partial/done）；独占文件严格枚举 + 独立 PRoot 委派（显式 `-b filesDir:/__minis_history` + `PROOT_L2S_DIR`，不经调用者 shell/全局 bind map）；内置提示词接入无条件 base 并修掉原文虚构的 retry/status/open。
+
+**绿后发现并修掉的真实缺陷（重要，勿回退）**：第一版权限核把「保护」做成「永久冻结」——`owners` 只增不减 + 任一无 sid 终端置进程级 `unknownOwner` ⇒ 真机上任何打开过的会话（甚至所有会话）永远 `skipped`，功能实际不可用而 CI 全绿。改为：门只保留 `deleting`/`deleted` 做按 sid 删除↔启动互斥（同一 `ChatViewModelStore` monitor），活性由各所有者实时表回答（驻留 VM/前台、`ExecutionCoordinator.hasLiveShell`、`TerminalSession.hasLiveTerminal`、共享池 `hasActiveWorkFor`）；`acquire` 只拒 `deleting`（`deleted` 只拒新开，保留尾部重试）。另加：删除前用同一 argv/env 的**无副作用 PRoot 预检**（失败整批 `file_delegate_unavailable`，绝不先删 DB 再留孤儿）；媒体根非日期形态目录跳过而不是让所有目标 `unsafe_files`。
+
+**两次 CI 红都是我的编译错**：`Result<Unit>.getOrDefault(false)`；`run(ids, dryRun, cancelled)` 把 lambda 绑到 `maxDurationMs: Long`（默认值在尾 lambda 之前）。两条形态已进 `probe/history_cleanup_wiring.py`。
+
+**装置坑**：`run-jvm.py` 源码形状测试按 CWD 解析 `src/...`，从任务目录跑会有 5 条契约用例假红 —— 驱动里 `os.chdir(repo)` 固定后才与变异臂期望集 exact。
+
+**未验边界**：真机未安装/未运行 Room/PTY；PRoot 无法嵌套（`TracerPid` 拒绝，实测同版源码构建后 `execve` 失败/SIGSEGV），委派运行时行为无本轮见证，机制由仓库既有 `deps/proot/tests/l2s/*` 兜底但不等于我的委派已验证；未清理任何真实历史。
+
+报告 `shared/work/storage-chat-cleanup-plan-1204/jobs/history-implementation/{REPORT.md,EVIDENCE.md}`。
+
+<!-- 2026-12-05 10:53:32 -->
+## 12-05 两分支审查：三处 P1 修复后合并 main 并发布 +3735
+
+
+用户令「检查两个云端分支，有问题处理没问题合并」。取最近任务两支：`fix/storage-l2s-label-align-1204`(6cce3d06) 无问题；`feat/session-history-cleanup-1205`(2058dde1) 审出三处 P1 并修：
+1) `SessionHistoryGate.admit` 只读布尔、无在途占用；shell/PTY/shortcut/下载在检查后还有可挂起窗口 ⇒ 加可释放按 sid 引用计数 `beginUse`，删除 `acquire` 与 use 互斥；PTY/Download 用 Job completion 释放并捕获 sid（防共享池改绑）；装运测试真实 Repository 修前红修后绿。
+2) `workerSnapshot` 对 meta 缺失的**仍可能写入** worker 只计数不阻断 ⇒ 抽 `historyWorkerProtection`，未知归属未证退出返回 `*` 全局拒绝，已证退出放行；真实函数体回放修前红修后绿。
+3) PTY 在原 RUNNING early-return 前先写 `boundSessionId`，会改写既有 PTY 归属 ⇒ 移到确认新 generation 之后；真实启动前缀回放修前失败修后通过。
+另补 `scripts/diag/history_delegate_e2e.py` 在 CI 真实 PRoot 上验 exact argv/env、三 owned 根删除、跨 sid counted chain survivor、共享哨兵、最终 backing 清空（未夸大设备 ProcessBuilder）。
+
+负控：删 use 拒绝臂 5 红、永不释放臂 6 红（红集不同）；worker 放过/永久锁各 1 红；均真实源码重编 + 字节快照还原 sha 对拍。
+
+最终：并集 `fix/history-cleanup-review-1205@732dc17e` CI #3734 success（11,664 passed/0 失败、scan122/0、lint 21 与 main 基线 XML 完全一致、native witness PASS、publish skipped）；PR #27 merge 合入 main `214f9371b`（双亲=dd1f6905+732dc17e，tree a1668200 与绿支逐字节相同）；main CI #3735 全绿且 Publish 两步真实 success，android-latest 移到 214f9371，APK 14,758,780 B（2026-12-05T02:49:07Z）。未安装/未删真实聊天/未删分支。报告 `shared/work/premerge-history-label-1205/{REVIEW,RESULT}.md`。
+
+可复用：单元并发测试必须用真实生产函数 + 可控挂起 DAO，不用「只读检查」复刻；**检查返回 ≠ 已占用**，任何「admit→await→写」都要有可释放 lease；Job 用 `invokeOnCompletion` 释放（LAZY 也一样）；共享池跨会话任务必须捕获发起时 sid。
+
+<!-- 2026-12-05 10:57:46 -->
+## 12-05 真机实测会话历史删除 CLI（+3735，56 个超 7 天会话）
+
+
+用户令「测试新的删除功能，超 7 天的都可以拿来做实验」。设备已装含该功能的版本，`minis-sessions-cli delete|candidates` 可用（不是研究阶段的"无删除接口"）。
+
+**实测结果（全部真删，无一次失败）**：
+- 冷候选盘点：634 会话 → 488 候选（`protection_hours=168`，保护计数只列 `recent_activity=146`，`unattributable_worker_dirs=0`，分页 `has_more`/`next_cursor` 正常）。
+- 第 1 批 6 个最老（10-27）真删：6/6 `deleted` + `db_deleted:true` + `files:deleted` + `session_cleanup:done`，rc=0。
+- 第 2 批 50 个（10-27～10-29，15,331 条消息）真删：50/50 全同形态，耗时 44.7 s，rc=0；`df` 回收 109,109,248 B（≈104 MB，约 2 MB/会话）。
+- 复核：总数 628→578、候选 482→432、`list --ids` 返回 0 条、`unattributable_worker_dirs` 仍 0。
+
+**保护/幂等/参数臂（全部符合合同）**：
+- 重删同批 → `already_absent` 6/6，rc=0，零删除（幂等）。
+- 不存在 uuid → `already_absent`，rc=0。
+- 近期会话 `d4f36871`（今天 00:14）→ `skipped / recent_activity`，rc=1。
+- 7h 前活跃 `5b2e43b6` 与**当前会话** → `skipped / runtime_busy_or_unknown`，rc=1（fail-closed；缺点：reason 不区分"当前会话"和"有活 shell"，可读性差，P3）。
+- 混合批（1 已删 + 1 受保护）→ `already_absent 1 / skipped 1`、`error:PARTIAL`、rc=1。
+- 101 个 id → exit 2 `At most 100 explicit IDs per call`；`not-a-uuid` → exit 2；delete 传 `--cursor` → exit 2 并列出该命令可用选项；空 `--ids` → exit 2。四个参数臂均零删除。
+
+**边界/未验**：宿主 filesDir 在沙箱不可见（`/data/data/...` 不存在），文件真删只能靠 `files/session_cleanup` 字段 + 孤儿目录计数佐证，未做磁盘字节级对账；未遇 pinned 会话（无置顶目标可测该臂），未造 shortcut/共享池占用目标；未测"删除途中被 touch"的竞态。剩余 432 个候选（最老 10-29）未删，按 2 MB/会话估再清约 0.9 GB。
+
+<!-- 2026-12-05 11:08:02 -->
+## 12-05 批量清理超 7 天对话历史（用户令「超过7天的都删了」）
+
+
+设备 +3735（含 `minis-sessions-cli delete`）。开工候选 **432**（总 579，168h 保护 147），执行全删：
+
+- 分批 100/批，5 批：**431 全 `deleted`**（`db_deleted:true` + `files:deleted` + `session_cleanup:done`），0 partial 0 failed，耗时 281 s。
+- **1 个失败：`***UUID***`（「调研 Trendshift 应用化替代方案」，2542 条消息）→ `skipped / unsafe_files`**。这是 `SessionHistoryFiles.plan()` fail-closed（L2S 检查 Unknown / 目录别名 / symlink / 特殊文件），DB 未动、文件未动。重试一次同样拒绝；按设计**不绕过**。
+- 复核：总会话 579→**148**，候选 432→**1**（就是它）。剩余 148 个最老 last_active = 11-30 11:36（≈5 天），全部在 168h 内，符合「只留 7 天」。
+- `df /` 可用 33.7 GB（删除前本会话未取 df 基线，不做字节级对账；按 2 MB/会话估回收 ≈0.86 GB）。
+- 脚本与日志：`/var/minis/shared/work/history-purge-1205/purge.py` + `purge.log`。
+
+**可复用**：① 一次 `delete` 最多 100 id，超 100 或非 uuid 直接 exit 2 零删除；批内有 skipped 时整批 rc=1 但其它目标照删（看 `data.results` 逐条，不看 rc）。② `unsafe_files` 是文件资格预检拒绝，不是权限/占用，重试无效；要清掉只能走 UI 删除（只删 DB 行）或修文件树。
+
+<!-- 2026-12-05 13:12:01 -->
+## 12-05 聊天发送身份反馈 + 冷提示词分段计时（分支绿停）
+
+
+任务 `chat-send-identity-1205`。分支 `fix/chat-send-identity-feedback-1205` @ **`9572bacbdd51af9c73e23e9dc05fd75f63ae43d9`**（base 远端 main `214f9371`），CI **#3738 / 47481165725 success**：head 三源一致、unit-tests **11,682 PASSED / 行尾真 FAILED 0**、18 条新 `ChatSendIdentityTest` 逐条 PASSED、scan-gate 122/0、lint+build success、publish skipped（分支门控）。夹具按机制跳过（`scripts/scan/** untouched`）。`8 files +545/−12`。未合 main/未发版/未安装/未删支。
+
+**根因分层（用户补充取证后）**：慢样本 1.16–1.27 s 全部落在 `sendStreamJob` 之前、用户行 DB 之后（DB 5–16 ms）。代码顺序 `claimStreamingSlot → ensureSession()（新建/晋升 draft 会 invalidateSystemPromptCache）→ appendMessage(user) → systemPromptForSession() 同步 buildSystemPrompt() → 发布 streamJob`。最强候选＝**冷 prompt 缓存首次同步构建**（与「同 session 23:04 热 29 ms、23:26 冷启动后同会话 1256 ms、今天新 draft 慢/热 session 28–33 ms」分布吻合）。但**未实测**：旧日志的 `phase:build-request` 2–20 ms 不含 buildSystemPrompt，不能断言其独自耗尽 1.2 s。用户明确要求：不得写「已定位根因/已解决」，占位反馈修复不能当成解决根因。
+
+**打点**：`ChatSendTiming`（diagnostics）单调纳秒、CoroutineContext 随发送传递，阶段 VM_ENTER/ACCEPTED/REFUSED/QUEUED/SESSION_START→SESSION_READY/ATTACHMENTS_READY/USER_PERSISTED/**PROMPT_LOOKUP→(PROMPT_CACHE_HIT | PROMPT_BUILD_START→PROMPT_READY)**/SEND_PREP_DONE/STREAM_JOB_PUBLISHED/STREAM_JOB_ENTER/LOOP_ENTER/**TRACE_INIT_START→TRACE_INIT_DONE**/PLACEHOLDER_ADDED/IDENTITY_PLACED/IDENTITY_DRAWN/REAL_IDENTITY_PLACED/FINISHED。日志行显式 `cache=hit|miss|-`，故下次真机日志可直接判定 build 是否≈1.2 s；不含正文/提示词/凭证/session UUID。每 stage 原子去重，记录只走有界 Channel.trySend（满则 drop 计数），AppLogger 在 IO，不阻塞首帧。
+
+**UI**：复用 AssistantHeader（Soul 名/图标/色）在消息区底部临时显示，不建伪 assistant 行、不改持久化顺序；真实该次身份首次 `onPlaced` 发单向锁存后再撤临时身份，交接帧真实身份保高度、不绘制、清空语义，避免双姓名/空白/滚动重现。
+
+**验证**：JVM 27/27（真实生产 ChatSendTiming + 真实 claimStreamingSlot 切片 + 仓库 ChatSourceSlices，仅 AppLogger stub）；变异 **30 臂全红**（含 cache-too-wide/cache-inverted/cache-verdict-lost、各 stage 移除、prompt-cache-decision 放宽、wall-clock）；wiring 40/40；gate_run 25/25 GREEN（目录 `gate-runs/20261205T044529Z`）。
+
+**两轮 CI 红都是自己的错（复用教训）**：① 把 null 判断抽进 `frozenPromptReusable()` 后 `cached.length` 失去 smart-cast → `ChatViewModel.kt:638` 编译红（同族见 kotlin-compile-gotchas §2）；② 测试仍断言旧字面量 `chars = cached.length`。另：源码形状断言锚点 `buildSystemPrompt()` 先命中 KDoc 注释里的同词，必须锚在调用 `val built = buildSystemPrompt()`。报告 `shared/work/chat-send-identity-1205/REPORT.md`。
+
+<!-- 2026-12-05 13:37:33 -->
+## 12-05 发送身份延迟「结案：不是应用缺陷」，改动作废、分支已删、main 重构建
+
+
+用户跨设备对照后判定：**另一台设备没有这段近乎一秒的延迟** ⇒ 不是应用本身的问题。整批改动作废。
+
+**已执行**
+- 远端 `fix/chat-send-identity-feedback-1205` 已删（API DELETE ref → 204，`git ls-remote` 复核只剩 main + 4 个历史分支）。本地 clone 与未提交改动已用 guest `rm -rf` 清掉（`minis-fastio rm -r` 对含 PRoot 伪硬链接的 `.git/objects` 会返回 `l2s_hard_link` 拒绝，属预期，改用 guest rm）；保留 TASK/REPORT/FIX2 文档约 5.9 MB。
+- 施工子会话（`c240b7e5`）第二轮修正已叫停，会话状态 Error（`send` 返回 `SEND_FAILED / send_dropped_before_stream`），不会再 push。
+- 这台设备上装的仍是分支包（`220003738`）。因 versionCode 单调递增，已在 main 上派发新构建 **#3739**（`workflow_dispatch`，head 仍是 `214f9371`），版本码 `220003739` 才能覆盖安装。用户自行跟进，本会话不再轮询。
+
+**关键结论（勿再误判）**
+- 这段延迟的**可观测形态**是冷提示词构建：这台设备 `PROMPT_BUILD_START→PROMPT_READY` = **1.29 / 1.16 / 1.24 s**（cache=miss，prompt 101,596 chars），热会话 **11–33 ms**；DB 写入只 5–16 ms。同一台设备 3724 也有同样分布（12-04 22:53 新会话 1.3 s vs 23:04 老会话 11 ms），所以不是哪次提交引入的新回归。
+- 但**跨设备不复现** ⇒ 归因应为**本机性能特征**（冷 buildSystemPrompt 读磁盘：memory 片段/skills/MCP/rollup），不是产品缺陷。按修复门（修它是因为有人会碰到它）不动产品代码。
+- 我犯的两个错，写下来防复发：
+  1. **把单台设备的性能现象当成应用缺陷**——在拿到跨设备对照前就开工改产品，并且先给了「某次提交引入」的因果叙述。判据：性能类现象先问「换设备还复现吗」。
+  2. **overlay 版实现必然跳位**：临时身份画在容器底部、真实身份画在消息行内，两者位置不同 ⇒ 交接时位移一拍（用户实测「从对话框那里跳到它原本的位置」）。判据：任何"临时反馈"必须一开始就占用最终位置；否则不如不做。
+
+**手法备忘**
+- `gh_ci_wait.sh` 对「同 SHA 已有绿 run」会**复用而不派发**，因此无法靠它拿到更高的 run 号/版本码；要新版本码必须直接 `POST /actions/workflows/build-apk.yml/dispatches`（本例 HTTP 204 → 25 s 后出现 #3739）。
+- `versionCode = 220000000 + GITHUB_RUN_NUMBER`；publish 两步 `if: github.ref == 'refs/heads/main'`，`android-latest` tag 在发布前被强制移动。
+
+<!-- 2026-12-05 15:29:46 -->
+## 12-05 记忆日报扫描热路径第一步（分支绿停，偏离任务书判据并说明理由）
+
+
+任务 `memory-hot-path-1205`。分支 `fix/memory-hot-path-1205` @ **`49698976f8db2d70b0d676c7cac2a66c011e5cc3`**（base 远端 main `214f9371`），CI **#3741 / 47492935690 success**：三源 head 逐字符一致、unit-tests 11,673 PASSED / 行尾真 FAILED 0（新 `MemoryDailyLogScanTest` 9 条逐条 PASSED）、scan-gate success（122 门，`scripts/scan/**` 未动 ⇒ 夹具机制跳过）、lint success、build success、publish job success 但两步 skipped（分支门控正确）。`3 files +415/−7`。未合 main/未发版/未安装/未删支。
+
+**任务书 §4 的判据不成立，我改了并给了反例**（用户授权「有裁量权但要汇报」）。原文 `versionsHealthy && rollupMtime>0 && name in exactNames && fileMtime < rollupMtime` 有两个漏蒸馏形态，用 `git show 214f9371` 冻结副本 + 生产实现同目录实跑证明：
+1. `exactNames` = `commits.flatMap{sourceHashes.keys}` **包含 partial / invalid_output / blocked**；唯一记录是 `partial` 时旧实现报待蒸馏（读 1 次），任务书判据**跳过**（读 0 次）。
+2. 只比「源 mtime vs rollup 文件 mtime」⇒ **任何别的日志发布都会推后 rollup mtime**，把先前那份被编辑过的日志一并"结算"。旧实现报待蒸馏，任务书判据跳过。
+漏蒸馏不可恢复、多读一次只是多一次 readBytes，故改判据为：`versionsHealthy && 该名字最新记录 != null && VersionDecision(最新记录.disposition).complete && 最新记录.committedAtMs - fileMtime > 1000ms`。三条要点：看 disposition 不看「有无记录」；看**该名字最新一条**（更早的 complete 不能压过更新的 partial，与 `versionDecision` 的 `versions.lastOrNull{}` 同向）；用记录自带的 `committedAtMs`（观测时刻）而非 rollup 文件 mtime，余量把同秒/临界留在读的一侧。
+
+**实测读取量**：130 份全部已 published 且未改的夹具，冻结旧实现 **130 次**读 → 新实现 **0 次**；其中 1 份在发布后被改写则 **1 次**，且该份确实出现在待蒸馏列表。
+
+**本地证据**：与旧实现的提示词 `summary` 在 9 个夹具上逐一相同（旧实现取自 `git show` 冻结副本，只做类改名 + 同一构造读取缝 + 委托 `pendingHint()`）；既有仓库测试 51/51；装运测试 9/9；变异 6 臂各精确红（A1 删短路 / A2 相等也跳 / A3 去健康门 / A4 去完整性 / A5 换回任务书判据 / A6 去 1 s 余量，红集互不相同）；接线探针正控 exit 0 + 3 类负控 exit 1。
+
+**CI 红一次是我的错（高复用）**：第一版把 `dailyLogSizes()` 拆成包装函数 + internal 重载，`scripts/scan/backup_remap_rollup_check.py` 以 `private fun dailyLogSizes(` **函数体**为锚点验证「提示词侧仍走 isRollupCandidate 且能到达 transient 过滤」，锚点被拆散 ⇒ #3740 `121 passed / 1 failed`。修法：读取缝改到**构造参数默认值** `private val readDailyLog: (File) -> ByteArray = { it.readBytes() }`，函数体保持完整。判据：改被静态门锚定的函数前，先跑那道门，别等 CI。
+
+**残留风险**：真机 `PROMPT_BUILD` 未测（需装包看 `ChatSendTiming` cache=miss，并看新日志行 `dailyLogSizes: total/read/settled-skip/ledgerHealthy`，`read+settled-skip==total` 是可核对不变式）；1 s 余量是经验值（偏读不偏跳）；未验「用户手动改早 mtime」的外部干预；未做第二步缓存。
+
+报告 `shared/work/memory-hot-path-1205/REPORT.md`，证据 `evidence/contract-counterexample/`。
+
+<!-- 2026-12-05 16:09:25 -->
+## 12-05 「第一条消息卡 1.2 秒」根因定案：不是数据变大，是判定路径变贵（12-04 引入）
+
+
+用户三次纠正把我拉回正轨：①「最近 5 天」②「记忆/技能没有显性增长」③「只第一条卡，且是进程重启后任意会话的第一条」。前两次我基于**浅克隆（只有 3 个提交）**做 git 考古得出「近期没碰过提示词路径」——完全无效结论。`git rev-parse --is-shallow-repository` 必须先查。
+
+**机制**：`frozenSystemPrompt` 是进程内存字段（ChatViewModel），进程一死就没了 ⇒ 冷启动第一条必然重建 `buildSystemPrompt()`（~1200ms），同会话后续走缓存（11–33ms）。与"哪个会话"无关，只与"进程活没活着"有关。
+
+**引入时间线（三次叠加，最后一次落在 12-04）**：
+| 时间 | 提交 | 后果 |
+|---|---|---|
+| 10-24 | `b4bd0b66b` | 候选判定加 `readContent` ⇒ 判断"还有没有可蒸馏内容"必须读全文 |
+| 12-04 12:32 | `04f487d61` | 新建 `MemoryRuleProjection`，rollup 注入改成完整解析 486 条规则（+27–36ms 纯 CPU） |
+| **12-04 15:33** | **`43b92889f`** | **`dailyLogSizes` 改成「无精确记录→走共享谓词」⇒ 本机 117 份 legacy 覆盖的日报全部落入读全文路径** |
+
+本机账本真实形态：**1 条精确记录（覆盖 3 份）+ 117 条 legacy `## Rollup <date>` 标题**。所以 `43b92889f` 之后 `total=127 read=124 settled-skip=3`。
+
+**修复**：把「读前就能确定的答案」提到读取之前——legacy 标题已覆盖且无精确记录 ⇒ 必然不是候选（`isRollupCandidate` 本来就在读内容前返回 false），不必读。冷启动实测 **reads 127 → 1**。
+
+**测量方法教训（高复用）**：所有基准都 `repeat(2)` 预热再取最小值 ⇒ **正好抹掉了用户遇到的冷启动态**，测出 122ms 而用户感受 1200ms。判据：**用户报"第一条卡"时，基准必须只测首次调用**（新 JVM、不预热）。
+
+**问题类别**：功能正确性测试的盲区——所有测试断言"返回结果对不对"，**没有一条断言"代价是多少"**。`43b92889f` CI 全绿、122 门全过、299 测试绿，因为它确实修好了它要修的问题；读取次数 3→127 不在任何护栏的观测维度里。补法：热路径函数必须有"读取次数上界"断言（`dailyLogSizes(readDailyLog)` 读取缝就是这个形状）。
+
+**未完成**：冷启动实测记忆侧仅 324ms（global 7 / daily 104 / rollupMetrics 213），`PROMPT_BUILD` 是 1200ms ⇒ **约 900ms 未归因**。已加 `SystemPromptBuild cold-build marks(ms)=...` 分段打点（skills/mcp/integration/global/daily/rollupMetrics/rollupFragment/assemble），待用户装包后读日志。另：日志里的 `[ChatSendTiming]` 在 origin/main 及所有分支都不存在，用户装的包与本仓库 main 不是同一份源码，这个缺口要记住。
+
+<!-- 2026-12-05 17:13:22 -->
+## 12-05 冷启动提示词分支独立审查合并并发布 +3746
+
+用户明确「体感解决，查工程面，有问题处理没问题合并」。独立完整网络clone（非浅、非开发树）审 `fix/memory-hot-path-1205@f7165edbb1088363caa15856b77473a7b4873b3b` 对 main214f9371 累计598行/4文件 +488/-7。无阻塞P0/P1，无追加产品修改。
+独立真生产源码+冻结基线重编：32边界用例通过、53仓库测试通过、6变异各精确红（仓库外副本，不改生产树）；真实本机memory只读快照旧候选读取127→新读取1，metrics/global/daily/rollup输出逐字相同。PromptAndTools仅去计时副作用后全文件与基线逐字相同；维护/解析/投影7核心文件未变。lint21项去行列完整XML同基线；unit-test编译告警266条规范化多重集无新增。
+发现P2：源改内容但保留/回设旧mtime（或提交后回拨时钟再编辑）可使提示统计漏pending；真实hash判据仍pending、不丢源、不改维护执行。原报告“回拨只偏读”并非全形态正确。已落backlog §MEMORY-HOT-PATH-1205-P2：真实遗漏/支持保mtime恢复/时钟支持需求触发后才做写入代际证明，暂不扩大产品。计数不变式应为read+settled-skip+legacy-skip=total（127=1+3+123），旧注释漏legacy；计时mark是累计且不含assemble。
+--no-ff合main **8028eda0ea6e211c87bf5d9baed84337973e2b93**，双亲214f9371+f7165edbb恰2，tree55fa534b与绿支逐字节同。main CI **#3746/run47501733601** 五job success，原日志11675 PASSED/0真FAILED、新11条逐条PASSED、scan122/0（夹具机制跳过），Publish两步真success。正式v1.0.0+3746/220003746，android-latest=8028eda0，APK14759572B，09:10:07Z更新，GitHub资产digest e69807ae…301795。未下载/安装/删支/改设置；6远端非main头保留（4 ahead0，旧Fastio/L2S各ahead1）。Shizuku未运行，没读精确装机版本，但appq真日志有本支marks累计145–253ms和read1/127；不是严格冷首调基准。
+报告 `shared/work/premerge-memory-1205/REPORT.md`，终证 `evidence/final-proof.json`。
+
+<!-- 2026-12-05 17:36:49 -->
+## 12-05 应用开发阶段收尾（用户要求告一段落，事务性收口）
+
+用户要求云端/本地收尾，按暂停主动开发、不擅自合并实验/关服务/改设置执行。正式代码 main/tag=8028eda0，+3746，5 jobs及发布两步骤实查success，GitHub资产14759572B/digest e69807ae…301795；0 PR/issue/milestone，queued/in_progress/waiting/requested/pending各0，4 workflows无schedule。
+已删4条compare ahead0分支（历史实现/历史复核/热路径/label）；保留2条各ahead1旧实验Fastio0134240b、L2S709ef63e，补丁+增量bundle已verify，未合。8 clones(含空bootstrap)→1完整非浅`shared/work/rk-main`，另移除1已合注册worktree；删前全status/ignored/stash/local branch无独有工作，最新审查克隆替换旧浅主副本。work表观1504496581→1005973002B，未当设备释放量。
+所有REPORT/原始CI日志/探针/变异证据/工具链留原位；未删用户聊天/附件/记忆/挂载原件，未动真实L2S backing。415个已知/tmp单测夹具完整删56，359个因故意畸形.l2s-backing在guest隐藏且rm报目录非空，保留不绕guard，名单有落盘。开发档案准备更新至今日，收尾材料`shared/archive/rikkaminis-dev-close-20261205/`。旧实验和残留边界登记backlog §DEV-STAGE-CLOSE-1205，继续开发须从新main重新评估，不因收尾主动扫bug。
 
 ---
 
