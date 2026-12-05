@@ -97,6 +97,22 @@ class MemoryMaintenanceTakeoverTest {
         assertEquals("blocked", r.loadState().sourceFor(name)!!.disposition)
     }
 
+    @Test fun aTerminalVALIDFencedAnswerDoesNotBecomeAReleaseWitness() = runBlocking {
+        val c = Case()
+        val old = c.claim().copy(consentRevision = 1)
+        val reason = "configuration/consent revision changed while the batch ran"
+        c.save(c.base().copy(callsToday = 1, parkedHashes = mapOf(name to c.hash),
+            parked = listOf(MemoryMaintenanceModel.Parked(name, c.hash, reason)),
+            sources = listOf(MemoryMaintenanceModel.SourceState(name, observedHash = c.hash,
+                versionHash = c.hash, disposition = "blocked", attemptId = old.attemptId))))
+        c.receipts().save(MemoryMaintenanceReceiptStore.Receipt(old,
+            MemoryMaintenanceRunner.ModelOutcome.Answer("{\"rules\":[]}"), terminal = true, policyVersion = 2))
+        val r = c.runner()
+        repeat(4) { r.runOnce() }
+        assertEquals("only proven TRUNCATED answers authorize a new split", 0, c.calls)
+        assertFalse(File(c.mem, "MEMORY-ROLLUP.md").exists())
+    }
+
     @Test fun aShardUnknownOutcomeIsNeverPurchasedAgain() = runBlocking {
         val c = Case()
         c.save(c.split())
