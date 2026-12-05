@@ -364,28 +364,31 @@ object MemoryMaintenanceModel {
             if (current != null && Regex("""^\s*[-*+]\s+\S""").containsMatchIn(line)) hasRule = true
         }
         flush()
+        // A versioned batch may use a batch-id heading (or correctly find no
+        // rule). Its exact completed checkpoint is proof, not an empty legacy
+        // heading that was never processed.
+        val completeDates = p.commits.flatMap { it.sourceHashes.keys }.distinct().mapNotNull { name ->
+            val c = p.commits.last { name in it.sourceHashes }
+            name.removeSuffix(".md").takeIf {
+                c.disposition in setOf(STATUS_PUBLISHED, DISPOSITION_CHECKED) &&
+                    (!c.isShard || c.shardTo >= c.shardTotal)
+            }
+        }.toSet()
         val out = LinkedHashSet<String>()
-        for (d in p.ledgerDates) if (d !in withRules) out.add(d)
+        for (d in p.ledgerDates) if (d !in withRules && d !in completeDates) out.add(d)
         return out
     }
 
     fun needsAutomaticSend(observation: SourceObservation, state: State): Boolean {
-        // [maint-shard-1205] An in-progress split owns these bytes: the exact
-        // commit written for each shard would otherwise read as "these bytes
-        // were already decided" and stop the source after its FIRST shard —
-        // the source would be permanently half-distilled while looking handled.
-        val progress = state.shards[observation.name]
-        if (progress != null && progress.sourceHash == observation.hash && !progress.complete) return true
-        // A blocked/unknown disposition for THESE bytes is a decision not to
-        // send, whichever reason produced it (damaged ledger, unprovable
-        // coverage). Without this arm a blocked entry fell through to the
-        // publishedHash comparison and looked like new work.
-        val blocked = state.sourceFor(observation.name)
-        if (blocked != null && blocked.observedHash == observation.hash &&
-            blocked.disposition in setOf(DISPOSITION_BLOCKED, DISPOSITION_UNKNOWN)
-        ) return false
+        // A resumable offset is only progress, never permission to re-buy a
+        // parked invalid/unknown answer. These stop decisions outrank a split.
         val s = state.sourceFor(observation.name)
         if (state.parkedHashes[observation.name] == observation.hash) return false
+        if (s != null && s.observedHash == observation.hash &&
+            s.disposition in setOf(DISPOSITION_BLOCKED, DISPOSITION_UNKNOWN)
+        ) return false
+        val progress = state.shards[observation.name]
+        if (progress != null && progress.sourceHash == observation.hash && !progress.complete) return true
         if (s == null) return true
         if (s.versionHash == observation.hash && s.disposition != "pending") return false
         if (s.disposition == "legacy_covered" && s.observedHash == observation.hash) return false
@@ -1050,7 +1053,10 @@ object MemoryMaintenanceModel {
         }
         val shards = if (!commit.isShard) state.shards else state.shards + (commit.shardSource to
             ShardProgress(commit.shardSource, commit.sourceHashes[commit.shardSource].orEmpty(),
-                nextEntry = commit.shardTo, totalEntries = commit.shardTotal))
+                nextEntry = commit.shardTo, totalEntries = commit.shardTotal,
+                perShard = state.shards[commit.shardSource]?.takeIf {
+                    it.sourceHash == commit.sourceHashes[commit.shardSource]
+                }?.perShard ?: (commit.shardTo - commit.shardFrom).coerceAtLeast(1)))
         return state.copy(
             sources = sources.values.sortedBy { it.name }, generation = maxOf(state.generation, commit.generation),
             shards = if (shardDone) shards - commit.shardSource else shards,

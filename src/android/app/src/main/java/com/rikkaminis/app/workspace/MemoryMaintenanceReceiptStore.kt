@@ -76,8 +76,11 @@ class MemoryMaintenanceReceiptStore(
         ), o.optBoolean("terminal"), o.optInt("policyVersion", 0))
     }
 
+    /** Retained terminal receipts also witness obsolete, unpublishable truncations during upgrades. */
+    fun retainedReceipts(): List<Receipt> = files().map { load(it.name.removeSuffix(".json"))!! }
+
     /** Any corrupt orphan is a storage problem, never permission to call again. */
-    fun openReceipts(): List<Receipt> = files().map { load(it.name.removeSuffix(".json"))!! }.filterNot { it.terminal }
+    fun openReceipts(): List<Receipt> = retainedReceipts().filterNot { it.terminal }
 
     fun finish(receipt: Receipt) {
         save(receipt.copy(terminal = true))

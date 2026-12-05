@@ -78,7 +78,9 @@ echo ""
 
 # --- 3. Bare valueOf check (persisted enum safety) ---
 echo "━━━ [3/122] Enum parse safety check ━━━"
-if python3 scripts/scan/enum_parse_safety_check.py "$ROOT"; then
+# Format misuse is a runtime crash, not a lint/enum error. Keep its existing
+# scanner in the ALWAYS-RUN phase: test_real_repo alone is skipped on code-only pushes.
+if python3 scripts/scan/enum_parse_safety_check.py "$ROOT" && python3 scripts/scan/string_format_args_check.py "$ROOT"; then
     PASS=$((PASS + 1))
     echo ""
 else
