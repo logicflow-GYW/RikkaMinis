@@ -287,4 +287,179 @@ class MemoryShardPlanTest {
         """.trimIndent()
         assertTrue(MemoryMaintenanceModel.ledgerDatesWithoutRules(raw).isEmpty())
     }
+
+    // ── upgrading from the OLD policy (the device case) ──────────────────
+
+    /**
+     * The state this device actually had after installing the shard build:
+     * a park recorded by policy v2 with an output-ceiling reason, AND a source
+     * state carrying `versionHash = hash` + `invalid_output`. Both gates block
+     * a send; clearing only one leaves the log stuck, which is exactly what was
+     * observed ("没有看到预期的行为").
+     */
+    @Test
+    fun aTruncationParkFromTheOldPolicyIsRevisitedAndSplit() = runBlocking {
+        val dir = tmp.newFolder("mem-up")
+        val state = File(tmp.newFolder("st-up"), MemoryMaintenanceStore.FILE_NAME)
+        writeLog(dir, "2026-09-01.md", "2026-09-01", 25)
+        val hash = MemoryMaintenanceModel.hashOf(File(dir, "2026-09-01.md").readBytes())
+        state.writeText(
+            MemoryMaintenanceStore.encode(
+                MemoryMaintenanceModel.State(
+                    aiEnabled = true, primaryEntryId = "p", fallbackEntryIds = emptyList(),
+                    callsDay = "2026-09-03",
+                    pendingSinceMs = 0L,
+                    parkedHashes = mapOf("2026-09-01.md" to hash),
+                    parked = listOf(MemoryMaintenanceModel.Parked(
+                        "2026-09-01.md", hash,
+                        "${MemoryMaintenanceModel.REASON_OUTPUT_CEILING}: the model stopped at the ceiling",
+                        policyVersion = 2,
+                    )),
+                    sources = listOf(MemoryMaintenanceModel.SourceState(
+                        "2026-09-01.md", observedHash = hash, versionHash = hash,
+                        disposition = "invalid_output")),
+                ),
+            ),
+        )
+        var calls = 0
+        val r = runner(dir, state) { _, _, user ->
+            calls++
+            val name = Regex("SOURCE (\\S+)").findAll(user).map { it.groupValues[1] }.first()
+            MemoryMaintenanceRunner.ModelOutcome.Answer(
+                """{"rules":[{"text":"规则$calls","sources":["$name"],"quote":"纪律必须遵守"}]}""",
+            )
+        }
+        val outcome = r.runOnce()
+        // The first call after the upgrade must ALREADY be a shard: re-sending the
+        // whole log would buy a call that we know gets cut.
+        assertEquals(1, calls)
+        assertEquals(MemoryMaintenanceModel.STATUS_PUBLISHED, outcome.status)
+        val after = r.loadState()
+        val progress = after.shards["2026-09-01.md"]
+        assertTrue("the released park must become a split: $progress", progress != null)
+        assertTrue("the split must start at the first slice", progress!!.nextEntry <= 8)
+        assertTrue("the old park must be gone", after.parkedHashes.isEmpty())
+    }
+
+    @Test
+    fun aParkFromTheCurrentPolicyIsNotReleased() {
+        // Only OLD decisions are revisited: a park the current policy just made
+        // is a deliberate "these bytes will not be retried".
+        val obs = MemoryMaintenanceModel.SourceObservation("a.md", "h", 100, 25, "x")
+        val state = MemoryMaintenanceModel.State(
+            parkedHashes = mapOf("a.md" to "h"),
+            parked = listOf(MemoryMaintenanceModel.Parked(
+                "a.md", "h", "${MemoryMaintenanceModel.REASON_OUTPUT_CEILING}: cut",
+                policyVersion = MemoryMaintenanceModel.POLICY_VERSION,
+            )),
+        )
+        val next = MemoryMaintenanceModel.releaseParksSupersededByPolicy(state, listOf(obs))
+        assertEquals(state, next)
+    }
+
+    @Test
+    fun aNonTruncationParkSurvivesThePolicyBump() {
+        // "source exceeds the hard cap" is not something sharding can fix; the
+        // policy bump must not turn it into a paid call.
+        val obs = MemoryMaintenanceModel.SourceObservation("a.md", "h", 100, 25, "x")
+        val state = MemoryMaintenanceModel.State(
+            parkedHashes = mapOf("a.md" to "h"),
+            parked = listOf(MemoryMaintenanceModel.Parked(
+                "a.md", "h", "source exceeds batch cap; no data sent", policyVersion = 2,
+            )),
+        )
+        assertEquals(state, MemoryMaintenanceModel.releaseParksSupersededByPolicy(state, listOf(obs)))
+    }
+
+    @Test
+    fun aSingleEntryParkSurvivesThePolicyBump() {
+        // Can't split one entry, so releasing would buy a call that must park again.
+        val obs = MemoryMaintenanceModel.SourceObservation("a.md", "h", 100, 1, "x")
+        val state = MemoryMaintenanceModel.State(
+            parkedHashes = mapOf("a.md" to "h"),
+            parked = listOf(MemoryMaintenanceModel.Parked(
+                "a.md", "h", "${MemoryMaintenanceModel.REASON_OUTPUT_CEILING}: cut", policyVersion = 2,
+            )),
+        )
+        assertEquals(state, MemoryMaintenanceModel.releaseParksSupersededByPolicy(state, listOf(obs)))
+    }
+
+    @Test
+    fun anEditedSourceIsNotReleasedByThePolicyBump() {
+        // The park is for other bytes; the normal "source changed" path owns it.
+        val obs = MemoryMaintenanceModel.SourceObservation("a.md", "newhash", 100, 25, "x")
+        val state = MemoryMaintenanceModel.State(
+            parkedHashes = mapOf("a.md" to "oldhash"),
+            parked = listOf(MemoryMaintenanceModel.Parked(
+                "a.md", "oldhash", "${MemoryMaintenanceModel.REASON_OUTPUT_CEILING}: cut", policyVersion = 2,
+            )),
+        )
+        assertEquals(state, MemoryMaintenanceModel.releaseParksSupersededByPolicy(state, listOf(obs)))
+    }
+
+    @Test
+    fun releasingClearsBOTHgatesOnTheSource() {
+        // Two independent gates can stop a send: the park record AND the source
+        // state's versionHash/disposition. Clearing only the park still leaves
+        // the source "already decided" — the device symptom. This arm asserts
+        // the state itself, not just that the cycle eventually moves.
+        val obs = MemoryMaintenanceModel.SourceObservation("a.md", "h", 100, 25, "x")
+        val state = MemoryMaintenanceModel.State(
+            parkedHashes = mapOf("a.md" to "h"),
+            parked = listOf(MemoryMaintenanceModel.Parked(
+                "a.md", "h", "${MemoryMaintenanceModel.REASON_OUTPUT_CEILING}: cut", policyVersion = 2,
+            )),
+            sources = listOf(MemoryMaintenanceModel.SourceState(
+                "a.md", observedHash = "h", versionHash = "h",
+                disposition = "invalid_output", reasons = listOf("output_truncated"))),
+        )
+        val next = MemoryMaintenanceModel.releaseParksSupersededByPolicy(state, listOf(obs))
+        val src = next.sourceFor("a.md")!!
+        assertNull("the source must be free to retry", src.versionHash)
+        assertEquals("the stale disposition must be gone", "pending", src.disposition)
+        assertTrue("the stale reason must be gone", src.reasons.isEmpty())
+        assertEquals("the source must become work", true, MemoryMaintenanceModel.needsAutomaticSend(obs, next))
+        // and the split is seeded so the first post-upgrade call is already a shard
+        assertEquals(0, next.shards.getValue("a.md").nextEntry)
+    }
+
+    @Test
+    fun aCorruptLedgerStillKeepsEveryParkAndSpendsNothing() = runBlocking {
+        // The release must not run before the "ledger unreadable" hard stop:
+        // coverage is unprovable there, and clearing a park would re-enable a
+        // paid batch on a document nobody can read.
+        val dir = tmp.newFolder("mem-corrupt")
+        val state = File(tmp.newFolder("st-corrupt"), MemoryMaintenanceStore.FILE_NAME)
+        writeLog(dir, "2026-09-01.md", "2026-09-01", 25)
+        val hash = MemoryMaintenanceModel.hashOf(File(dir, "2026-09-01.md").readBytes())
+        File(dir, "MEMORY-ROLLUP.md").writeText(
+            "<!-- memory-rollup:versions-v1\n{not json}\n-->\n<!-- memory-rollup:ledger\n-->\n" +
+            "<!-- memory-rollup:rules -->\n\n## Rollup 2026-09-01\n\n- old rule\n",
+        )
+        state.writeText(
+            MemoryMaintenanceStore.encode(
+                MemoryMaintenanceModel.State(
+                    aiEnabled = true, primaryEntryId = "p", fallbackEntryIds = emptyList(),
+                    callsDay = "2026-09-03",
+                    parkedHashes = mapOf("2026-09-01.md" to hash),
+                    parked = listOf(MemoryMaintenanceModel.Parked(
+                        "2026-09-01.md", hash,
+                        "${MemoryMaintenanceModel.REASON_OUTPUT_CEILING}: cut", policyVersion = 2)),
+                ),
+            ),
+        )
+        var calls = 0
+        val o = runner(dir, state) { _, _, _ ->
+            calls++
+            MemoryMaintenanceRunner.ModelOutcome.Answer("{}")
+        }.runOnce()
+        assertEquals(0, calls)
+        assertEquals(MemoryMaintenanceModel.DISPOSITION_BLOCKED, o.status)
+        assertEquals("the park must survive", 1, r1(loadParked(state)))
+    }
+
+    private fun loadParked(file: File): Int =
+        MemoryMaintenanceStore.decode(file.readText()).state?.parkedHashes?.size ?: -1
+
+    private fun r1(n: Int) = n
 }

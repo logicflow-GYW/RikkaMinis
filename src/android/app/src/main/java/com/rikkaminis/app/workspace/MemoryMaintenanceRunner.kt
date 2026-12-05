@@ -314,6 +314,13 @@ class MemoryMaintenanceRunner(
                 MemoryMaintenanceModel.LEDGER_UNREADABLE_REASON,
             )
         }
+        // [maint-shard-1205] Revisit truncation parks made by an older policy.
+        // Runs AFTER applyDocument (so it clears the state this cycle will use)
+        // and AFTER the corrupt check (a damaged ledger must keep every park and
+        // the budget: nothing may be re-enabled while coverage is unprovable),
+        // but BEFORE the pending computation so the released source becomes work
+        // inside this same trigger.
+        state = MemoryMaintenanceModel.releaseParksSupersededByPolicy(state, observations)
         // A paid answer is resumable only while it still describes the CURRENT
         // bytes. A stale receipt is retired here (never re-bought, its bytes
         // marked blocked) and the cycle continues, so an edited log is new work

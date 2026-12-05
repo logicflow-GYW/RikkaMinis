@@ -111,7 +111,19 @@ object MemoryMaintenanceModel {
         fun sourceFor(name: String): SourceState? = sources.firstOrNull { it.name == name }
     }
 
-    const val POLICY_VERSION = 2
+    /**
+     * [maint-shard-1205] Bump when a park decision made by the OLD policy stops
+     * being valid.
+     *
+     * 3 = sharding. A batch parked as "the answer was cut at the output ceiling"
+     * was a dead end under v2 (the only release condition is editing the source,
+     * and the same bytes get cut again). v3 splits that source instead, so those
+     * parks must be reconsidered exactly once — otherwise the fix would only
+     * ever help truncations that happen AFTER the update and the already-parked
+     * log would stay stuck forever (observed on device right after installing:
+     * status parked, 12-04 still invalid_output, nothing attempted).
+     */
+    const val POLICY_VERSION = 3
     const val DISPOSITION_CHECKED = "checked_no_rules"
     const val DISPOSITION_PARTIAL = "partial"
     const val DISPOSITION_INVALID = "invalid_output"
@@ -378,6 +390,59 @@ object MemoryMaintenanceModel {
         if (s.versionHash == observation.hash && s.disposition != "pending") return false
         if (s.disposition == "legacy_covered" && s.observedHash == observation.hash) return false
         return s.publishedHash != observation.hash
+    }
+
+    /**
+     * [maint-shard-1205] Release parks that a PREVIOUS policy version made.
+     *
+     * A park is a decision ("these bytes will not be retried until they change"),
+     * and it is a decision made by a specific policy. When the policy gains a
+     * capability that changes the answer — here: sharding a too-large batch —
+     * the old decision must be revisited, or the fix only ever helps truncations
+     * that happen after the update. Observed on device right after installing
+     * v3: status "parked", 2026-12-04 still invalid_output, nothing attempted.
+     *
+     * Releasing needs BOTH halves; either one alone leaves the source stuck:
+     *  1. the park record (`parked` / `parkedHashes`), and
+     *  2. the source state's `versionHash` + disposition, which is a second
+     *     "already decided" gate further down [needsAutomaticSend].
+     *
+     * Scope: only the truncation class, and only for parks recorded under an
+     * older policy. Every other park (unreadable ledger, source over the hard
+     * cap, missing model) keeps its decision — re-sending those is a paid call
+     * the new policy cannot make succeed.
+     */
+    fun releaseParksSupersededByPolicy(state: State, observations: List<SourceObservation>): State {
+        if (state.parked.isEmpty()) return state
+        val byName = observations.associateBy { it.name }
+        val released = state.parked.filter { park ->
+            park.policyVersion < POLICY_VERSION && park.reason.startsWith(REASON_OUTPUT_CEILING) &&
+                byName[park.sourceName]?.hash == park.sourceHash &&
+                // Only when the new policy can actually change the outcome: a
+                // single entry that overruns the ceiling is a real limit, and
+                // releasing it would buy one more call that must park again.
+                MemoryShardPlan.canSplit(byName[park.sourceName]?.entries ?: 0)
+        }.map { it.sourceName }.toSet()
+        if (released.isEmpty()) return state
+        var next = state.copy(
+            parked = state.parked.filterNot { it.sourceName in released },
+            parkedHashes = state.parkedHashes - released,
+            sources = state.sources.map {
+                // Back to "never decided" for these bytes: the next cycle must be
+                // free to re-attempt and, on a cut, start a shard plan.
+                if (it.name in released) it.copy(versionHash = null, disposition = "pending", reasons = emptyList())
+                else it
+            },
+        )
+        // Seed the split here instead of letting the next cycle send the whole
+        // log again: these bytes were ALREADY cut once, so re-sending them buys
+        // a call we know will fail. The first post-upgrade attempt is a shard.
+        for (name in released) {
+            val obs = byName[name] ?: continue
+            next = advanceShard(next, name, obs.hash, nextEntry = 0,
+                total = obs.entries, perShard = MemoryShardPlan.ENTRIES_PER_SHARD)
+        }
+        return next
     }
 
     /** Park [sources] with a reason, without releasing unrelated blocked bytes. */
