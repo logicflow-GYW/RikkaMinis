@@ -2526,6 +2526,47 @@ def test_primitive_selftests():
         check("%s selftest has teeth (%s)" % (script, marker),
               proc.returncode == 0 and marker in out, out[-280:])
 
+STRING_FORMAT_KT_BAD = """package com.rikkaminis.app.ui
+fun n(v: Any?): String = v?.toString() ?: "?"
+fun f() { stringResource(R.string.counted_rows, n(count)) }
+"""
+
+STRING_FORMAT_KT_GOOD = """package com.rikkaminis.app.ui
+fun f() { stringResource(R.string.counted_rows, count ?: 0) }
+"""
+
+STRING_FORMAT_STRINGS = """<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="counted_rows">%1$d rows</string>
+</resources>
+"""
+
+def test_string_format_args_gate():
+    """[crash-1205] The gate must be RED on the real crash shape, GREEN when fixed.
+
+    The device crash was `IllegalFormatConversionException: d != java.lang.String`
+    raised inside Resources.getString, i.e. a crash on the compose frame that no
+    Gradle build and no lint pass reports. The fixture is the exact shape: a
+    String-returning helper fed to a `%1$d` resource.
+    """
+    print("━━━ string_format_args_check (crash-1205 teeth) ━━━")
+    files = {
+        os.path.join(RES_VALUES, "strings.xml"): STRING_FORMAT_STRINGS,
+        os.path.join(KOTLIN_PKG, "Ui.kt"): STRING_FORMAT_KT_BAD,
+    }
+    root = make_tree(files)
+    code, out = run_scanner("string_format_args_check.py", root)
+    check("String fed to %d is caught (exit 1)", code == 1 and "Integer conversion" in out,
+          f"exit={code}\n{out[-600:]}")
+    shutil.rmtree(root)
+
+    files[os.path.join(KOTLIN_PKG, "Ui.kt")] = STRING_FORMAT_KT_GOOD
+    root = make_tree(files)
+    code, out = run_scanner("string_format_args_check.py", root)
+    check("Int fed to %d is accepted (exit 0)", code == 0, f"exit={code}\n{out[-600:]}")
+    shutil.rmtree(root)
+
+
 def test_real_repo():
     print("━━━ real repo tree (must be clean) ━━━")
     for script in (
@@ -2546,6 +2587,9 @@ def test_real_repo():
         "loop_counter_reset_guard.py",
         "budget_stop_break_guard.py",
         "katex_bridge_arity_check.py",
+        # [crash-1205] `%1$d` fed by a String builds, lints and passes CI, then
+        # crashes inside Resources.getString on the compose frame.
+        "string_format_args_check.py",
         "readonly_mount_write_guard.py",
         "exec_gate_release_check.py",
         "scheduled_store_release_guard.py",
@@ -3943,6 +3987,7 @@ TEST_ORDER = (
     "test_dv16_chat_ui_interaction",
     "test_da1017_external_fixtures",
     "test_gate_body_external_fixtures",
+    "test_string_format_args_gate",
     "test_real_repo",
     "test_scan_parallel_local_refusal",
     "test_surgery_1122_gates",

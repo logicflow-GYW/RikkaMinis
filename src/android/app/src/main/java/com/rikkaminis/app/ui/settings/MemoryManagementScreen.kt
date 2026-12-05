@@ -852,8 +852,11 @@ private fun maintenanceStatusDetails(
         // [maint-coverage-1205] "distilled" must not silently mean "heading only":
         // 120 dates on this device carry no rule, so the number is shown instead
         // of leaving the user with a coverage figure that cannot be checked.
+        // Pass the Int itself: the resource is `%1$d`, and a String here throws
+        // IllegalFormatConversionException inside Resources.getString — which is
+        // a CRASH on the compose frame, not a wrong label (seen on device).
         if ((s.hot?.emptyLedgerDates ?: 0) > 0)
-            stringResource(R.string.memory_status_empty_dates, n(s.hot?.emptyLedgerDates)) else "",
+            stringResource(R.string.memory_status_empty_dates, s.hot?.emptyLedgerDates ?: 0) else "",
         stringResource(R.string.memory_status_reason,
             if (m.lastError.isNullOrBlank()) "—" else maintenanceReasonText(m.lastError),
             stringResource(maintenanceReleaseTextRes(s.releaseCondition))),
