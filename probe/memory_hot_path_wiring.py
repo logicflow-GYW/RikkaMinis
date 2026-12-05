@@ -72,9 +72,9 @@ def check(path: Path) -> list[str]:
     code = strip_comments_and_strings(raw)
     problems: list[str] = []
 
-    anchor = "internal fun dailyLogSizes(readDailyLog: (File) -> ByteArray)"
+    anchor = "private fun dailyLogSizes(): List<Pair<String, Long>>"
     if code.count(anchor) != 1:
-        problems.append(f"expected exactly one seam method `{anchor}`, found {code.count(anchor)}")
+        problems.append(f"expected exactly one `{anchor}`, found {code.count(anchor)}")
         return problems
     start = code.index(anchor)
     # Offsets are preserved by the masker, so the comment boundary is read from raw.

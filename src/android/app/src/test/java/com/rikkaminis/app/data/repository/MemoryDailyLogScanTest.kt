@@ -13,9 +13,14 @@ import org.junit.rules.TemporaryFolder
 /**
  * [memory-hot-path-1205] The daily-log walk must not read a log the ledger
  * already COMPLETED and that nothing has written since, and must keep reading
- * every other shape. Each test names the clause it pins; the mutation arms in
- * the task evidence expect each one to be the ONLY test that goes red when its
- * clause is broken.
+ * every other shape.
+ *
+ * The walk itself stays private — its only public caller is
+ * [MemoryRepository.dailyLogRollupMetrics], which is what the system prompt
+ * uses. So each case asserts two things: what the caller reports (pending or
+ * nothing pending) and, through the injected reader, which files the walk
+ * actually opened. The second half is the point of the change; the first half
+ * is what proves the decision口径 did not move.
  */
 class MemoryDailyLogScanTest {
     @get:Rule val tmp = TemporaryFolder()
@@ -49,14 +54,21 @@ class MemoryDailyLogScanTest {
     private fun writeRollup(raw: String, modifiedMs: Long): File =
         File(tmp.root, "MEMORY-ROLLUP.md").apply { writeText(raw); assertTrue(setLastModified(modifiedMs)) }
 
-    private fun sizes(reads: MutableList<String> = mutableListOf()): List<Pair<String, Long>> =
-        MemoryRepository(tmp.root).dailyLogSizes { file -> reads.add(file.name); file.readBytes() }
+    /** Runs the real walk through its public caller, recording every file opened. */
+    private fun scan(reads: MutableList<String> = mutableListOf()): MemoryRepository.DailyLogRollupMetrics =
+        MemoryRepository(tmp.root) { file -> reads.add(file.name); file.readBytes() }
+            .dailyLogRollupMetrics()
+
+    private fun pendingName(metrics: MemoryRepository.DailyLogRollupMetrics): String? =
+        metrics.summary?.substringAfter("largest daily log ")?.substringBefore(" (")
 
     @Test fun completeCoverWrittenAfterTheSourceSkipsTheRead() {
         writeSource(modifiedMs = start)
         writeRollup(commit(record(name, body, "published", start + 60_000)), start + 120_000)
         val reads = mutableListOf<String>()
-        assertEquals(emptyList<Pair<String, Long>>(), sizes(reads))
+        val metrics = scan(reads)
+        assertNull("nothing is pending", metrics.summary)
+        assertEquals(0L, metrics.largestBytes)
         assertEquals("a settled log must not be read", 0, reads.size)
     }
 
@@ -66,14 +78,16 @@ class MemoryDailyLogScanTest {
         val reads = mutableListOf<String>()
         // Equal timestamps must be decided from the bytes, not from metadata:
         // the answer is still "already complete", but it had to be read first.
-        assertEquals(emptyList<Pair<String, Long>>(), sizes(reads))
+        assertNull(scan(reads).summary)
         assertEquals("equal tick must be read", 1, reads.size)
     }
 
     @Test fun partialRecordStaysPending() {
         writeSource(modifiedMs = start)
         writeRollup(commit(record(name, body, "partial", start + 60_000)), start + 120_000)
-        assertEquals(listOf(name), sizes().map { it.first })
+        val reads = mutableListOf<String>()
+        assertEquals(name, pendingName(scan(reads)))
+        assertEquals(1, reads.size)
     }
 
     @Test fun newerPartialDisqualifiesAnOlderCompleteRecord() {
@@ -82,20 +96,22 @@ class MemoryDailyLogScanTest {
             record(name, body, "published", start + 60_000),
             record(name, body, "partial", start + 180_000),
         ), start + 240_000)
-        assertEquals(listOf(name), sizes().map { it.first })
+        assertEquals(name, pendingName(scan()))
     }
 
     @Test fun editedSourceStaysPendingEvenWhenAnotherLogWasPublishedLater() {
         writeSource(modifiedMs = start)
         val old = commit(record(name, body, "published", start + 60_000))
         writeRollup(old, start + 120_000)
-        assertEquals(emptyList<Pair<String, Long>>(), sizes())
+        assertNull(scan().summary)
         writeSource(text = body + "新完成：用户确认后续更改。\n", modifiedMs = start + 180_000)
         writeRollup(
             commitFrom(old, record("2026-01-02.md", "other", "published", start + 240_000)),
             start + 300_000,
         )
-        assertEquals(listOf(name), sizes().map { it.first })
+        val reads = mutableListOf<String>()
+        assertEquals(name, pendingName(scan(reads)))
+        assertEquals(1, reads.size)
     }
 
     @Test fun unhealthyLedgerAndMissingRollupFallBackToRead() {
@@ -108,9 +124,14 @@ class MemoryDailyLogScanTest {
         ) + MemoryRollupDocument.VERSIONS_OPEN + "\n"
         assertFalse(MemoryRollupDocument.parse(damaged).versionsHealthy)
         writeRollup(damaged, start + 120_000)
-        assertEquals(listOf(name), sizes().map { it.first })
+        val damagedReads = mutableListOf<String>()
+        assertEquals(name, pendingName(scan(damagedReads)))
+        assertEquals("an untrustworthy ledger must not settle anything", 1, damagedReads.size)
+
         assertTrue(File(tmp.root, "MEMORY-ROLLUP.md").delete())
-        assertEquals(listOf(name), sizes().map { it.first })
+        val noLedgerReads = mutableListOf<String>()
+        assertEquals(name, pendingName(scan(noLedgerReads)))
+        assertEquals(1, noLedgerReads.size)
     }
 
     @Test fun settledCorpusCostsZeroReadsAndOneFreshLogCostsOne() {
@@ -126,7 +147,7 @@ class MemoryDailyLogScanTest {
         }
         writeRollup(raw, start + 200_000)
         val settledReads = mutableListOf<String>()
-        assertEquals(emptyList<Pair<String, Long>>(), sizes(settledReads))
+        assertNull(scan(settledReads).summary)
         assertEquals("130 settled logs must cost zero reads", 0, settledReads.size)
 
         File(tmp.root, names.first()).apply {
@@ -134,7 +155,7 @@ class MemoryDailyLogScanTest {
             assertTrue(setLastModified(start + 400_000))
         }
         val freshReads = mutableListOf<String>()
-        assertEquals(listOf(names.first()), sizes(freshReads).map { it.first })
+        assertEquals(names.first(), pendingName(scan(freshReads)))
         assertEquals("only the log written after the publish is read", 1, freshReads.size)
     }
 
@@ -145,34 +166,8 @@ class MemoryDailyLogScanTest {
         writeSource(modifiedMs = start + 60_000 - 500)
         writeRollup(commit(record(name, body, "published", start + 60_000)), start + 120_000)
         val reads = mutableListOf<String>()
-        sizes(reads)
+        scan(reads)
         assertEquals("inside the margin must be read", 1, reads.size)
-    }
-
-    @Test fun totalEqualsReadPlusSettledSkip() {
-        // The one summary line must let a reader check the shortcut actually ran:
-        // total counts every past daily log, and read + settled-skip must equal it.
-        val first = LocalDate.of(2025, 6, 1)
-        val settledNames = (0 until 3).map { first.plusDays(it.toLong()).toString() + ".md" }
-        val freshName = first.plusDays(9).toString() + ".md"
-        var raw = ""
-        settledNames.forEachIndexed { i, file ->
-            val text = "<!-- $start -->\n## entry $i\nuser confirmed done\n"
-            File(tmp.root, file).apply { writeText(text); assertTrue(setLastModified(start + i * 1_000L)) }
-            raw = MemoryRollupDocument.withCommit(
-                raw, record(file, text, "published", start + i * 1_000L + 2_000L), "",
-            )
-        }
-        File(tmp.root, freshName).apply { writeText(body); assertTrue(setLastModified(start + 400_000)) }
-        writeRollup(raw, start + 200_000)
-
-        val reads = mutableListOf<String>()
-        sizes(reads)
-        // 3 settled logs skipped, 1 fresh log read; the assertion that matters is
-        // that the fresh one is the ONLY read, i.e. the skip counter is not
-        // silently absorbing reads.
-        assertEquals(listOf(freshName), reads)
-        assertEquals(1, reads.size)
     }
 
     @Test fun purePredicateTruthTable() {

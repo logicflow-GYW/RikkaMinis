@@ -52,7 +52,15 @@ private fun newestRecordsByName(
  *   - loadGlobalMemoryFragment() / loadRecentDailyMemoryFragment(): emit
  *     two separate text blocks for the system prompt (mirrors iOS exactly)
  */
-class MemoryRepository(private val memoryDir: File) {
+class MemoryRepository(
+    private val memoryDir: File,
+    /**
+     * [memory-hot-path-1205] The single place source bytes enter the daily-log
+     * walk. Defaulted so every existing call site is unchanged; a test can pass
+     * a counting reader and prove a settled log is never opened.
+     */
+    private val readDailyLog: (File) -> ByteArray = { file -> file.readBytes() },
+) {
 
     companion object {
         private const val TAG = "MemoryRepository"
@@ -199,15 +207,7 @@ class MemoryRepository(private val memoryDir: File) {
      */
     fun largestDailyLogBytes(): Long = dailyLogRollupMetrics().largestBytes
 
-    private fun dailyLogSizes(): List<Pair<String, Long>> =
-        dailyLogSizes { file -> file.readBytes() }
-
-    /**
-     * [memory-hot-path-1205] [readDailyLog] is the only way a source's bytes
-     * enter this walk; it is a parameter so a test can prove a settled log is
-     * never read, without changing the production call site.
-     */
-    internal fun dailyLogSizes(readDailyLog: (File) -> ByteArray): List<Pair<String, Long>> {
+    private fun dailyLogSizes(): List<Pair<String, Long>> {
         // Read-only incomplete-source statistics, NOT permission to run a batch.
         // Partial/unknown remain incomplete even if an old heading names the date.
         // [dv28-A3] That predicate now also owns the content dimension ("does
