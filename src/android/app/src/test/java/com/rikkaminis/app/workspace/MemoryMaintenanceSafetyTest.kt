@@ -245,7 +245,7 @@ class MemoryMaintenanceSafetyTest {
         assertFalse("and it must not publish rules for content it never read", File(dir, "MEMORY-ROLLUP.md").exists())
         assertEquals(
             "the state must say why it is quiet, not pretend there is nothing to do",
-            MemoryMaintenanceModel.STATUS_FAILED,
+            MemoryMaintenanceModel.STATUS_PARKED,
             outcome.status,
         )
         assertTrue(

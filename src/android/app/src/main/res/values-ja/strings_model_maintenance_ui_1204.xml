@@ -31,4 +31,8 @@
     <string name="maint_detail_primary">主モデル：\n%1$s</string>
     <string name="maint_detail_fallbacks">設定済み予備モデル（順番）：\n%1$s</string>
     <string name="maint_detail_actual">最後に試したモデル：\n%1$s</string>
+
+    <string name="memory_maint_status_parked">%1$d 件の日次ログが待機中（ファイルを編集すると再試行します）</string>
+    <string name="maint_diag_output_truncated">モデル出力が長さ上限で打ち切られました</string>
+    <string name="memory_status_blocked_sources">対応が必要なログ：%1$s</string>
 </resources>

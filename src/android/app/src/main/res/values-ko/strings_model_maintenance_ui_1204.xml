@@ -31,4 +31,8 @@
     <string name="maint_detail_primary">기본 모델:\n%1$s</string>
     <string name="maint_detail_fallbacks">설정된 예비 모델(순서대로):\n%1$s</string>
     <string name="maint_detail_actual">최근 시도한 모델:\n%1$s</string>
+
+    <string name="memory_maint_status_parked">%1$d개의 일일 로그가 대기 중입니다(파일을 편집하면 다시 시도합니다)</string>
+    <string name="maint_diag_output_truncated">모델 출력이 길이 한도에서 잘렸습니다</string>
+    <string name="memory_status_blocked_sources">처리가 필요한 로그: %1$s</string>
 </resources>

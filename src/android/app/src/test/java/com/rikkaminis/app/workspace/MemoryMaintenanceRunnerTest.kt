@@ -514,7 +514,10 @@ class MemoryMaintenanceRunnerTest {
             1,
             calls,
         )
-        assertEquals(MemoryMaintenanceModel.STATUS_FAILED, second.status)
+        // [maint-visibility-1205] The cycle that actually spent the call still
+        // reports failed; a later idle cycle reports parked (waiting work, not a
+        // fresh failure).
+        assertEquals(MemoryMaintenanceModel.STATUS_PARKED, second.status)
     }
 
     @Test
@@ -570,7 +573,9 @@ class MemoryMaintenanceRunnerTest {
             spent,
             calls,
         )
-        assertEquals(MemoryMaintenanceModel.STATUS_FAILED, parked.status)
+        // [maint-visibility-1205] Parked, not failed: the attempts are spent
+        // and nothing will be sent until the sources change.
+        assertEquals(MemoryMaintenanceModel.STATUS_PARKED, parked.status)
     }
 
     // ── [maintenance-ux-1203] truncation is named, not blamed on the parser ──

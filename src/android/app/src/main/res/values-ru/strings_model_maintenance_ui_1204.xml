@@ -31,4 +31,8 @@
     <string name="maint_detail_primary">Основная модель:\n%1$s</string>
     <string name="maint_detail_fallbacks">Настроенный резерв (по порядку):\n%1$s</string>
     <string name="maint_detail_actual">Последняя использованная модель:\n%1$s</string>
+
+    <string name="memory_maint_status_parked">Ожидают обработки журналов: %1$d (измените файл, чтобы повторить)</string>
+    <string name="maint_diag_output_truncated">Вывод модели обрезан по лимиту длины</string>
+    <string name="memory_status_blocked_sources">Журналы, требующие внимания: %1$s</string>
 </resources>

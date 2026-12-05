@@ -10,14 +10,15 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * [parked-reason-1204] A failure line must always say WHY.
+ * [parked-reason-1204] A parked batch must always say WHY, and since
+ * [maint-visibility-1205] it must also say WHAT it is: waiting work.
  *
  * The shape seen on device as "上次运行失败（—）": source S is parked by a batch
  * that exhausted its route, a LATER successful publish clears `lastError` (it
  * only releases its own sources), and every following idle cycle wrote
- * STATUS_FAILED with an empty reason. The status is right — the parked batch is
- * still not doing anything — but the reason was thrown away, so the screen
- * reported a failure the user cannot act on.
+ * STATUS_FAILED with an empty reason. 1204 restored the reason; 1205 stops the
+ * idle cycle from inventing a failure at all — the batch is parked, nothing ran
+ * and nothing failed on that cycle.
  *
  * These arms use the REAL runner/store/document over real temporary files; only
  * the provider is fake, so they pin the cycle that runs on every resume.
@@ -75,10 +76,12 @@ class MemoryMaintenanceParkedReasonTest {
         val state = File(tmp.root, "state.json"); seed(state, hash(mem), parked = true, published = true)
         val calls = intArrayOf(0)
         val outcome = runner(mem, state, calls).runOnce()
-        assertEquals(MemoryMaintenanceModel.STATUS_FAILED, outcome.status)
+        // [maint-visibility-1205] parked, NOT failed: nothing ran and nothing
+        // failed on this cycle. The reason must still be the parked batch's own.
+        assertEquals(MemoryMaintenanceModel.STATUS_PARKED, outcome.status)
         assertEquals(reason, outcome.detail)
         val persisted = runner(mem, state, calls).loadState()
-        assertEquals(MemoryMaintenanceModel.STATUS_FAILED, persisted.lastStatus)
+        assertEquals(MemoryMaintenanceModel.STATUS_PARKED, persisted.lastStatus)
         assertEquals(reason, persisted.lastError)
         // A parked batch is a decision not to spend again — the display fix must
         // not have turned it into a retry.
@@ -91,7 +94,7 @@ class MemoryMaintenanceParkedReasonTest {
         val state = File(tmp.root, "state.json")
         seed(state, hash(mem), parked = true, published = true, parkedReason = "")
         val outcome = runner(mem, state, intArrayOf(0)).runOnce()
-        assertEquals(MemoryMaintenanceModel.STATUS_FAILED, outcome.status)
+        assertEquals(MemoryMaintenanceModel.STATUS_PARKED, outcome.status)
         assertTrue("blank reason reintroduces 失败（—）", outcome.detail.isNotBlank())
         assertTrue(outcome.detail.contains("parked"))
     }

@@ -16,6 +16,7 @@ fun maintenanceDiagnosticTextRes(code: String?): Int = when (code) {
     "outcome_unknown" -> R.string.maint_diag_outcome
     "source_changed" -> R.string.maint_diag_source_changed
     "source_over_budget", "output_over_budget" -> R.string.maint_diag_size
+    "output_truncated" -> R.string.maint_diag_output_truncated
     "model_unavailable" -> R.string.model_group_model_unavailable
     "credentials_or_permission" -> R.string.maint_diag_credentials
     "provider_rate_limit" -> R.string.maint_diag_rate_limit

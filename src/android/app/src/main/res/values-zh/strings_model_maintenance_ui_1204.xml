@@ -31,4 +31,8 @@
     <string name="maint_detail_primary">主模型：\n%1$s</string>
     <string name="maint_detail_fallbacks">已配置备用（按顺序）：\n%1$s</string>
     <string name="maint_detail_actual">最近尝试的模型：\n%1$s</string>
+
+    <string name="memory_maint_status_parked">有 %1$d 份日报待处理（修改该文件后自动重试）</string>
+    <string name="maint_diag_output_truncated">模型输出被截断（达到长度上限）</string>
+    <string name="memory_status_blocked_sources">待处理日报：%1$s</string>
 </resources>

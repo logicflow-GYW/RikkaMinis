@@ -786,6 +786,7 @@ private fun maintenanceStatusLabel(state: com.rikkaminis.app.workspace.MemoryMai
         state.status == "backoff" -> stringResource(R.string.memory_maint_status_backoff, maintenanceReasonText(state.maintenance.lastError))
         state.status == "budget-exhausted" -> stringResource(R.string.memory_maint_status_budget)
         state.status == "failed" -> stringResource(R.string.memory_maint_status_failed, maintenanceReasonText(state.maintenance.lastError))
+        state.status == "parked" -> stringResource(R.string.memory_maint_status_parked, state.maintenance.blockedCount ?: 0)
         state.status == "never" -> stringResource(R.string.memory_maint_status_never)
         else -> stringResource(R.string.memory_status_unknown)
     }
@@ -814,8 +815,30 @@ private fun maintenanceStatusDetails(
     val fallbackLines = fallbackIds.mapIndexed { index, id ->
         "${index + 1}. ${settingsModelIdentity(id, choices, none, unavailable)}"
     }.joinToString("\n").ifBlank { "—" }
+    // [maint-visibility-1205] "1 blocked" without a name is not actionable: the
+    // user cannot edit a file they cannot identify. List the parked sources and
+    // their mapped reason (codes only, never the raw provider text).
+    //
+    // A plain loop, not map/flatMap lambdas: `stringResource` is @Composable and
+    // may only be called from the composable body, never from inside a lambda.
+    val stuck = m.sources.filter {
+        it.disposition in setOf("invalid_output", "partial", "blocked", "outcome_unknown")
+    }
+    val stuckShown = ArrayList<String>()
+    for ((index, src) in stuck.withIndex()) {
+        if (index >= 5) break
+        val why = src.reasons.firstOrNull()?.takeIf { it.isNotBlank() }
+        stuckShown.add(
+            if (why == null) src.name
+            else "${src.name}（${stringResource(maintenanceDiagnosticTextRes(why))}）",
+        )
+    }
+    val stuckNames = stuckShown.joinToString("，") + if (stuck.size > 5) " …" else ""
+    val stuckLine = if (stuck.isEmpty()) "" else
+        stringResource(R.string.memory_status_blocked_sources, stuckNames)
     return listOf(
         stringResource(R.string.memory_status_sources, n(m.pendingCount), n(m.partialCount), n(m.blockedCount)),
+        stuckLine,
         stringResource(R.string.memory_status_phase,
             stringResource(maintenanceDiagnosticTextRes(m.phase)),
             stringResource(maintenanceDiagnosticTextRes(m.storageHealth))),
@@ -831,5 +854,5 @@ private fun maintenanceStatusDetails(
             stringResource(maintenanceReleaseTextRes(s.releaseCondition))),
         stringResource(R.string.memory_status_semantic_unknown),
         stringResource(R.string.memory_status_foreground_only),
-    ).joinToString("\n")
+    ).filter { it.isNotEmpty() }.joinToString("\n")
 }

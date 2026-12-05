@@ -399,19 +399,25 @@ class MemoryMaintenanceRunner(
             // reason on every later idle cycle, and the screen said "last run
             // failed (—)": a failure the user cannot act on, for a batch that
             // failed before the publish that cleared the text.
+            //
+            // [maint-visibility-1205] The status was still wrong even with the
+            // reason restored: a parked batch is not a failing run. It is work
+            // that will not be retried until its bytes change. Report
+            // STATUS_PARKED so the screen can say "N logs waiting" and stop
+            // re-announcing an old failure on every foreground cycle.
             val parkedHit = state.parked.filter { p ->
                 p.reason.isNotBlank() && observations.any { it.name == p.sourceName && it.hash == p.sourceHash }
             }
             val status = when {
                 current.any { it.disposition == MemoryMaintenanceModel.DISPOSITION_PARTIAL } -> MemoryMaintenanceModel.DISPOSITION_PARTIAL
-                state.parkedHashes.any { (n, h) -> observations.any { it.name == n && it.hash == h } } -> MemoryMaintenanceModel.STATUS_FAILED
+                state.parkedHashes.any { (n, h) -> observations.any { it.name == n && it.hash == h } } -> MemoryMaintenanceModel.STATUS_PARKED
                 current.any { it.disposition == MemoryMaintenanceModel.DISPOSITION_CHECKED } -> MemoryMaintenanceModel.DISPOSITION_CHECKED
                 else -> MemoryMaintenanceModel.STATUS_NEVER
             }
-            // Only the failed arm rewrites lastError: the other statuses must
+            // Only the parked arm rewrites lastError: the other statuses must
             // not turn this diagnostic text into their own reason.
             val detail = when (status) {
-                MemoryMaintenanceModel.STATUS_FAILED -> state.lastError.ifBlank {
+                MemoryMaintenanceModel.STATUS_PARKED -> state.lastError.ifBlank {
                     parkedHit.firstOrNull()?.reason?.trim()?.takeIf { it.isNotEmpty() }
                         ?: PARKED_WITHOUT_REASON
                 }
@@ -420,7 +426,7 @@ class MemoryMaintenanceRunner(
             }
             saveState(state.copy(
                 lastStatus = status, phase = "idle",
-                lastError = if (status == MemoryMaintenanceModel.STATUS_FAILED) detail else state.lastError,
+                lastError = if (status == MemoryMaintenanceModel.STATUS_PARKED) detail else state.lastError,
             ))
             return Outcome(status, detail)
         }
@@ -646,7 +652,7 @@ class MemoryMaintenanceRunner(
                 // A cut answer must not be reported as a JSON problem: the
                 // parser is innocent, the output ceiling ran out.
                 val reason = if (receipt.answer.truncated) {
-                    "output_ceiling: the model stopped at the " +
+                    "${MemoryMaintenanceModel.REASON_OUTPUT_CEILING}: the model stopped at the " +
                         "${MemoryMaintenancePolicy.MAX_OUTPUT_TOKENS}-token ceiling before finishing its answer"
                 } else {
                     "${validation.reason}: ${validation.detail}"

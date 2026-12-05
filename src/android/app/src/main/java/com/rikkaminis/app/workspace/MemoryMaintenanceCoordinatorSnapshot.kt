@@ -55,6 +55,20 @@ data class MemoryMaintenanceCoordinatorSnapshot(
             reason.startsWith("could not publish MEMORY-ROLLUP") -> "local_publish_retry"
             reason.startsWith("source edited") || reason.startsWith("source changed") -> "source_changed"
             reason.startsWith("source exceeds") || reason.startsWith("batch prompt exceeds") -> "source_over_budget"
+            // [maint-visibility-1205] A cut answer is its own, actionable outcome:
+            // the batch was too big for MAX_OUTPUT_TOKENS, not unparseable. This
+            // prefix used to fall through to "details_withheld", so the screen
+            // showed "no details available" for the one failure the user can fix.
+            reason.startsWith(MemoryMaintenanceModel.REASON_OUTPUT_CEILING) -> "output_truncated"
+            // [maint-visibility-1205] Same table hole: publishFence has a
+            // "persisted ..." arm whose text does not start with the mapped
+            // "configuration/consent revision changed" prefix.
+            reason.startsWith("persisted configuration/consent revision changed") -> "consent_or_route_changed"
+            // [maint-visibility-1205] RejectReason values that validate() does
+            // not emit today must still have a code: an enum that grows a new
+            // value must not silently downgrade to "details withheld".
+            reason.startsWith("SOURCE_STALE:") -> "source_changed"
+            reason.startsWith("SUPERSEDED:") -> "concurrent_write"
             reason.startsWith("no maintenance model") -> "model_unavailable"
             reason.startsWith("401:") || reason.startsWith("403:") -> "credentials_or_permission"
             reason.startsWith("429:") || reason.startsWith("rate_limit:") -> "provider_rate_limit"

@@ -171,7 +171,25 @@ object MemoryMaintenanceModel {
     const val STATUS_DISABLED = "disabled"
     const val STATUS_BACKOFF = "backoff"
     const val STATUS_FAILED = "failed"
+
+    /**
+     * [maint-visibility-1205] A batch is PARKED for the exact bytes on disk:
+     * nothing is running right now and nothing failed right now. Reporting this
+     * as [STATUS_FAILED] made one old bad batch look like a fresh failure on
+     * every foreground cycle ("last run failed" forever). Keep the two apart so
+     * the screen can say "N logs waiting" instead of inventing a failure.
+     */
+    const val STATUS_PARKED = "parked"
     const val STATUS_BUDGET = "budget-exhausted"
+
+    /**
+     * [maint-visibility-1205] Prefix of the reason written when the answer was
+     * cut at [MemoryMaintenancePolicy.MAX_OUTPUT_TOKENS]. The reason code table
+     * must map this prefix; an unmapped prefix degrades to "details_withheld"
+     * and the screen says "no details available" for the one failure the user
+     * can actually act on.
+     */
+    const val REASON_OUTPUT_CEILING = "output_ceiling"
 
     /** Pending accounting for one scan. */
     data class Pending(
