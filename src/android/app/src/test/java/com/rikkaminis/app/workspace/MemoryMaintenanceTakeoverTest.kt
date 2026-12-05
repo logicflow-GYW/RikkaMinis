@@ -220,10 +220,11 @@ class MemoryMaintenanceTakeoverTest {
             sources = listOf(MemoryMaintenanceModel.SourceState(name, observedHash = c.hash,
                 versionHash = c.hash, disposition = "outcome_unknown"))))
         File(c.mem, "2026-12-03.md").writeText(c.text)
-        c.response = { user -> assertFalse("only the unparked source may be sent", user.contains(name))
-            MemoryMaintenanceRunner.ModelOutcome.Answer("{\"rules\":[]}") }
+        var sent = ""
+        c.response = { user -> sent = user; MemoryMaintenanceRunner.ModelOutcome.Answer("{\"rules\":[]}") }
         c.runner().runOnce()
         assertEquals(1, c.calls)
+        assertFalse("only the unparked source may be sent", sent.contains(name))
     }
 
     @Test fun currentSliceEvidencePassesAndKeepsWholeSourceCoveragePending() = runBlocking {
