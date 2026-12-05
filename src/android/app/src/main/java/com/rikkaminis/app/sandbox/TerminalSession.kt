@@ -177,8 +177,6 @@ class TerminalSession(private val context: Context) {
         private set
 
     fun start(sessionId: String? = null, initialCols: Int = DEFAULT_COLS, initialRows: Int = DEFAULT_ROWS) {
-        if (!com.rikkaminis.app.ui.chat.ChatViewModelStore.historyGate.admit(sessionId, "pty_owner")) return
-        boundSessionId = sessionId
         // [meta1028 D3-F02] A RUNNING PTY whose rootfs was deleted and
         // re-extracted underneath it (`RootfsManager.reset()` → hook →
         // `bootGate.invalidate()`) has to be torn down, not kept: its whole
@@ -192,6 +190,8 @@ class TerminalSession(private val context: Context) {
             stop()
         }
         if (_state.value == State.RUNNING) return
+        val historyUse = com.rikkaminis.app.ui.chat.ChatViewModelStore.historyGate.beginUse(sessionId, "pty_owner") ?: return
+        boundSessionId = sessionId
         _state.value = State.BOOTING
         cols = initialCols
         rows = initialRows
@@ -364,7 +364,7 @@ class TerminalSession(private val context: Context) {
                     _state.value = State.STOPPED
                 }
             }
-        }
+        }.invokeOnCompletion { historyUse.close() }
     }
 
     fun stop() {

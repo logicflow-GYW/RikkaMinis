@@ -90,7 +90,9 @@ class SessionHistoryClock(private val wallStart: Long, private val elapsedStart:
  * Deliberately NOT an ownership ledger: whether a shell/PTY/VM/browser still
  * exists is answered by that owner's own live map (see [SessionHistoryLive]),
  * so a released VM or a stopped shell does not freeze its session forever.
- * Two entries only: the ids being deleted right now, and the ids already
+ * In-flight operations are reference-counted and released in finally; owner
+ * existence after startup is still answered by the owner's live map.
+ * Also records the ids being deleted right now, and the ids already
  * committed in this process (a late reopen must not resurrect a row the DB no
  * longer has, and must not recreate the owned tree we just removed).
  *
@@ -99,6 +101,25 @@ class SessionHistoryClock(private val wallStart: Long, private val elapsedStart:
 class SessionHistoryGate(private val monitor: Any) {
     private val deleting = mutableSetOf<String>()
     private val deleted = mutableSetOf<String>()
+    private val users = mutableMapOf<String, Int>()
+
+    /** Register BEFORE work can suspend; release only after its writes stop. */
+    fun beginUse(id: String?, kind: String): AutoCloseable? = synchronized(monitor) {
+        if (!admit(id, kind)) return@synchronized null
+        if (id != null) users[id] = (users[id] ?: 0) + 1
+        var closed = false
+        AutoCloseable {
+            synchronized(monitor) {
+                if (!closed) {
+                    closed = true
+                    if (id != null) {
+                        val remaining = (users[id] ?: 1) - 1
+                        if (remaining == 0) users.remove(id) else users[id] = remaining
+                    }
+                }
+            }
+        }
+    }
 
     fun admit(id: String?, kind: String): Boolean = synchronized(monitor) {
         // [kind] is used by call sites for readable refusals; the decision is
@@ -109,17 +130,21 @@ class SessionHistoryGate(private val monitor: Any) {
 
     fun available(id: String): Boolean = synchronized(monitor) { id !in deleting && id !in deleted }
     fun reason(id: String): String? = synchronized(monitor) {
-        if (id in deleting) "deletion_in_progress" else null
+        when {
+            id in deleting -> "deletion_in_progress"
+            (users[id] ?: 0) > 0 -> "operation_in_flight"
+            else -> null
+        }
     }
 
     /**
-     * Only [deleting] refuses a lease. A [deleted] tombstone blocks ADMISSION
+     * Deletion and active use exclude each other. A [deleted] tombstone blocks ADMISSION
      * (a late reopen must not resurrect the row) but must not block residual
      * retry: after a committed delete whose file pass failed, re-running the
      * same explicit id is how the intent converges, and it creates no owner.
      */
     fun acquire(id: String): AutoCloseable? = synchronized(monitor) {
-        if (id in deleting) return@synchronized null
+        if (id in deleting || (users[id] ?: 0) > 0) return@synchronized null
         deleting.add(id)
         AutoCloseable { synchronized(monitor) { deleting.remove(id) } }
     }

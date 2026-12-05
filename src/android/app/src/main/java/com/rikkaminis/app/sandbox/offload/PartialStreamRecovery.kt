@@ -115,15 +115,17 @@ object PartialStreamRecovery {
             object : RecoveryStore {
                 override suspend fun messageExists(id: String): Boolean = repository.messageExists(id)
                 override suspend fun appendMessage(sessionId: String, partsJson: String, stableId: String) {
-                    check(com.rikkaminis.app.ui.chat.ChatViewModelStore.historyGate.admit(sessionId, "recovery_owner")) {
+                    val historyUse = checkNotNull(com.rikkaminis.app.ui.chat.ChatViewModelStore.historyGate.beginUse(sessionId, "recovery_owner")) {
                         "Session is being deleted or was deleted"
                     }
+                    try {
                     repository.appendMessage(
                         sessionId = sessionId,
                         role = ROLE_ASSISTANT,
                         partsJson = partsJson,
                         stableId = stableId,
                     )
+                    } finally { historyUse.close() }
                 }
             },
         )
