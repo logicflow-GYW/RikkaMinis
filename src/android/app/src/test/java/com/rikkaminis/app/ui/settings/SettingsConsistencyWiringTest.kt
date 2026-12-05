@@ -148,6 +148,26 @@ class SettingsConsistencyWiringTest {
         assertFalse(skill.contains("KeyboardArrowRight"))
         assertTrue(skill.contains("onFileClick(skill.id, relativePath)"))
     }
+    @Test fun `storage l2s label uses the same unpadded resource binding as other rows`() {
+        val section = function("settings/StorageManagementScreen.kt", "StorageInventorySection")
+        val anchor = section.indexOf("R.string.storage_inventory_l2s,")
+        assertTrue("the L2S reading must remain visible", anchor >= 0)
+        val start = section.lastIndexOf("StorageOverviewRow(", anchor)
+        assertTrue("the L2S label must use the shared overview row", start >= 0)
+        val row = section.substring(start, balanced(section, section.indexOf('(', start), '(', ')') + 1)
+        assertTrue(
+            "labels align through the shared row, not spaces prepended to the resource",
+            Regex("\\blabel\\s*=\\s*stringResource\\(").containsMatchIn(row),
+        )
+    }
+    @Test fun `storage l2s subreading keeps parent scope status and review marker`() {
+        val section = function("settings/StorageManagementScreen.kt", "StorageInventorySection")
+        assertTrue(section.contains("if (reading.domain == StorageDomain.CONTAINER) {"))
+        assertTrue(section.contains("inventory.l2sBacking?.let { l2s ->"))
+        assertTrue(section.contains("value = domainValueLabel(context, l2s.status, l2s.bytes)"))
+        assertTrue(section.contains("if (inventory.l2sNeedsReview()) {"))
+        assertTrue(section.contains("R.string.storage_inventory_l2s_review"))
+    }
     @Test fun `skill fallback still hosts separate toggle and row tap`() {
         val r = function("settings/SkillRowItem.kt", "SkillRowItem")
         assertFalse(r.contains("KeyboardArrowRight"))

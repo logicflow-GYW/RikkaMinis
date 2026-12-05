@@ -966,10 +966,10 @@ private fun StorageInventorySection(context: Context, inventory: StorageInventor
             if (reading.domain == StorageDomain.CONTAINER) {
                 inventory.l2sBacking?.let { l2s ->
                     StorageOverviewRow(
-                        // Child row: the bytes are already inside the container
-                        // row above, so it is indented and never added again.
+                        // Child reading: already counted in the container above.
+                        // Keep the label aligned with the other overview rows.
                         color = MaterialTheme.colorScheme.outline,
-                        label = "  " + stringResource(
+                        label = stringResource(
                             R.string.storage_inventory_l2s,
                             if (inventory.l2sNeedsReview()) {
                                 stringResource(R.string.storage_inventory_l2s_review)

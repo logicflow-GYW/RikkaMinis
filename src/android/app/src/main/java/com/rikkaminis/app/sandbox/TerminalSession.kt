@@ -103,6 +103,15 @@ class TerminalSession(private val context: Context) {
             liveSessions.removeAll(dead)
         }
 
+        /** Non-creating: is any live PTY bound to this chat session? */
+        fun hasLiveTerminal(sessionId: String): Boolean {
+            for (ref in liveSessions) {
+                val s = ref.get() ?: continue
+                if (s.isRunning && s.boundSessionId == sessionId) return true
+            }
+            return false
+        }
+
         /** Stop every PTY before RootfsManager rewrites the shared rootfs tree. */
         fun stopAll() {
             val snapshot = liveSessions.toList()
@@ -162,6 +171,11 @@ class TerminalSession(private val context: Context) {
      * from the supplied executable path and arguments — we pass PRoot as the
      * executable with the same args the legacy [buildInteractiveCommand] built.
      */
+    /** The chat session this PTY is bound to (null for a plain terminal). */
+    @Volatile
+    internal var boundSessionId: String? = null
+        private set
+
     fun start(sessionId: String? = null, initialCols: Int = DEFAULT_COLS, initialRows: Int = DEFAULT_ROWS) {
         // [meta1028 D3-F02] A RUNNING PTY whose rootfs was deleted and
         // re-extracted underneath it (`RootfsManager.reset()` → hook →
@@ -176,6 +190,8 @@ class TerminalSession(private val context: Context) {
             stop()
         }
         if (_state.value == State.RUNNING) return
+        val historyUse = com.rikkaminis.app.ui.chat.ChatViewModelStore.historyGate.beginUse(sessionId, "pty_owner") ?: return
+        boundSessionId = sessionId
         _state.value = State.BOOTING
         cols = initialCols
         rows = initialRows
@@ -348,7 +364,7 @@ class TerminalSession(private val context: Context) {
                     _state.value = State.STOPPED
                 }
             }
-        }
+        }.invokeOnCompletion { historyUse.close() }
     }
 
     fun stop() {

@@ -517,6 +517,10 @@ class BrowserTabPool(private val context: Context) : ComponentCallbacks2 {
     // -- Session --
 
     fun setSession(sessionId: String) {
+        val historyUse = checkNotNull(com.rikkaminis.app.ui.chat.ChatViewModelStore.historyGate.beginUse(sessionId, "browser_owner")) {
+            "Session is being deleted or was deleted"
+        }
+        try {
         // [dv23-B4 B-04] A full session bind takes ownership of that session's
         // persisted tabs again, so the borrow latch must be cleared before the
         // first save (the previous owner of this boolean may have been a
@@ -546,7 +550,16 @@ class BrowserTabPool(private val context: Context) : ComponentCallbacks2 {
         // live tab; tabs created later inherit via createTab/handleNewWindow.
         _tabs.value.forEach { it.manager.minisSessionId = sessionId }
         loadSavedState()
+        } finally { historyUse.close() }
     }
+
+    /**
+     * Non-creating: is this context-only (CLI) pool currently working for
+     * [sessionId] with a download still in flight? Used as a history-deletion
+     * guard — a borrow alone is not ownership, an active download is work.
+     */
+    fun hasActiveWorkFor(sessionId: String): Boolean =
+        isContextOnlySession && this.sessionId == sessionId && downloadJobs.isNotEmpty()
 
     /**
      * [deep-audit-1016 9c] Re-point this pool at [sessionId] *without* loading
@@ -579,6 +592,10 @@ class BrowserTabPool(private val context: Context) : ComponentCallbacks2 {
      * coupling but change the pool's identity and lifetime (out of scope).
      */
     fun bindSessionContextOnly(sessionId: String) {
+        val historyUse = checkNotNull(com.rikkaminis.app.ui.chat.ChatViewModelStore.historyGate.beginUse(sessionId, "browser_owner")) {
+            "Session is being deleted or was deleted"
+        }
+        try {
         val decision = BrowserSessionBinding.decideRebind(this.sessionId, sessionId)
         if (!decision.rebind) return
         this.sessionId = sessionId
@@ -599,6 +616,7 @@ class BrowserTabPool(private val context: Context) : ComponentCallbacks2 {
             clearSessionViewportOverride()
         }
         Log.i(TAG, "Bound shared browser pool to session ${sessionId.take(12)}")
+        } finally { historyUse.close() }
     }
 
     // -- Downloads --
@@ -763,8 +781,8 @@ class BrowserTabPool(private val context: Context) : ComponentCallbacks2 {
 
     /** The session's /var/minis/workspace/ host directory — downloads land here
      *  so the agent can read and operate on them in follow-up turns. */
-    private fun sessionWorkspaceDir(): File? {
-        val sid = sessionId ?: return null
+    private fun sessionWorkspaceDir(session: String? = sessionId): File? {
+        val sid = session ?: return null
         return sessionWorkspaceDirOf(sid).apply { mkdirs() }
     }
 
@@ -797,13 +815,17 @@ class BrowserTabPool(private val context: Context) : ComponentCallbacks2 {
         mimeType: String?,
         contentLength: Long,
     ) {
+        val downloadSessionId = sessionId
+        val historyUse = com.rikkaminis.app.ui.chat.ChatViewModelStore.historyGate.beginUse(downloadSessionId, "download_owner") ?: return
+        var handedOff = false
+        try {
         // [r5-F F-C-01b] The funnel needs a name, and guessFileName is the only
         // source the URL path has for one — hoisted so the rejected branch
         // below can report WHICH download was refused instead of only a log
         // line (reportDownloadFailure re-sanitizes: an unusable guess degrades
         // to the generic "download" label, it never reaches the panel raw).
         val guessedName = android.webkit.URLUtil.guessFileName(url, contentDisposition, mimeType)
-        val dir = sessionWorkspaceDir() ?: run {
+        val dir = sessionWorkspaceDir(downloadSessionId) ?: run {
             // [r5-F F-C-01b] Same funnel as the blob path (r3-B09 F-10): an
             // unbound pool used to drop the download with a log line only — no
             // panel entry, no chat notice, nothing the user could act on.
@@ -905,11 +927,18 @@ class BrowserTabPool(private val context: Context) : ComponentCallbacks2 {
             }
         }
         downloadJobs[id] = job
+        job.invokeOnCompletion { historyUse.close() }
+        handedOff = true
+        } finally { if (!handedOff) historyUse.close() }
     }
 
     /** Persist decoded blob: bytes (from the JS bridge) into the workspace. */
     internal fun saveBlobDownload(data: ByteArray, filename: String, mimeType: String?) {
-        val dir = sessionWorkspaceDir() ?: run {
+        val downloadSessionId = sessionId
+        val historyUse = com.rikkaminis.app.ui.chat.ChatViewModelStore.historyGate.beginUse(downloadSessionId, "download_owner") ?: return
+        var handedOff = false
+        try {
+        val dir = sessionWorkspaceDir(downloadSessionId) ?: run {
             // [r3-B09 F-10] Same funnel as every other blob failure: an unbound
             // pool used to drop the download with a log line only.
             reportDownloadFailure(filename, "no session is bound to this browser pool")
@@ -953,6 +982,9 @@ class BrowserTabPool(private val context: Context) : ComponentCallbacks2 {
             }
         }
         downloadJobs[id] = job
+        job.invokeOnCompletion { historyUse.close() }
+        handedOff = true
+        } finally { if (!handedOff) historyUse.close() }
     }
 
     private fun finishDownload(id: Long, dest: File) {
@@ -1026,6 +1058,10 @@ class BrowserTabPool(private val context: Context) : ComponentCallbacks2 {
         input: BrowserActionInput,
         singleTab: Boolean = false,
     ): BrowserActionResult {
+        val historyUse = checkNotNull(com.rikkaminis.app.ui.chat.ChatViewModelStore.historyGate.beginUse(input.sessionId ?: sessionId, "browser_owner")) {
+            "Session is being deleted or was deleted"
+        }
+        try {
         // [browser-rss P4] 打点定位：每个 action 执行前后各读一次主进程 VmRSS，
         // 把增量归因到具体 action（navigate/screenshot/click/…）。WebView 渲染
         // 进程是主进程 native/mmap 之外的另一大内存来源，但这条 browser 路径
@@ -1099,6 +1135,7 @@ class BrowserTabPool(private val context: Context) : ComponentCallbacks2 {
         val rssAfterKb = BrowserRssProbe.rssKb()
         BrowserRssProbe.record(input.action.value, rssBeforeKb, rssAfterKb)
         return result
+        } finally { historyUse.close() }
     }
 
     /**

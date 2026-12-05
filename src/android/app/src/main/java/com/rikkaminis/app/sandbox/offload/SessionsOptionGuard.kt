@@ -34,6 +34,8 @@ package com.rikkaminis.app.sandbox.offload
 internal object SessionsOptions {
     /** Options that take a value, per subcommand. */
     private val VALUES: Map<String, Set<String>> = mapOf(
+        "candidates" to setOf("limit", "cursor"),
+        "delete" to setOf("ids"),
         "list" to setOf("keywords", "ids", "start", "end", "limit"),
         "search" to setOf("keywords", "ids", "start", "end", "limit"),
         "messages" to setOf("id", "offset", "limit", "start", "end"),
@@ -44,6 +46,8 @@ internal object SessionsOptions {
 
     /** Pure switches, per subcommand. */
     private val SWITCHES: Map<String, Set<String>> = mapOf(
+        "candidates" to emptySet(),
+        "delete" to setOf("dry-run"),
         "list" to emptySet(),
         "search" to emptySet(),
         "messages" to setOf("full"),

@@ -231,8 +231,15 @@ fun ChatScreen(
     //   - configuration changes (rotation — NavBackStackEntry still alive)
     //   - leaving the chat screen via popBackStack (NavBackStackEntry destroyed)
     // The VM is released only when the session is deleted (see SessionListViewModel).
+    // The owner lookup and deletion admission share one monitor. Losing a race
+    // is a closed screen, not an uncaught Compose exception or a fresh VM.
+    val sessionOwner = try { ChatViewModelStore.ownerFor(sessionId) } catch (_: IllegalStateException) { null }
+    if (sessionOwner == null) {
+        androidx.compose.material3.Text(androidx.compose.ui.res.stringResource(com.rikkaminis.app.R.string.common_loading))
+        return
+    }
     val viewModel: ChatViewModel = viewModel(
-        viewModelStoreOwner = ChatViewModelStore.ownerFor(sessionId),
+        viewModelStoreOwner = sessionOwner,
         factory = ChatViewModel.factory(
             sessionId = sessionId,
             chatRepository = chatRepository,

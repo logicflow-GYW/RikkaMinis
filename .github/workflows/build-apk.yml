@@ -246,7 +246,11 @@ jobs:
           python3 deps/proot/tests/l2s/run_l2s_handler_mutations.py
           python3 deps/proot/tests/probe/l2s_wiring_check.py
           python3 deps/proot/tests/probe/l2s_mutation_check.py
-          nice -n 10 sh deps/proot/tests/run_link2symlink_regression_test.sh
+          # Retain the synthetic native build briefly for the history delegate replay.
+          set -o pipefail
+          KEEP=1 nice -n 10 sh deps/proot/tests/run_link2symlink_regression_test.sh | tee "$RUNNER_TEMP/history-proot-build.log"
+          sudo apt-get install -y --no-install-recommends busybox-static
+          python3 scripts/diag/history_delegate_e2e.py "$RUNNER_TEMP/history-proot-build.log"
 
       - name: Build proot from source
         run: ./deps/build_proot.sh clean

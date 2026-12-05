@@ -226,7 +226,7 @@ class RendererDeadShortCircuitTest {
     fun `both rejected downloads reach the panel funnel`() {
         val pool = codeOnly(readRepoFile(TabPoolPath))
         val url = bodyOf(pool, "internal fun startUrlDownload(")
-        val noSession = branchOf(url, "sessionWorkspaceDir() ?: run")
+        val noSession = branchOf(url, "sessionWorkspaceDir(downloadSessionId) ?: run")
         assertTrue(
             "a URL download with no bound session must reach reportDownloadFailure — a " +
                 "log line leaves the panel empty and the user with nothing to act on:\n" +
@@ -242,7 +242,7 @@ class RendererDeadShortCircuitTest {
             unsafe.contains("reportDownloadFailure(") &&
                 unsafe.contains("\"unsafe download filename\""),
         )
-        val blobNoSession = branchOf(blob, "sessionWorkspaceDir() ?: run")
+        val blobNoSession = branchOf(blob, "sessionWorkspaceDir(downloadSessionId) ?: run")
         assertTrue(
             "control: the sibling no-session branch (r3-B09 F-10) still reports",
             blobNoSession.contains("reportDownloadFailure("),

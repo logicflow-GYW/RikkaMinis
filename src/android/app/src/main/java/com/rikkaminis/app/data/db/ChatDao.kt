@@ -57,6 +57,20 @@ data class SessionTailRow(
 
 @Dao
 interface ChatDao {
+    @RawQuery
+    suspend fun historyMetadata(query: SupportSQLiteQuery): List<SessionHistoryRow>
+
+    /** One real Room transaction, including the final touch/pin/reference recheck. */
+    @Transaction
+    suspend fun deleteColdHistory(id: String, invocationTime: Long): String? {
+        val row = historyMetadata(SessionHistorySql.query(id)).singleOrNull() ?: return "already_absent"
+        com.rikkaminis.app.data.SessionHistoryPolicy.protection(row.metadata(), invocationTime)?.let { return it }
+        deleteCompactMarkers(id)
+        deleteMessages(id)
+        deleteSession(id)
+        return null
+    }
+
     // Sessions
     @Query("SELECT * FROM sessions ORDER BY updated_at DESC")
     fun observeSessions(): Flow<List<ChatSessionEntity>>

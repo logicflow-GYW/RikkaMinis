@@ -4,6 +4,7 @@ import android.util.Log
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 import com.rikkaminis.app.diagnostics.SessionIdAliases
+import com.rikkaminis.app.data.SessionHistoryGate
 import com.rikkaminis.app.logging.AppLogger
 
 /**
@@ -18,6 +19,31 @@ import com.rikkaminis.app.logging.AppLogger
 object ChatViewModelStore {
 
     private const val TAG = "ChatVMStore"
+
+    val historyGate = SessionHistoryGate(this)
+
+    /**
+     * Take the session's deletion lease. Refused while a VM is resident, the
+     * chat is foregrounded, or the key is a draft. Same monitor as [ownerFor],
+     * so "cold now" and "no new owner" are one decision, not two reads.
+     */
+    @Synchronized
+    fun acquireHistoryDeletion(sessionId: String): AutoCloseable? {
+        val key = resolveKey(sessionId)
+        if (key in stores || key == activeSessionId || key.startsWith("__new__")) return null
+        return historyGate.acquire(key)
+    }
+
+    /** Non-creating: is a VM for this session still resident / foreground? */
+    @Synchronized
+    fun historyProtection(sessionId: String): String? {
+        val key = resolveKey(sessionId)
+        return when {
+            key == activeSessionId -> "foreground_session"
+            key in stores -> "resident_view_model"
+            else -> historyGate.reason(key)
+        }
+    }
 
     /**
      * One ViewModelStore per canonical sessionId. Each store contains at most
@@ -71,6 +97,7 @@ object ChatViewModelStore {
     @Synchronized
     fun ownerFor(sessionId: String): ViewModelStoreOwner {
         val key = resolveKey(sessionId)
+        check(historyGate.available(key)) { "Session is being deleted or was deleted" }
         val store = stores.getOrPut(key) {
             AppLogger.info(TAG, "allocate store for $key (total=${stores.size + 1})")
             ViewModelStore()
@@ -150,6 +177,7 @@ object ChatViewModelStore {
 
     @Synchronized
     fun setActiveSession(sessionId: String?) {
+        if (sessionId != null && !historyGate.available(resolveKey(sessionId))) return
         activeSessionIdInternal = sessionId
     }
 

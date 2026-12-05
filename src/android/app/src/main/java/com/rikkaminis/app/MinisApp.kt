@@ -591,6 +591,15 @@ class MinisApp : Application(), ImageLoaderFactory {
             // callers. Attached here so every delete entry point
             // (user delete, drawer, fork rollback, empty-session sweep) is
             // covered by one hook. Each cleanup is independently contained.
+            onHistorySessionDeleted = { sid ->
+                linkedMapOf(
+                    "skill_overrides" to runCatching { skillRepository.clearSessionOverrides(sid) }.isSuccess,
+                    "mcp_overrides" to runCatching { mcpRepository.clearSessionOverrides(sid) }.isSuccess,
+                    "crash_restore" to runCatching { com.rikkaminis.app.CrashRecoveryStore.clearIfMatches(this, sid) }.isSuccess,
+                    "badge" to runCatching { com.rikkaminis.app.service.SessionBadgeStore.clear(sid) }.isSuccess,
+                    "offload_grants" to runCatching { com.rikkaminis.app.offload.OffloadPermissionManager.clearSessionGrants(sid) }.isSuccess,
+                )
+            },
             onSessionDeleted = { sid ->
                 runCatching { skillRepository.clearSessionOverrides(sid) }
                 runCatching { mcpRepository.clearSessionOverrides(sid) }

@@ -21,6 +21,13 @@ class WebAppShortcutRepository(private val dao: WebAppShortcutDao) {
         iconCachePath: String?,
         sourceSessionId: String?,
     ): WebAppShortcutEntity {
+        val historyUse = if (pathScope == SCOPE_SESSION_ATTACHMENT) {
+            require(!scopeContext.isNullOrBlank()) { "Session scope is required" }
+            checkNotNull(com.rikkaminis.app.ui.chat.ChatViewModelStore.historyGate.beginUse(scopeContext, "shortcut_owner")) {
+                "Session is being deleted or was deleted"
+            }
+        } else null
+        try {
         val entity = WebAppShortcutEntity(
             id = UUID.randomUUID().toString(),
             htmlPath = htmlPath,
@@ -34,6 +41,7 @@ class WebAppShortcutRepository(private val dao: WebAppShortcutDao) {
         )
         dao.insert(entity)
         return entity
+        } finally { historyUse?.close() }
     }
 
     suspend fun get(id: String): WebAppShortcutEntity? = dao.getById(id)
@@ -42,7 +50,15 @@ class WebAppShortcutRepository(private val dao: WebAppShortcutDao) {
 
     suspend fun delete(id: String) = dao.deleteById(id)
 
-    suspend fun update(entity: WebAppShortcutEntity) = dao.update(entity)
+    suspend fun update(entity: WebAppShortcutEntity) {
+        val historyUse = if (entity.pathScope == SCOPE_SESSION_ATTACHMENT) {
+            require(!entity.scopeContext.isNullOrBlank()) { "Session scope is required" }
+            checkNotNull(com.rikkaminis.app.ui.chat.ChatViewModelStore.historyGate.beginUse(entity.scopeContext, "shortcut_owner")) {
+                "Session is being deleted or was deleted"
+            }
+        } else null
+        try { dao.update(entity) } finally { historyUse?.close() }
+    }
 
     /**
      * [da1030-A ISSUE-01] Re-point every shortcut pinned against the draft id
