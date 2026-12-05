@@ -30,22 +30,24 @@ class SessionHistoryFiles(private val filesRoot: File, private val l2sRoot: File
         if (optionalDirectory(sessions)) roots.add(sessions.resolve(id))
         if (optionalDirectory(tabs)) roots.add(tabs.resolve("$id.json"))
         if (optionalDirectory(media)) {
+            // Production layout is media/<yyyy>/<MM>/<dd>/<sid>/ (MediaStore).
+            // Entries that are not that shape are SKIPPED, not fatal: one stray
+            // directory must not turn every cleanup target into "unsafe". What is
+            // still refused is anything we would have to traverse through a link
+            // or an alias — that is the only shape where ownership is unknowable.
             for (year in children(media)) {
-                require(year.fileName.toString().matches(Regex("[0-9]{4}"))) { "Unknown media year layout" }
+                if (!year.fileName.toString().matches(Regex("[0-9]{4}"))) continue
                 requireDirectory(year)
                 for (month in children(year)) {
-                    require(month.fileName.toString().matches(Regex("[0-9]{2}"))) { "Unknown media month layout" }
+                    if (!month.fileName.toString().matches(Regex("[0-9]{2}"))) continue
                     requireDirectory(month)
                     for (day in children(month)) {
-                        require(day.fileName.toString().matches(Regex("[0-9]{2}"))) { "Unknown media day layout" }
+                        if (!day.fileName.toString().matches(Regex("[0-9]{2}"))) continue
                         LocalDate.of(year.fileName.toString().toInt(), month.fileName.toString().toInt(), day.fileName.toString().toInt())
                         requireDirectory(day)
                         // Do not follow a same-root alias to another sid. Inspect
                         // every sid ancestor, never canonicalize it into a target.
                         for (leaf in children(day)) {
-                            require(SessionHistoryPolicy.validId(leaf.fileName.toString()) || leaf.fileName.toString().startsWith("__new__")) {
-                                "Unknown media session layout"
-                            }
                             requireDirectory(leaf)
                             if (leaf.fileName.toString() == id) roots.add(leaf)
                         }

@@ -22,16 +22,27 @@ object ChatViewModelStore {
 
     val historyGate = SessionHistoryGate(this)
 
+    /**
+     * Take the session's deletion lease. Refused while a VM is resident, the
+     * chat is foregrounded, or the key is a draft. Same monitor as [ownerFor],
+     * so "cold now" and "no new owner" are one decision, not two reads.
+     */
     @Synchronized
     fun acquireHistoryDeletion(sessionId: String): AutoCloseable? {
         val key = resolveKey(sessionId)
-        return historyGate.acquire(key, key in stores || key == activeSessionId || key.startsWith("__new__"))
+        if (key in stores || key == activeSessionId || key.startsWith("__new__")) return null
+        return historyGate.acquire(key)
     }
 
+    /** Non-creating: is a VM for this session still resident / foreground? */
     @Synchronized
     fun historyProtection(sessionId: String): String? {
         val key = resolveKey(sessionId)
-        return if (key in stores || key == activeSessionId) "resident_or_foreground" else historyGate.reason(key)
+        return when {
+            key == activeSessionId -> "foreground_session"
+            key in stores -> "resident_view_model"
+            else -> historyGate.reason(key)
+        }
     }
 
     /**
@@ -86,7 +97,7 @@ object ChatViewModelStore {
     @Synchronized
     fun ownerFor(sessionId: String): ViewModelStoreOwner {
         val key = resolveKey(sessionId)
-        check(historyGate.admit(key, "vm_owner")) { "Session is being deleted or was deleted" }
+        check(historyGate.available(key)) { "Session is being deleted or was deleted" }
         val store = stores.getOrPut(key) {
             AppLogger.info(TAG, "allocate store for $key (total=${stores.size + 1})")
             ViewModelStore()

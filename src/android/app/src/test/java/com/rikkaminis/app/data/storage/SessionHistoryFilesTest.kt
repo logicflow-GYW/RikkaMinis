@@ -34,9 +34,15 @@ class SessionHistoryFilesTest {
                 "year" -> Files.createSymbolicLink(File(media, "2026").toPath(), outside.toPath())
                 "day" -> { File(media, "2026/01").mkdirs(); Files.createSymbolicLink(File(media, "2026/01/02").toPath(), outside.toPath()) }
                 "session" -> { File(media, "2026/01/02").mkdirs(); Files.createSymbolicLink(File(media, "2026/01/02/$id").toPath(), outside.toPath()) }
-                else -> File(media, "unexpected").mkdirs()
+                else -> File(media, "unexpected").mkdirs()  // unrelated layout: skipped, not fatal
             }
-            fails { SessionHistoryFiles(r, File(r, ".l2s-backing")).plan(id) }; assertEquals("sentinel", File(outside, "keep").readText())
+            if (mode == "layout") {
+                // A stray non-date directory must not poison every target.
+                assertTrue(SessionHistoryFiles(r, File(r, ".l2s-backing")).plan(id).roots.isEmpty())
+            } else {
+                fails { SessionHistoryFiles(r, File(r, ".l2s-backing")).plan(id) }
+            }
+            assertEquals("sentinel", File(outside, "keep").readText())
         }
     }
     @Test fun managedChainOnlyQualifiesForExactlyItsBackingRoot() {

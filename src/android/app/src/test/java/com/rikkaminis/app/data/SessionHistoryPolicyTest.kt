@@ -70,31 +70,53 @@ class SessionHistoryPolicyTest {
         assertEquals(listOf(second), SessionHistoryPolicy.page(listOf(first, second), cursor, 100))
         assertEquals(listOf(second.copy(updatedAt = now)), SessionHistoryPolicy.page(listOf(second.copy(updatedAt = now)), cursor, 100))
     }
-    @Test fun ownerBeforeDeletionBlocksOnlyItsSession() {
-        val gate = SessionHistoryGate(Any()); assertTrue(gate.admit("a", "shell"))
-        assertNull(gate.acquire("a", false)); gate.acquire("b", false)!!.close()
+    /**
+     * Usability property, not just safety: an owner that STARTED (VM opened, a
+     * shell ran, a browser bound) must not freeze its session for the rest of
+     * the process. The green commit before this one kept an owners ledger that
+     * only grew, so every session ever opened — and, via `unknownOwner`, every
+     * session after any plain terminal — answered "skipped" forever.
+     */
+    @Test fun startedOwnersDoNotFreezeTheSessionAfterTheyAreGone() {
+        val gate = SessionHistoryGate(Any())
+        for (kind in listOf("vm_owner", "shell_owner", "pty_owner", "browser_owner", "headless_owner")) {
+            assertTrue(kind, gate.admit("a", kind))
+        }
+        assertTrue(gate.admit(null, "pty_owner"))
+        val lease = gate.acquire("a") ?: fail("a session whose owners are gone must be acquirable") as Nothing
+        lease.close()
+    }
+
+    @Test fun leaseIsPerSessionAndRefusedOnlyWhileHeld() {
+        val gate = SessionHistoryGate(Any())
+        val a = gate.acquire("a")!!
+        assertFalse(gate.admit("a", "open")); assertNull(gate.acquire("a"))
+        gate.acquire("b")!!.close()
+        a.close(); assertTrue(gate.admit("a", "open"))
     }
     @Test fun deletionBeforeEveryOwnerBlocksNewEntry() {
         for (kind in listOf("open", "headless", "shell", "pty", "browser", "download", "recovery")) {
-            val gate = SessionHistoryGate(Any()); val lease = gate.acquire("a", false)!!
+            val gate = SessionHistoryGate(Any()); val lease = gate.acquire("a")!!
             assertFalse(kind, gate.admit("a", kind)); assertTrue(gate.admit("b", kind))
             lease.close(); assertTrue(gate.admit("a", kind))
         }
     }
-    @Test fun unknownPtyBlocksDeletionButCannotStartDuringDeletion() {
-        val gate = SessionHistoryGate(Any()); val lease = gate.acquire("a", false)!!
-        assertFalse(gate.admit(null, "pty")); lease.close()
-        assertTrue(gate.admit(null, "pty")); assertNull(gate.acquire("a", false))
+    @Test fun unboundTerminalNeitherBlocksTargetsNorResurrectsCommitted() {
+        val gate = SessionHistoryGate(Any())
+        assertTrue(gate.admit(null, "pty"))
+        val lease = gate.acquire("a")!!; lease.close()
+        assertTrue(gate.admit("a", "open"))
+        gate.committed("b"); assertFalse(gate.admit("b", "open"))
     }
     @Test fun deterministicTwoThreadAdmissionHasNoCheckCreateGap() {
         val monitor = Any(); val gate = SessionHistoryGate(monitor)
         val acquired = CountDownLatch(1); val tested = CountDownLatch(1)
-        val t = Thread { val lease = gate.acquire("a", false)!!; acquired.countDown(); assertTrue(tested.await(3, TimeUnit.SECONDS)); lease.close() }
+        val t = Thread { val lease = gate.acquire("a")!!; acquired.countDown(); assertTrue(tested.await(3, TimeUnit.SECONDS)); lease.close() }
         t.start(); assertTrue(acquired.await(3, TimeUnit.SECONDS)); assertFalse(gate.admit("a", "open")); tested.countDown(); t.join()
     }
     @Test fun committedIdCannotReopenButExplicitResidualRetryCanAcquire() {
         val gate = SessionHistoryGate(Any()); gate.committed("a"); assertFalse(gate.admit("a", "open"))
-        gate.acquire("a", false)!!.close()
+        gate.acquire("a")!!.close()
     }
 }
 

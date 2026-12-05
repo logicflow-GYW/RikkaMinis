@@ -552,6 +552,14 @@ class BrowserTabPool(private val context: Context) : ComponentCallbacks2 {
     }
 
     /**
+     * Non-creating: is this context-only (CLI) pool currently working for
+     * [sessionId] with a download still in flight? Used as a history-deletion
+     * guard — a borrow alone is not ownership, an active download is work.
+     */
+    fun hasActiveWorkFor(sessionId: String): Boolean =
+        isContextOnlySession && this.sessionId == sessionId && downloadJobs.isNotEmpty()
+
+    /**
      * [deep-audit-1016 9c] Re-point this pool at [sessionId] *without* loading
      * that session's persisted tab state.
      *

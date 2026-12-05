@@ -83,39 +83,43 @@ class SessionHistoryClock(private val wallStart: Long, private val elapsedStart:
 }
 
 /**
- * The monitor is ChatViewModelStore itself in production. Admission and deletion
- * see the SAME critical section; no read-boolean-then-create window.
- * Owners without a positive exit proof stay protected until process death.
- * This is deliberately a cold-session gate, not a global writer/GC barrier.
+ * Per-session mutual exclusion between "delete this session" and "start using
+ * this session", evaluated in ONE monitor (ChatViewModelStore in production) —
+ * no read-boolean-then-create window.
+ *
+ * Deliberately NOT an ownership ledger: whether a shell/PTY/VM/browser still
+ * exists is answered by that owner's own live map (see [SessionHistoryLive]),
+ * so a released VM or a stopped shell does not freeze its session forever.
+ * Two entries only: the ids being deleted right now, and the ids already
+ * committed in this process (a late reopen must not resurrect a row the DB no
+ * longer has, and must not recreate the owned tree we just removed).
+ *
+ * Not a global writer barrier and not a historical-GC eligibility proof.
  */
 class SessionHistoryGate(private val monitor: Any) {
     private val deleting = mutableSetOf<String>()
     private val deleted = mutableSetOf<String>()
-    private val owners = mutableMapOf<String, String>()
-    private var unknownOwner = false
 
     fun admit(id: String?, kind: String): Boolean = synchronized(monitor) {
-        if (id == null) {
-            if (deleting.isNotEmpty()) return@synchronized false
-            unknownOwner = true
-        } else {
-            if (id in deleting || id in deleted) return@synchronized false
-            owners.putIfAbsent(id, kind)
-        }
-        true
+        // [kind] is used by call sites for readable refusals; the decision is
+        // per sid. An unbound PTY (null) binds only the shared PRoot mount
+        // table, never a minis-sessions/<sid> tree, so it cannot hold a target.
+        id == null || (id !in deleting && id !in deleted)
     }
 
     fun available(id: String): Boolean = synchronized(monitor) { id !in deleting && id !in deleted }
     fun reason(id: String): String? = synchronized(monitor) {
-        when {
-            id in deleting -> "deletion_in_progress"
-            unknownOwner -> "runtime_owner_unknown"
-            else -> owners[id]
-        }
+        if (id in deleting) "deletion_in_progress" else null
     }
 
-    fun acquire(id: String, resident: Boolean): AutoCloseable? = synchronized(monitor) {
-        if (resident || id in deleting || unknownOwner || owners.containsKey(id)) return@synchronized null
+    /**
+     * Only [deleting] refuses a lease. A [deleted] tombstone blocks ADMISSION
+     * (a late reopen must not resurrect the row) but must not block residual
+     * retry: after a committed delete whose file pass failed, re-running the
+     * same explicit id is how the intent converges, and it creates no owner.
+     */
+    fun acquire(id: String): AutoCloseable? = synchronized(monitor) {
+        if (id in deleting) return@synchronized null
         deleting.add(id)
         AutoCloseable { synchronized(monitor) { deleting.remove(id) } }
     }

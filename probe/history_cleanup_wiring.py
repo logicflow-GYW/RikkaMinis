@@ -7,7 +7,7 @@ a=r/'src/android/app/src/main/java/com/rikkaminis/app'
 checks={
  'cli formal dispatch': ('sandbox/offload/SessionsOffloadHandler.kt', ['"candidates" ->', '"delete" -> cmdHistoryDelete', 'sessionHistoryArgumentsProblem', 'currentCallContext()']),
  'transaction final recheck': ('data/db/ChatDao.kt', ['@Transaction\n    suspend fun deleteColdHistory', 'SessionHistoryPolicy.protection(row.metadata()', 'deleteCompactMarkers(id)', 'deleteMessages(id)', 'deleteSession(id)']),
- 'vm shared monitor': ('ui/chat/ChatViewModelStore.kt', ['SessionHistoryGate(this)', 'historyGate.acquire(', 'historyGate.admit(key, "vm_owner")']),
+ 'vm shared monitor': ('ui/chat/ChatViewModelStore.kt', ['SessionHistoryGate(this)', 'historyGate.acquire(', 'historyGate.available(key)']),
  'headless cache admission': ('debug/HeadlessChatRunner.kt', ['historyGate.admit(sessionId, "headless_owner")']),
  'shell admission': ('sandbox/ExecutionCoordinator.kt', ['historyGate.admit(sessionId, "shell_owner")']),
  'pty admission': ('sandbox/TerminalSession.kt', ['historyGate.admit(sessionId, "pty_owner")']),
@@ -15,6 +15,9 @@ checks={
  'recovery admission': ('sandbox/offload/PartialStreamRecovery.kt', ['historyGate.admit(sessionId, "recovery_owner")']),
  'shortcut admission': ('data/repository/WebAppShortcutRepository.kt', ['historyGate.admit(scopeContext, "shortcut_owner")']),
  'rootfs real conflict key': ('sandbox/offload/SessionHistoryAccess.kt', ['runBootTransaction', 'runtimeProtection', 'probeLiveness', 'HeadlessChatRunner.forget', 'ChatViewModelStore.release', 'invalidateStorageSnapshot()']),
+ 'live ownership not ledger': ('sandbox/offload/SessionHistoryAccess.kt', ['hasLiveShell', 'hasLiveTerminal', 'hasActiveWorkFor', 'workerSnapshot()']),
+ 'delegate preflight before db': ('sandbox/offload/SessionHistoryAccess.kt', ['delegate.healthy()', 'file_delegate_unavailable']),
+ 'preflight shares argv': ('sandbox/SessionHistoryFileDelegate.kt', ['fun healthy()', 'run("/bin/busybox true")', 'private fun run(shellCommand: String)']),
  'unconditional prompt': ('ui/chat/ChatPromptAndTools.kt', ['${SessionHistoryPrompt.BULLET}', 'append(base)']),
  'durable phase': ('data/SessionHistoryCleanup.kt', ['it.fd.sync()', 'ATOMIC_MOVE', '"prepared"', '"committed"', 'finally { ports.invalidate() }']),
  'no caller shell delegate': ('sandbox/SessionHistoryFileDelegate.kt', ['PROOT_L2S_DIR', ':/__minis_history', 'ProcessBuilder(argv)', 'files.gone(current)']),

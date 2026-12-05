@@ -1018,6 +1018,14 @@ object ExecutionCoordinator {
      * Uses globalLock to prevent two coroutines from simultaneously creating
      * a shell for the same session (e.g. if the old shell just died).
      */
+    /**
+     * Non-creating: does this session still own a live persistent shell? A
+     * stopped/reaped shell answers false, which is what keeps history cleanup
+     * usable after the user runs a command once. `isBusy` covers the window in
+     * which a command is still in flight on that shell.
+     */
+    fun hasLiveShell(sessionId: String): Boolean = shells[sessionId]?.let { it.isAlive || it.isBusy } == true
+
     private suspend fun getOrCreateShell(sessionId: String): PersistentShell {
         // Fast path: existing alive shell
         val existing = shells[sessionId]
