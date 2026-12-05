@@ -1663,8 +1663,10 @@ Sub-agent routing: sub-agent dispatch is currently DISABLED (runtime.subagentEna
     val rollupBytes = rollupMetrics?.largestBytes ?: 0L
     val rollupFragment = if (memoryOn) memoryRepository?.loadRollupFragment() else null
     markBuild("rollupFragment")
+    val markText = buildMarks.map { it.first + ":" + it.second }.joinToString(" ")
+    AppLogger.info("SystemPromptBuild", "cold-build marks(ms)=$markText")
 
-    val assembled = buildString {
+    return buildString {
         append(base)
         if (skillFragment != null) {
             append("\n\n")
@@ -1737,13 +1739,6 @@ Sub-agent routing: sub-agent dispatch is currently DISABLED (runtime.subagentEna
             append("It is idempotent and leaves source logs unchanged.")
         }
     }
-    markBuild("assemble")
-    val markText = buildMarks.map { it.first + ":" + it.second }.joinToString(" ")
-    AppLogger.info(
-        "SystemPromptBuild",
-        "cold-build marks(ms)=$markText chars=" + assembled.length,
-    )
-    return assembled
 }
 
 // ─── Legacy tool execution methods (kept for compatibility) ───────────
