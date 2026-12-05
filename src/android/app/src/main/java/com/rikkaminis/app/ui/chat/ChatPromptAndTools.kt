@@ -1378,6 +1378,14 @@ internal fun ChatViewModel.envVarsSnapshot(): Map<String, String> =
     }
 
 internal fun ChatViewModel.buildSystemPrompt(): String? {
+    // [memory-hot-path-1205] Cold-start attribution. The frozen prompt lives in
+    // process memory, so the FIRST build after a process restart is the one the
+    // user feels (~1.2 s on this device); every later turn hits the cache. One
+    // line per build names where that time went, so the next investigation does
+    // not have to guess. Cheap: a few nanoTime reads, no I/O.
+    val buildClock = System.nanoTime()
+    val buildMarks = ArrayList<Pair<String, Long>>(10)
+    fun markBuild(label: String) { buildMarks.add(label to (System.nanoTime() - buildClock) / 1_000_000) }
     // Cache-friendly layout: keep `base` byte-stable by stripping out anything
     // that varies per request, then append a "Runtime context" suffix at the
     // very end with all the dynamic bits (date, timezone, locale, configured
@@ -1589,6 +1597,7 @@ Environment variables:
     // very next user turn", which the session-level freeze had already
     // invalidated.
     skillRepository?.reloadFromDisk()
+    markBuild("skills")
     val skillFragment = skillRepository?.skillPromptFragment(activeSessionId)
     // [rework/spawn-agent-as-real-session 2026-11-17] There is exactly ONE
     // sub-agent shape now: a real chat session. `spawn_agent` is the
@@ -1619,11 +1628,13 @@ Sub-agent routing: sub-agent dispatch is currently DISABLED (runtime.subagentEna
     // enabled-MCP disclosure, injected right after the skills fragment.
     mcpRepository?.reloadFromDisk()
     val mcpFragment = mcpRepository?.mcpPromptFragment(activeSessionId)
+    markBuild("mcp")
     // Bundled platform integrations (semantic-memory / github-ops /
     // cloudflare-fullright-ops) with their current capability tier. Injected
     // right after the skills fragment so the model knows what it can do with
     // each platform before it tries anything.
     val integrationFragment = buildIntegrationStatus()
+    markBuild("integration")
     // [T-memory-toggle-gates-injection-and-tools-android] Skip loading
     // GLOBAL.md + recent daily logs entirely when the user has turned
     // memory off for this session. Cheaper (no disk read) and — more
@@ -1633,7 +1644,9 @@ Sub-agent routing: sub-agent dispatch is currently DISABLED (runtime.subagentEna
     // tool surface and SOUL.md is part of identity, both orthogonal
     // to the memory feature.
     val globalMemoryFragment = if (memoryOn) memoryRepository?.loadGlobalMemoryFragment() else null
+    markBuild("global")
     val dailyMemoryFragment = if (memoryOn) memoryRepository?.loadRecentDailyMemoryFragment() else null
+    markBuild("daily")
     // [T6-rollup] Daily log size hint + MEMORY-ROLLUP.md injection.
     // When the largest daily log is large, suggest the agent run
     // memory_rollup to distill stable rules. MEMORY-ROLLUP.md (if it
@@ -1645,9 +1658,13 @@ Sub-agent routing: sub-agent dispatch is currently DISABLED (runtime.subagentEna
     // MEMORY-ROLLUP.md plus every candidate daily log in full — so each
     // system-prompt build paid that walk twice.
     val rollupMetrics = if (memoryOn) memoryRepository?.dailyLogRollupMetrics() else null
+    markBuild("rollupMetrics")
     val rollupSizeHint = rollupMetrics?.summary
     val rollupBytes = rollupMetrics?.largestBytes ?: 0L
     val rollupFragment = if (memoryOn) memoryRepository?.loadRollupFragment() else null
+    markBuild("rollupFragment")
+    val markText = buildMarks.map { it.first + ":" + it.second }.joinToString(" ")
+    AppLogger.info("SystemPromptBuild", "cold-build marks(ms)=$markText")
 
     return buildString {
         append(base)
