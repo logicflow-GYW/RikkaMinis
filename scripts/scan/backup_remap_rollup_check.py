@@ -1705,14 +1705,20 @@ def selftest(root):
         on_rollup(rollup_all),
         mem=sub_once(
             mem,
-            "        return memoryDir.listFiles()",
+            # [crash-1205] The anchor moved in de63e2d7d ("skip reading daily logs
+            # the ledger already settled"): the hint now walks `allFiles`, not a
+            # bare `return memoryDir.listFiles()`. That commit did not touch
+            # scripts/scan, so CI skipped the fixture self-test by mechanism and
+            # this anchor rotted silently until the next scan change exposed it.
+            # The arm only needs "the list the hint walks", so anchor on it.
+            "        val allFiles = memoryDir.listFiles()",
             "        // gate fixture: a second copy of the transient decision\n"
             "        val _legacy = com.rikkaminis.app.workspace.MemoryRollupEngine\n"
             "            .extractEntries(\"\").none { e2 ->\n"
             "                com.rikkaminis.app.workspace.MemoryRollupEngine.classify(e2) !=\n"
             "                    com.rikkaminis.app.workspace.MemoryRollupEngine.RollupClass.TRANSIENT\n"
             "            }\n"
-            "        return memoryDir.listFiles()",
+            "        val allFiles = memoryDir.listFiles()",
         ),
     )
 
