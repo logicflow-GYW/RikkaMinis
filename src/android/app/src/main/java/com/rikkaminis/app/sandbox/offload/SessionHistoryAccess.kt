@@ -7,6 +7,7 @@ import com.rikkaminis.app.data.SessionHistoryCleanup
 import com.rikkaminis.app.data.SessionHistoryMetadata
 import com.rikkaminis.app.data.SessionHistoryPolicy
 import com.rikkaminis.app.data.SessionHistoryReceipts
+import com.rikkaminis.app.data.historyWorkerProtection
 import com.rikkaminis.app.data.repository.ChatRepository
 import com.rikkaminis.app.data.storage.SessionHistoryFiles
 import com.rikkaminis.app.sandbox.ExecutionCoordinator
@@ -57,14 +58,12 @@ internal class SessionHistoryAccess(private val context: Context, private val re
                 ModelExecutionRunDir.probeLiveness(dir, runId) != ModelExecutionRunDir.WorkerLiveness.UNKNOWN &&
                 ModelExecutionRunDir.terminalPresent(dir)
             val meta = TranscriptCommit.readMeta(dir)
-            if (meta == null) {
-                // No meta ⇒ nothing can attribute a transcript write to a chat
-                // session (meta is written before the stream starts). Counted for
-                // the report; it cannot hold a specific session's rows.
+            if (meta == null || !SessionHistoryPolicy.validId(meta.sessionId)) {
+                // Identity writes may fail without stopping the worker. Missing
+                // attribution is UNKNOWN, not proof that no target is owned.
                 if (!quiet) unattributable++
-                continue
             }
-            if (!quiet || !TranscriptCommit.isCommitted(dir)) pending.add(meta.sessionId)
+            historyWorkerProtection(meta?.sessionId, quiet, TranscriptCommit.isCommitted(dir))?.let(pending::add)
         }
         return WorkerSnapshot(pending, unattributable)
     }

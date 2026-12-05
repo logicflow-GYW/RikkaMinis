@@ -71,6 +71,12 @@ object SessionHistoryPolicy {
     }
 }
 
+/** Unknown attribution cannot authorize deletion while a worker may still write. */
+fun historyWorkerProtection(sessionId: String?, quiet: Boolean, committed: Boolean): String? =
+    if (sessionId == null || !SessionHistoryPolicy.validId(sessionId)) {
+        if (quiet) null else "*"
+    } else if (!quiet || !committed) sessionId else null
+
 /** Wall clock cannot broaden an in-flight batch. It is not an external trusted clock. */
 class SessionHistoryClock(private val wallStart: Long, private val elapsedStart: Long) {
     private var lastWall = wallStart

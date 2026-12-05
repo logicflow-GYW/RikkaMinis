@@ -5,6 +5,20 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SessionHistoryUseLeaseTest {
+    @Test fun unattributedWorkerProtectsEverythingUntilItsExitIsKnown() {
+        for (id in listOf(null, "", "broken")) {
+            assertEquals("*", historyWorkerProtection(id, quiet = false, committed = false))
+            assertNull(historyWorkerProtection(id, quiet = true, committed = false))
+        }
+    }
+
+    @Test fun attributedWorkerProtectsOnlyItsSessionUntilCommitAndExit() {
+        val id = "11111111-1111-4111-8111-111111111111"
+        assertEquals(id, historyWorkerProtection(id, quiet = false, committed = true))
+        assertEquals(id, historyWorkerProtection(id, quiet = true, committed = false))
+        assertNull(historyWorkerProtection(id, quiet = true, committed = true))
+    }
+
     @Test fun inFlightUseBlocksDeletionUntilLastUseEndsAndDoubleCloseIsHarmless() {
         val gate = SessionHistoryGate(Any())
         val first = gate.beginUse("a", "shell")!!
