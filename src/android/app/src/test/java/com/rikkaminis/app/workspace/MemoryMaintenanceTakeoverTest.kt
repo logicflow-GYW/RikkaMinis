@@ -37,7 +37,8 @@ class MemoryMaintenanceTakeoverTest {
         val observation = MemoryMaintenanceModel.SourceObservation(name, hash, text.toByteArray().size.toLong(), total, text)
         init { File(mem, name).writeText(text); save() }
         fun base() = MemoryMaintenanceModel.State(aiEnabled = true, primaryEntryId = "p",
-            consentRevision = 3, routeRevision = 4, callsDay = "2026-12-06",
+            consentRevision = 3, routeRevision = 4,
+            callsDay = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date(epoch)),
             pendingSinceMs = epoch - 86_400_000L)
         fun save(s: MemoryMaintenanceModel.State = base()) { state.writeText(MemoryMaintenanceStore.encode(s)) }
         fun split(from: Int = 0, size: Int = 8) = MemoryMaintenanceModel.advanceShard(base(), name, hash, from, total, size)
