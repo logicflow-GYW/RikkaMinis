@@ -1,11 +1,11 @@
-# RikkaMinis 开发日志合并导出（2026-08-03 ～ 2026-12-05）
+# RikkaMinis 开发日志合并导出（2026-08-03 ～ 2026-12-06）
 
 > 📌 **注意**：本文件是 raw dump（归档快照，按时间正序排列）。
 > 按天索引见 **rikkaminis-dev-history-INDEX.md**，精炼时间线见 **RikkaMinis-开发时间线全记录.md**。
 
-- 合并范围：2026-08-03 ～ 2026-12-05，共 123 天
-- 条目总数：3199（按时间戳正序排序，已剔除与 RikkaMinis 应用开发无关的条目）
-- 总字符数：4976343 / 总行数：58059
+- 合并范围：2026-08-03 ～ 2026-12-06，共 124 天
+- 条目总数：3213（按时间戳正序排序，已剔除与 RikkaMinis 应用开发无关的条目）
+- 总字符数：4994128 / 总行数：58267
 
 ---
 
@@ -58052,6 +58052,214 @@ D已唯一send --async：会话***UUID***；已回读其读取TASK-D/ACTIVATION�
 用户要求云端/本地收尾，按暂停主动开发、不擅自合并实验/关服务/改设置执行。正式代码 main/tag=8028eda0，+3746，5 jobs及发布两步骤实查success，GitHub资产14759572B/digest e69807ae…301795；0 PR/issue/milestone，queued/in_progress/waiting/requested/pending各0，4 workflows无schedule。
 已删4条compare ahead0分支（历史实现/历史复核/热路径/label）；保留2条各ahead1旧实验Fastio0134240b、L2S709ef63e，补丁+增量bundle已verify，未合。8 clones(含空bootstrap)→1完整非浅`shared/work/rk-main`，另移除1已合注册worktree；删前全status/ignored/stash/local branch无独有工作，最新审查克隆替换旧浅主副本。work表观1504496581→1005973002B，未当设备释放量。
 所有REPORT/原始CI日志/探针/变异证据/工具链留原位；未删用户聊天/附件/记忆/挂载原件，未动真实L2S backing。415个已知/tmp单测夹具完整删56，359个因故意畸形.l2s-backing在guest隐藏且rm报目录非空，保留不绕guard，名单有落盘。开发档案准备更新至今日，收尾材料`shared/archive/rikkaminis-dev-close-20261205/`。旧实验和残留边界登记backlog §DEV-STAGE-CLOSE-1205，继续开发须从新main重新评估，不因收尾主动扫bug。
+
+<!-- 2026-12-05 18:06:56 -->
+## 12-05 阶段收尾终态（含补做云端构建存储大清理）
+
+最终 main `d920484c8c170a4915818554416016e6adbc5c69`（两次纯docs --no-ff合并，双亲各2）；正式tag仍8028eda0/+3746，源码diff=0，未另dispatch/发布/安装。开发档案3199条/123天/31主题，脱敏独立探针NONE，三套回归过，archive/挂载笔记/worktree/git blob四源相同。云端只main+Fastio0134240b/L2S709ef63e两旧未合实验，0活跃Actions，0 PR/issue/milestone。
+完整23页API盘点2236 artifacts，定向移除>7天旧RikkaMinis-apk 1843份/23809727551B（1842 DELETE成功+1超时续跑已不存在，终态精确ID集合对账）；保留393=117 APK+全部276报告，Release ID/大小/digest不变、run/日志未删。11 caches/6239167877B全删复核0；合计30.0489GB对象大小，非账单承诺。900s命令超时后先看1816条回执和无存活cleaner，再只续38目标，最终无失败。后台无遗留清理进程。
+本地work最终1006033529B（起1504496581，少约498MB表观），仅1完整非浅主克隆rk-main clean且等origin/main；全部原报告/CI/探针/工具链原位留存。临时415夹具只删56、359故意畸形backing不绕guard保留。总台账`shared/archive/rikkaminis-dev-close-20261205/README.md`；最终机器证据evidence/terminal-proof.json；挂载笔记另有阶段收尾md；共享README已加入口。已知边界登记backlog §DEV-STAGE-CLOSE-1205，未动用户数据/记忆/代理/账号/运行设置/配套服务。
+
+<!-- 2026-12-05 19:02:05 -->
+## 12-05 记忆自动维护可读性修复（第 1+2+3 项，分支绿停）
+
+
+用户问「为什么自动维护会失败/阻塞、设计够不够完善、为什么经常看到失败」，我查完后按「1+2+3」施工：原因码补洞 + parked 不再报 failed + 详情列文件名。
+
+**真机现状取证**（`minis-config get memory.maintenanceStatus`）：status=failed / phase=idle / blockedCount=1 / pendingCount=0 / reasonCode=details_withheld / releaseCondition=edit_source_or_local_policy_review / callsToday=1 / lastPublished 12-04 17:22。127 份日报里**只有 `2026-12-04.md`**（33 条 / 42,857 字符）是 `invalid_output`，其余 legacy_covered 或 published。
+
+**根因（代码级推断，链路唯一）**：`Runner:652` 在 `receipt.answer.truncated` 时写 `output_ceiling: …`；`invalid_output` 只有两条写入路径，另一条（validate 拒绝）的 4 个前缀全在白名单里 ⇒ 显示 details_withheld 的必然是 `output_ceiling`。白名单 `MemoryMaintenanceCoordinatorSnapshot.reasonCode` 没有这个前缀。而"经常看到失败"是 `Runner` 空闲分支把 `parkedHashes 命中当前字节` 写成 STATUS_FAILED ⇒ 一次历史失败被每个前台周期重新声明。阻塞是**单源级**，新日报照常处理（`observe()` 排当天，今天 12-05 还没进待处理）。
+
+**改动**（分支 `fix/memory-maint-visibility-1205` @ `3a795a16ab3deb48e759b3f1a9a8afdf18134c2d`，base main `d920484c8`；16 文件 +265/−16）：
+1. 白名单补 `output_ceiling→output_truncated`、`persisted configuration/consent revision changed→consent_or_route_changed`、`SOURCE_STALE:→source_changed`、`SUPERSEDED:→concurrent_write`；未知仍 details_withheld。
+2. 新 `STATUS_PARKED="parked"`；空闲分支写 parked，真失败的当轮仍 failed（park()/退避/unknown 路径未动）。
+3. 详情面板列 `待处理日报：2026-12-04.md（模型输出被截断）`（最多 5 条），新增 3 条文案 ×7 语言（放进 `strings_model_maintenance_ui_1204.xml`）。
+**没做**按钮：对截断形态本地重校验必然同样失败（同一字节、同一 8192 上限），按钮是假希望；真解法是拆批重试，已登记 backlog `§MEMORY-TRUNCATED-BATCH-1205`（P2）。
+
+**证据**：本地 JVM **270 tests OK**（22 类，真实生产源）；新增 `MemoryMaintenanceReasonVisibilityTest` 7 条，逐个驱动**真实** `publishFence` 8 个分支 + RejectReason 全枚举 + `toJson()` 导出路径；6 变异臂各精确红、红集互不相同（M5/M6 是过宽反向臂）。i18n 7 语言 1718 键 CLEAN。CI **#3747 / run47510474486 success**：11,682 PASSED / 行尾 FAILED 0、8 条目标用例逐条 PASSED、scan 122/0（夹具因 scripts/scan 未动机制跳过）、lint 0 Error（19W2I 同基线）、build 21 步 success、publish 两步 skipped。`verify_branch.sh` 唯一 FAIL 是本机 scan.sh exit3 政策拒跑（非门红）。
+
+**设计遗留（已告知用户，未做）**：① 截断无拆批重试；② 注入侧饱和 76/486 条、12264/12288 B、omitted 410，ROLLUP 94 KB 只增不减无淘汰（backlog 已有 push 层容量条目）；③ 无 UI 解除入口（本次只给文件名+原因）。未合 main/未发布/未安装/未删支；报告 `shared/work/mem-maint-visibility-1205/REPORT.md`，变异脚本 `mutate.py`，JVM 装置 `run_jvm.py`。
+
+**手法**：`fetch_logs.py` 下载 job 日志时，GitHub 现在返回**纯文本**（不是 zip），且 jobs/logs 会 302 到 blob storage——带上 GitHub Bearer token 去访问 blob 会 401；必须手动取 Location 再匿名下载。
+
+<!-- 2026-12-05 20:39:18 -->
+## 12-05 记忆维护从「残废」到基础设施：分片 + 注入优先级 + 覆盖诚实（分支绿停）
+
+
+用户判定上一轮只修可读性「没解决问题/残废」，明确标准：**可靠性到能忘掉它 = 基础设施**。先做了破位调查（用户问「会不会破位过大」），发现三件事：①ROLLUP 有 1 个写入者（手动工具在生产走同一循环）但 **8 个读取方**（注入/检索/提示侧候选/版本判定/手动幂等/备份/删除保护/文件列表）——新增归档文件必须同时接备份清单+删除保护+listAllFiles 排除，否则静默丢数据；②机械去重**没有空间**（486 条 8-gram 聚类近重复对 **0**）⇒「486→60 核心集」必须一次模型语义重写，不可自动验证；③增速实测：规则段 19 天 75,561 B ≈ **3,977 B/天**，12,288 B 注入窗口 **约 3.1 天**就被新规则占满，`mem_health` 报「窗口内可达 1 段」。
+
+**用户拍板「按你说的改」= 第一层 + 第二层，第三层（核心集重写/归档文件）不做、不回填。**
+
+分支 `fix/memory-maint-visibility-1205`，两个提交：
+- `3a795a16a`（上一轮可读性：原因码补洞 + STATUS_PARKED + 列出文件名）
+- **`5f9668b43`**（本轮：分片 + 注入 + 覆盖诚实），base `d920484c8`。CI **#3748/run47519690606 success**，head 三源一致。
+
+**① 分片（真修 12-04 park）**：新 `MemoryShardPlan.kt`，按**条目**切 8 条/片（不是字节）；进度按**绝对条目偏移**+**源 hash**（减半不漂、编辑则重来）；截断不再 park → 记录计划 + **丢弃截断 receipt**（不丢的话每轮重放它，实测踩到）→ 下轮发第一片。**分片绝不能宣告整份完成**：`versionDecision` 非末片返回 pending、`withCommit` 只有末片写日期账本、`afterCommit` 非末片写 partial。单条源仍 park（真限制）。分片中的源低于阈值也发（已付费批次的尾巴）。状态文件加 `shards`、Claim 加 `shard*`、VersionCommit 加 `shard*` 且 disposition 白名单加 `sharded`。
+
+**② 注入**：轮转保留（大组不垄断、老组不饿死），组顺序改**最新优先**；选中集仍按文档顺序渲染 ⇒ 提示词前缀仍字节稳定（不破坏缓存）。
+
+**③ 覆盖诚实**：`ledgerDatesWithoutRules()` 统计「有日期无规则」= 真实 **120/126**，经快照 `hot.emptyLedgerDates` 显示在设置页；**判定不变**（不偷偷花钱）。
+
+**真实语料端到端**：真实 `2026-12-04.md`（70,388 B / 31 条）→ 5 次调用（1 次截断 + 4 片）→ 全部 published，日期只在末片进账本。改前是永久 park。
+
+**证据**：本地 **282 tests OK**（23 类）；**8 变异臂全 EXACT**。两条臂首轮 MISS，原因都在**测试网**：S3 端到端夹具缺源记录（未记录的源本来就算 pending）、S6 用「两组合集」比较而轮转对集合对称（只有余数归属不同）——已修测试（补源记录、改用「只容得下 1 条规则的 280 B 容量」判别点），未放宽判据。CI：11,694 PASSED / 行尾 FAILED 0、6 条目标用例逐条 PASSED、scan 122/0（夹具机制跳过）、lint 21 项 0 Error、build 全步 success、publish 两步 skipped。5 道静态门 + i18n 7 语言 1718 键全 CLEAN。
+
+**已知回退风险（重要）**：旧版解析器 `decodeCommit` 对未知 disposition 会 `require` 失败 ⇒ 回退装旧包时含 `sharded` 的版本块会让 ledger 判 unhealthy。回退须先删版本块（有备份）。
+
+**未做**：核心集重写/归档文件（需语义归并 + 接 4 处读方 + 缓存前缀失效）；回填 120 天空标题（约 106 次调用）；规则溯源（`provenanceUnknown 486/486` 未改，新段标题仍是 `batch-<uuid>`）。未合 main/未发布/未安装/未删支。报告 `shared/work/mem-maint-visibility-1205/REPORT.md`，变异 `mutate2.py`，装置 `run_jvm.py`。
+
+<!-- 2026-12-05 22:32:30 -->
+## 12-05 记忆维护闪退 + 升级不自愈（分支绿停 c4adb5fbe）
+
+
+**两个真机缺陷，都是我自己上一轮引入/漏掉的。**
+
+**① 闪退（用户实测点开记忆详情）**：`IllegalFormatConversionException: d != java.lang.String @ Resources.getString`。我把 `n()`（返回 String）喂给 `%1$d`。该行只在计数>0时组合，干净状态走不到 ⇒ Gradle/lint/CI 全看不见，是**组合帧上的运行时崩溃**。修：传 Int。
+
+**新增门** `scripts/scan/string_format_args_check.py`：比对 `stringResource(R.string.x,…)` 实际参数静态类型 vs 资源占位符（%d 要整数、%s 任意、位置化 %2$s 要两参）；识别「取模板再 String.format」不误报；注册进 `test_real_repo` + 夹具臂。回放坏行 → 门红 exit1；修好 → exit0。
+
+**② 装上后没预期行为**：状态确变 parked/output_truncated/120 空标题可见，但 12-04 一动不动。根因：分片只对新截断触发，**旧 park 本身阻止重试**。两道门都要清：park 记录 + 源状态 `versionHash=hash & disposition=invalid_output`（needsAutomaticSend 读作"已决定"）。清一道仍卡（第一版只清 park，症状不变）。
+
+修：`releaseParksSupersededByPolicy()` + `POLICY_VERSION 2→3`。范围极窄：只 output_ceiling 类、旧策略版本、字节未变、确实可分片（>1条）；同时清两道门**并直接落分片计划 entry 0**（升级后第一次调用就是分片，不重发已知被截断的整份）；放在**账本损坏硬停之后**（覆盖不可证时不得重启任何 park）。
+
+**真实状态回放**（真 70,388B/31条 + v2 park 形状）：4 次调用、4 commits、lastShard 31/31，日期只在末片进账本。旧行为 0 次永远。
+
+**顺手修的潜伏缺陷**：`backup_remap_rollup_check` M23 臂锚在 `return memoryDir.listFiles()`，被 `de63e2d7d` 改成 `val allFiles = ...`；该提交未动 scripts/scan ⇒ 夹具按机制跳过 ⇒ 锚点早烂没发现，直到本分支改扫描器才炸。已重锚。
+
+**证据**：本地 289 tests；**14 变异臂全 EXACT**。两臂首轮 MISS 都是**测试网/变异体**问题非生产缺陷：S10 端到端能跑通因为没有测试直接断言释放后的源状态（补 `releasingClearsBOTHgatesOnTheSource`）；S14 第一版变异体只删注释没真移代码 = **无效变异**，重写后精确红。CI **#3752/47529557877 success**：11,701 PASSED/行尾 FAILED 0、本轮7条逐条 PASSED、scan 122/0 且 **ALL 418 CASES PASS**（本次 scripts/scan 有改动 ⇒ 夹具**真跑过** 57/57，非机制跳过）、lint 21项0Error、build 全步、publish 两步 skipped。
+
+**教训**：改 UI 的格式化文案必须跑新门；改状态机语义必须回放**真机那一份状态形状**（我构造的理想状态掩盖了两道门只清一道的 bug）。未合 main/未发布；真机尚未跑过释放逻辑（需装 #3752 产物）。报告 `shared/work/mem-maint-visibility-1205/REPORT-ROUND3.md`。
+
+<!-- 2026-12-05 23:53:55 -->
+## 12-05 记忆自动维护接替修复
+
+用户授权接手多轮累积改动。独立在原分支 `c4adb5fbe` 上复核；设备只读快照显示 `12-04.md` blocked/consent_or_route_changed、pending0、blocked1、callsToday1、lastPublished仍12-04 17:22。根因之一是旧截断回执在 policy migration 释放 park 后立即重放，带过期配置 revision 的 fence 又将源锁回 blocked；另发现 shard progress 越过 parked/unknown、backoff、日预算，二次截断偏移归零/尺寸不减，validator 用整份日志，末片会抹掉早片 partial，且自动调度未接续。
+修复支 `fix/memory-maint-recovery-1205@9f7430af99c438be53bb4369f96c741eb7e9812d`：只迁移由精确旧截断回执证明的未发布答案；保留有效答案授权 fence；补来源级停止优先级、预算退避、精准 slice 校验、绝对偏移缩片与前台续跑、早片 partial 保留、覆盖统计；格式崩溃 scanner 接入常跑扫描块。真实生产 JVM/workspace 测试 310/310；17 变异臂 exact；真实 70,388B/31条日志只读回放 4调用/4提交；CI #3755/run47537430639 同 SHA 全绿，11,722 passed/0 failed，scan 122/0 + ALL 418 fixtures，lint 0 errors/build success，发布步骤 skipped。未合 main/发布/安装/改真实用户数据。设备尚未安装修复，当前 parked 状态未改变；下一步需单独授权安装并验状态。完整材料 `/var/minis/shared/work/memory-maint-takeover-1205/REPORT.md`。
+## 方法教训
+行为反例中在 fake provider 回调里抛出的断言会被生产 `catch Throwable` 当作未知 provider 结果吞掉；测试检查必须放在被测调用边界外，确认反例确实使测试失败。JUnit 预算夹具要按运行时本地/CI时区动态生成 `callsDay`，不可写死日期，否则午夜测试会滚日并改变预算。
+
+## 2026-12-06
+
+<!-- 2026-12-06 00:16:30 -->
+## 12-05 深夜 记忆维护装机后：有执行但没完成（交接中）
+
+
+用户装了本轮构建（`9f7430af9` / CI #3755）后判「似乎完全没区别」。只读复核（`memory.maintenanceStatus`, observed 12-06 00:15）确认**不是没跑**：
+- 12-04（31 条）已发第 0–8 片（partial, 23 接受/4 拒）与 8–16 片（published, 18 接受），**剩 16–31 共 15 条从未发送**；
+- 12-05 整卷 partial（23 接受/2 拒），gene 14；
+- 但快照报 `status=partial / blockedCount=1 / pendingCount=0 / nextDue=null / nextWake=null`，12-04 仍 `blocked`、原因 `consent_or_route_changed`——**「分片已推进」与「源停摆且无待办」互斥**。
+- 注入仍 78 条 / 12,277 B（上限 12,288）、omitted 472 ⇒ 新规则被饱和窗口吃掉，所以「看不出区别」有客观依据，但这是既有 backlog，不是回归。
+
+**首要假设（未证）**：旧截断回执不止一份。迁移只退役「attemptId 与当前源状态相等」的那份；shard 提交换掉 attemptId 后，剩余旧回执被重放 → 栅栏按过期 consent/route revision 拒绝 → 再 park → blocked，且迁移条件已不成立 → 不自愈。候选修法：存在「当前字节的未完成分片进度」时旧截断 park 不得压过它（outcome_unknown 除外），或迁移改为按「截断回执+旧 policyVersion+字节未变+有分片进度」判定。
+
+**取证盲区**：`memory-maintenance.json` 与 receipts 目录都不在沙箱 bind；快照只导出 sources，不导出 shards/parked ⇒ 无法直接看 parkedHashes/attemptId。需 Shizuku 只读、或授权给快照加只读字段、或纯 JVM 复现。
+
+**口径教训**：`published N new rule(s)` 是每次提交一行，分片时同一份日报多行，不能读成整份完成；我上一轮曾拿安装前快照断言「状态未变」，观察必须绑定时间戳。
+
+交接文件：`shared/work/memory-maint-takeover-1205/STATE.md`（权威入口）+ `REPORT-installed.md`；未改任何用户数据/设置/回执，未合 main/发布/安装。
+
+<!-- 2026-12-06 09:03:42 -->
+## 12-06 memory-maint-reconcile-1206 分支完成（CI 绿停）
+
+独立 clone/分支 `fix/memory-maint-reconcile-1206@abe7f3d7db9208a3d26934e77b14986a1ba08931`，base recovery `9f7430af9`。冻结旧生产实现用真实 12-04 只读副本（70388B/31条/hash89ec…e8768）+ ledger 0–8/8–16 + state offset16 + 不同 attemptId 旧整卷 truncated open receipt 实测复现：calls0/blocked1/pending0/offset16/due null；单份 open 即触发，多份非必要。窄修仅 Runner +37/-2、Model +29/-2、TakeoverTest +320：旧 policy truncated whole-source 当前 hash 可拆分且存在相同字节未完成分片时本地退休（unknown/有效旧答案/auth/新 cut/损坏账本的 park 不解除），先 state 持久化再 receipt finish；健康精确 shard commit 恢复缺 offset 且保自适应片宽、旧 policy 释放不回退；终结账本不重开。
+真实生产 JVM/workspace 323/323；一次 foreground signal 从 pending0/blocked1 继续两尾片 16–24/24–31，fake calls2；干净早片 coverage complete，真实早片4 rejected 的形态处理至31仍 partial/rejected4，pending/blocked0。12 个最终代码变异臂全击中，L3 wiring8/8；gate_run 自动匹配0，手选 memory_ui_wiring/outcome_known_chain 两邻门绿，backup门工具SKIP不算通过。CI #3757/run47549792576 success 且完整 head SHA 相同；原日志11735 PASSED/0行尾FAILED，13新用例逐条PASSED，scan122/0 且确有 ALL 418 CASES PASS，lint21=19W2I无Error，build成功，发布两步骤skipped。首次 #3756 仅build因 KSP plugin 2.1.0-1.0.29 解析失败红，未改代码/workflow，同SHA重dispatch全绿。
+未合 main/发布/安装/删分支/真实 provider；未读写真实 state/receipts。报告 `shared/work/memory-maint-reconcile-1206/REPORT.md`，状态 STATE.md，五边可靠性/无重复计费急救 RELIABILITY.md。执行偏差：开场 mem_health.py 内部只读打开了真实 ROLLUP，违反任务禁读（无写入，未用于根因/fixture），报告已披露。DONE 仅本分支，真机待独立授权。push 显式 `--remote github`，source 永不推。
+
+<!-- 2026-12-06 10:17:52 -->
+## 12-06 自动记忆维护下线（分支停 CI 待验，交接给另一会话）
+
+
+用户拍板：砍掉应用内自动维护，只保留聊天里手动 `memory_rollup`。理由是他自己的判据——聊天形态已可替代，定时任务也能做，这套 2,800 行状态机不划算。
+
+分支 `refactor/memory-manual-1206`，HEAD `096a178540f23ab48d828a4dbe9b16127b6f7f27`（基线 main `d920484c8`）。两次提交：
+1. `994679a7b` 拆自动维护：删 10 个 `MemoryMaintenance*` 文件、设置页卡片 + 21×7 文案、`runtime.memoryMaintenance*` 配置、`memory.maintenanceStatus`、MinisApp 触发点与日报钩子、14 个测试 + 3 探针；保留 ROLLUP 解析/注入与 `memory_rollup`。顺手重锚 `backup_remap_rollup_check` 的 M23（该夹具在 main 上就已腐烂，已在干净 d920484c8 复现）。
+2. `096a17854` 补审查发现的四处：①读得懂 12-06 装运构建的 `sharded` 提交与分片字段（只读兼容）；②手动运行能结算遗留 `partial`（`withManualCompletion` 写整卷 published + 账本日期，已有 section 不重复追加，损坏账本返回 LEDGER_DAMAGED）；③`MemoryRollupFileIo` 单锁 + 兄弟临时文件 ATOMIC_MOVE；④去掉工具描述/prompt 里的主动维护引导，删时间日期广播分支与 13 个状态文案。
+
+本地证据：真实源码 89 tests OK；7 变异臂各自精确红；i18n/memory_ui_wiring/enum/backup_remap 门绿 + 两个 selftest 通过（59 arms）。
+
+CI：run #3759 红是 Maven Central 429（reorderable 2.4.0 POM），同 SHA 重派 #3760（run 47596212894）；最后一次观测 lint/scan-gate success，unit-tests/build-apk in_progress，**没有取到最终结论**。未合 main、未发布、未安装。
+
+远端已删三个自动维护分支（204），删前 `format-patch` 归档在 `shared/work/memory-manual-1206/branch-archive/`（含 INDEX.txt 与三个 tip）。交接入口 `shared/work/memory-manual-1206/HANDOFF.md`。
+
+方法教训：先说「13% 有效、87% 死库存」「砍到 350 行就能解决」都说过头——没有自动注入 ≠ 检索不到，代码行数也不是可靠性证据，本轮已在交接里明确纠正。
+
+<!-- 2026-12-06 10:49:50 -->
+## 12-06 真机手动记忆蒸馏实跑（新分支构建）：结算成功，但把整份日报塞进 ROLLUP
+
+
+用户装了 `refactor/memory-manual-1206` 的构建（pid 20382，10:45:27 启动；旧包 pid 32475 在 09:04:31/09:04:45 仍打 `[MemoryMaintenanceHost] published`，10:45 后零行；`memory.maintenanceStatus` = unknown_path）。按用户要求真实调用 `memory_rollup` 一次（非代码阅读、非模拟）。
+
+**验证通过的部分**：遗留 partial 分片（g12/15/16，12-04）不再被跳过，补出 g17 `manual-…` `published`（0 接受 0 拒绝）+ 账本 126→127 含 2026-12-04；`versionsHealthy=true`；7 条记录可解析；无临时文件残留、无运行期错误。一次只结算一份：12-05（g14 partial）仍未结算。
+
+**测到的副作用（用本分支真实 `MemoryRuleProjection` 复算真实文件）**：新追加 `## Rollup 2026-12-04` 段落 **66,572 B / 31 条**，而文件历史 section 最大 7,466 B（≈9 倍），等于把 70,388 B 日报近乎原样复制。31 条全进候选，其中 2 条（900/962 字符）真进 12,288 B 注入窗口 ⇒ 窗口 77→56 条，**23 条短方法论规则被挤出**（CI 结论核原日志、Maven 429 不改代码、--no-ff 父数=2 等）。同日内容存两份（分片短规则 + 整段叙述），全文去重抓不到。
+
+文件 163,595→230,465 B。备份 `shared/work/manual-rollup-live-1206/backup/`，报告同目录 REPORT.md。截至写这条：未回滚、未结算 12-05、未改代码/日报/设置。
+
+**教训**：手动结算触发的是“无 section 就整份追加”的启发式 ⇒ 对「长段叙述型日报」会把注入窗口换成大块原文。第二次运行会再追加 ~38 KB。
+
+<!-- 2026-12-06 10:58:58 -->
+## 12-06 MEMORY-ROLLUP 整理（结构层）+ backlog 登记
+
+
+用户要求把 ROLLUP 当"介于 GLOBAL 与日报之间的蒸馏层"整理：有用留下、没用砍掉。已登记 backlog `§ROLLUP-MANUAL-SECTION-SHAPE-1206`（P2，阈值：文件>300 KB 或注入条目<50 或再跑手动结算即处理；修法=结算只写记录不追加整段 section）。
+
+**整理结果**（生产类复算，非目测）：230,465 → **157,009 B**（−31.9%）；小节 60 → 6；条目 615 → 584；注入窗口 56 条 → **74 条 / 12,283 B**；`versionsHealthy=true`、7 版本记录、账本 127、`covers(2026-12-04)=true`（不会重新蒸馏）。
+
+**砍掉的**：53 个空标题小节（07-31…11-12，0 条内容）+ 2026-12-04 整段（31 条 / 66,574 B，≈日报原文复制，已存档）。
+
+**没砍也砍不动**：584 条规则本体——完全重复 0、近重复(jaccard≥0.8) 0、同主题族(≥3条且≥0.45) 0，即"乱"在外壳不在内容。versions 块 63 KB（43%）是机器审计（quote 证据+hash），不进提示词，属另一容量问题。
+
+**若要全部常驻**：窗口 12,288 B ÷ 均值 ~110 字符 ≈ 100–110 条，需人工从 584 里留 ~100（价值排序，不可逆），未做，等授权。
+
+备份：`shared/work/rollup-clean-1206/`（ORIGINAL-before-run.md = 运行前 163,595 B；pre-clean-1206.md = 整理前 230,465 B；被删内容完整副本）。
+
+<!-- 2026-12-06 11:01:54 -->
+## 12-06 MEMORY-ROLLUP 按重要性排序（584 条全保留）
+
+
+用户明确：**不删，只排序**，按注入顺序把重要的放前面。已执行并验证。
+
+**关键机制（实测）**：注入先按文档分组轮转、再按文档顺序填 12,288 B。整理前 6 个日期组 ⇒ 每组只分到 ~1/6 窗口（208 条的组也只轮到十几条）。改成**单一 `## Rules` 组**后顺序=文档顺序，窗口内容完全可控。
+
+**排序依据**：决策语言（必须/不要/判据/否则；must/never/unless）＋跨领域命中数＋长度健康＋项目状态扣分（CI #/长 sha/已废/本轮）＋**10 领域均衡轮转**（每轮各域取 1 条，再插 1 条通用）。前 80 条领域构成：git/ci 24、test/gate 13、sandbox 10、通用 8、security 6、memory 6、native 4、ui 4、data 3、provider 2。
+
+**结果**：156,882 B（584 条一条未删）；注入窗口 74 → **78 条 / 12,286 B**；窗口首条=排序第 1 名（沙箱 cwd 隔离）。`versionsHealthy=true`、7 版本记录、账本 127、`covers(2026-12-04)=true`。
+
+**后续动作（重要）**：今后每次手动蒸馏会把新 section 追加在文件**末尾** ⇒ 新规则排在 584 条之后、不进窗口；届时跑 `python3 shared/work/rollup-clean-1206/reorder.py` 重新纳入并置顶。若应用 render 重写回日期小节，同样跑它。
+
+顺序清单 `order-manifest.json`（rank/score/原日期/领域/原文），溯源不丢。备份：pre-reorder 157,009 / pre-clean 230,465 / original 163,595。
+
+<!-- 2026-12-06 11:21:14 -->
+## 12-06 建立 rollup-maintenance 技能（默认吸收日报 + 无损排序）
+
+
+按用户拍板落地：ROLLUP 维护改为「技能 + 小脚本」，不恢复应用内自动维护。**用户随后把默认行为从“只排序”改为“默认吸收日报提炼新经验并保留证据，同时保留旧条目原文”**，已同步到 description 与正文。
+
+技能 `/var/minis/skills/rollup-maintenance/`：
+- `SKILL.md`：定位（GLOBAL/ROLLUP/日报三层）、先吸收后排序、语义判断（禁词频打分）、用生产选择器核验、报告挤出明细。
+- `scripts/rollup_guard.py`：`pending`（按版本记录+账本推导待蒸馏日报）、`snapshot`、`stage`（含 `--additions` 证据校验：引文必须在受保护源里）、`check`、`apply`（备份+fsync+os.replace+读回）。
+- `scripts/project.kt`：只调用生产 `MemoryRollupDocument/Identity/Projection` 导出条目与窗口，不重写算法。
+- `scripts/test_guard.py`：16 项离线反例（缺/重 ID、元数据改写、目标漂移、源漂移、陈旧投影、账本损坏、引文缺失、围栏内 `- ` 不误切等）全绿。
+- `evals.json`：6 条，含“只排序”“写日报”“CF 优选”负例。
+
+**实测结论**：本机 584 条、窗口 12,288 B 下，前置 3 条新经验 → 窗口仍 78 条但**挤掉 4 条**旧经验。已写入技能：必须报告新增入窗/被挤出清单，不能只说“新增了 N 条”。
+
+**真实文件未动**：`MEMORY-ROLLUP.md` 仍是 b9442b86…（584 条），集成测试全部在 `shared/work/rollup-maint-skill-1206-setup/integration2/` 副本上完成（apply 成功、sha 3a0be487…、备份齐全）。
+
+**当前待吸收**：2026-12-05（partial）、2026-12-06（无记录）。下次真正维护时处理。
+
+<!-- 2026-12-06 11:49:25 -->
+## 12-06 手动记忆分支合并并发布 +3762（独立核查，无新增产品修改）
+
+用户明确检查有问题处理、无问题合并。云端发现最新修复支fix/memory-manual-review-1206@aea4f13aa，原refactor@096a17854仍2条旧提示词测试红。独立完整网络clone premerge-memory-manual-1206/repo；保留面2094行本轮逐行复核，36个删除文件整patch与前轮已全文审计逐字节相同（原9771行diff SHA f597e247…5205），不假称本轮重读9972行。真实生产源码+装运测试+独立6例175/175；4隔离变异各6例恰1红；真实70388B历史捕获31→32规则、重复byte-identical/provider0。分支CI11500/0、scan122/0+415夹具；本地verify exit1仅全量scan政策exit3，云端补足，four-way10/11既有盲区如实列。
+--no-ff合main16a3dd2aceed07e36d18919a314d062a8d9f6b7b，双亲d920484c8+aea4f13aa恰2，tree4764b3df与绿支相同、diff空。main CI#3762/run47601679194：attempt1 KSP插件解析失败；attempt2 reorderable-android2.4.0 POM明确MavenCentral429（用户再次问“又出问题”）。未改产品/依赖/workflow，同SHA仅rerun-failed，attempt3五job success，11500PASSED/0FAILED，scan122/0+ALL415，Publish与移动tag两步真实success。main/android-latest均16a3dd2ac，正式v1.0.0+3762，APK14683092B，资产2026-12-06T03:44:20Z更新，digest6dc9802b…e4acf4；rolling release published_at为8月初建日期非本次发布时间。
+未安装/下载APK/删分支/改真实记忆设置代理；已知长叙述rollup稀释与32资源告警保持P2台账，不扩重构。完整REPORT、STATE和独立探针/CI原日志在shared/work/premerge-memory-manual-1206/。
+
+<!-- 2026-12-06 13:33:56 -->
+## 12-06 开发阶段再次收尾（分支/本地/云端清理，文档同步中）
+
+用户授权分支、文档和其它必要事务收尾。实时查main/tag=16a3dd2ac，+3762 run47601679194 attempt3五job及Publish两步success；0活跃Actions/PR/issue/milestone。删2条已合远端fix/memory-manual-review-1206、refactor/memory-manual-1206；保Fastio0134240b/L2S709ef63e两个未合实验。三个自动维护旧实现c4adb5fbe/9f7430af9/abe7f3d7d是退役不是合并：bundle+patch归档，并实际导入rk-main refs/archive/close-20261206/逐SHA验证后，移除重复clone4+注册worktree2、纯class编译目录33，保1完整非浅rk-main且clean/main。全部原报告/日志/探针源/真实fixture原位保留。fastio正确拒绝PRoot伪硬链接(零删除)后改用文档指定guest rm维护引用计数，无host绕guard。
+云端按7天边界清12旧APK(161409627B)，删10已删除分支专属缓存(3778405717B)；保2 main缓存、265份现存报告及正式Release资产digest不变；artifacts394→382。work当前表观约1.055GB(清前约1.601GB)，非设备释放量。未改产品/测试/workflow/设置/代理/用户聊天附件记忆/backing；不重启旧自动维护。append backlog §DEV-STAGE-CLOSE-1206 标旧Runner问题退役、按需rollup长叙述和32资源仍P2。总台账shared/archive/rikkaminis-dev-close-20261206/，文档三件套和阶段收尾正在同步，此条不代表已发布文档。
 
 ---
 
