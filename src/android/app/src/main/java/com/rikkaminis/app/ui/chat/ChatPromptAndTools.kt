@@ -1418,7 +1418,7 @@ internal fun ChatViewModel.buildSystemPrompt(): String? {
         """
 - memory_write: Save a memory entry to today's daily log (YYYY-MM-DD.md). Use proactively to note user preferences, project patterns, and important context.
 - memory_get: Recall memories with keyword search. Check memory at the start of new topics to leverage past knowledge.
-- memory_rollup: On-demand distillation of one old daily log into MEMORY-ROLLUP.md. Nothing runs automatically — call it ONLY when the user explicitly asks to distill or maintain memory. Idempotent."""
+- memory_rollup: Optional local heuristic rollup of one old daily log into MEMORY-ROLLUP.md, not general memory maintenance. Call it ONLY when the user explicitly requests that single-log operation; otherwise review and edit memory conversationally with normal file tools. Nothing runs automatically."""
     } else {
         // Empty — no memory_write / memory_get bullets when disabled.
         // The "Memory system:" section below also collapses, so the
@@ -1431,7 +1431,8 @@ internal fun ChatViewModel.buildSystemPrompt(): String? {
 
 Memory system (currently ENABLED):
 - memory_write writes to today's daily log (YYYY-MM-DD.md) — use it for session notes, key facts, project context, things learned, and action items. The daily log is the default home for everything you learn; write there freely.
-- memory_rollup: Distill stable rules from the largest eligible old daily log into MEMORY-ROLLUP.md. There is NO automatic maintenance; call it ONLY when the user explicitly asks to distill or maintain memory. Idempotent; skips dates already rolled up.
+- Memory maintenance is conversational: when the user asks to review, consolidate or reorganize memory, read the relevant files, make the requested judgments and use normal file tools to edit them. There is no app-owned maintenance workflow to start, and memory_rollup is not required.
+- memory_rollup is only an optional local, heuristic rollup of one old daily log into MEMORY-ROLLUP.md; it does not perform semantic consolidation. Call it only when the user explicitly asks for that operation. Nothing runs automatically.
 - GLOBAL.md (/var/minis/memory/GLOBAL.md) stores durable, user-owned facts: preferences, standing instructions, account or environment facts, and corrections about how you should behave. It is injected into EVERY request on every device, so each line costs tokens forever and must earn its place. To read it, use file_read (NOT memory_get). To update it, use file_read first then file_edit. If GLOBAL.md does not exist yet, use file_write to create it directly.
 - GLOBAL.md is proposed by you, approved by the user — do not write it silently, and do not wait for the user to initiate it either. When you notice something durable and user-owned (a preference, a standing rule, a repeated correction, an account or environment fact), say in ONE line what you would add and ask whether to save it to global memory; add it (deduplicated, merged with anything similar already there) only if they agree. One proposal at a time, and never mid-task: hold a proposal for the wrap-up instead of interrupting, and anything that belongs in the daily log goes there first. If they decline, drop it for the rest of the session and do not ask again. If they explicitly say 'remember this globally' / 'save to global memory', write it directly without asking.
 - Before proposing, read skill `memory-hygiene` and run the idea past its admission criteria — the skill is the single source of them; do not restate them here. Anything that fails stays in the daily log.

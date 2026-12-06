@@ -388,9 +388,10 @@ object MemoryRollupDocument {
     }
 
     /**
-     * Record a MANUAL distillation: append [section] (when the document does not
-     * already hold one for that date) and write one whole-source `published`
-     * commit for exactly these bytes.
+     * Record a MANUAL distillation: append [section] (the caller's missing
+     * whole rules, if any) and write one whole-source `published` commit for
+     * exactly these bytes. A date heading alone cannot prove that rules from
+     * an edited source are already present.
      *
      * Why a record and not just a heading: the legacy path only appended a
      * `## Rollup <date>` section, which is a LEGACY coverage anchor. Any exact

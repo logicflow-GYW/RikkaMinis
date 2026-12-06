@@ -104,26 +104,25 @@ class MemoryRollupRunner(
                     return@transaction Outcome.NOTHING_TO_DISTILL
                 }
 
-                val generatedAt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(now())
-                val section = MemoryRollupEngine.buildRollupText(resolvedDate, entries, generatedAt)
-                if (section.isEmpty()) {
-                    Log.i(TAG, "$resolvedDate.md produced an empty rollup section")
-                    return@transaction Outcome.NOTHING_TO_DISTILL
+                // Date coverage says nothing about rules added by a source edit.
+                // Compare the same whole-rule identities used by retrieval/injection,
+                // retaining existing bytes and appending only the missing entries.
+                val existingIds = MemoryRuleProjection.parse(existing).mapTo(hashSetOf()) { it.id }
+                val missingEntries = stableEntries.filter { entry ->
+                    MemoryRuleProjection.parse(MemoryRollupEngine.entryToBullet(entry))
+                        .any { it.id !in existingIds }
                 }
-
-                // A section may already exist (written by a legacy or retired
-                // loop commit). Appending a second one would duplicate the
-                // rules, so only the record is written in that case.
-                val hasSection = MemoryRollupEngine.hasRollupForDate(existing, resolvedDate)
+                val generatedAt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(now())
+                val section = MemoryRollupEngine.buildRollupText(resolvedDate, missingEntries, generatedAt)
                 val next = MemoryRollupDocument.withManualCompletion(
                     existing, resolvedDate, hash, now().time,
-                    section = if (hasSection) null else section,
+                    section = section.takeIf { it.isNotEmpty() },
                 )
                 MemoryRollupFileIo.writeText(rollupFile, next)
                 Log.i(
                     TAG,
                     "rolled up $resolvedDate.md → ${MemoryRollupEngine.ROLLUP_FILE} " +
-                        "(${stableEntries.size}/${entries.size} entries distilled, sectionAdded=${!hasSection})",
+                        "(${missingEntries.size}/${stableEntries.size} stable entries added, sectionAdded=${section.isNotEmpty()})",
                 )
                 Outcome.ROLLED_UP
             }

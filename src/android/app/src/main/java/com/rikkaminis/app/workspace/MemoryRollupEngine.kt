@@ -114,7 +114,11 @@ object MemoryRollupEngine {
         val versions = MemoryRollupDocument.parse(rollupContent).commits
         if (versions.none { fileName in it.sourceHashes } && hasRollupForDate(rollupContent, fileName.removeSuffix(".md"))) return false
         val text = readContent() ?: return false
-        if (!MemoryRollupDocument.versionDecision(rollupContent, fileName, MemoryRuleIdentity.hashOf(text)).maySendAutomatically) return false
+        val decision = MemoryRollupDocument.versionDecision(rollupContent, fileName, MemoryRuleIdentity.hashOf(text))
+        // This is a local, user-requested writer now, not the retired paid-send
+        // policy. Known incomplete records must remain reachable by the default
+        // picker; only completed/legacy coverage or unreadable metadata stops it.
+        if (decision.complete || decision.disposition == "legacy_covered" || decision.disposition == "unknown") return false
         return distillableEntries(extractEntries(text)).isNotEmpty()
     }
 
