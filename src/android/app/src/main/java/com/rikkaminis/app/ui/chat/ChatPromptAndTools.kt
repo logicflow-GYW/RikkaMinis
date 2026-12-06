@@ -1418,7 +1418,7 @@ internal fun ChatViewModel.buildSystemPrompt(): String? {
         """
 - memory_write: Save a memory entry to today's daily log (YYYY-MM-DD.md). Use proactively to note user preferences, project patterns, and important context.
 - memory_get: Recall memories with keyword search. Check memory at the start of new topics to leverage past knowledge.
-- memory_rollup: On-demand memory distillation — run this when daily logs are large to extract stable rules into MEMORY-ROLLUP.md. Idempotent."""
+- memory_rollup: On-demand distillation of one old daily log into MEMORY-ROLLUP.md. Nothing runs automatically — call it ONLY when the user explicitly asks to distill or maintain memory. Idempotent."""
     } else {
         // Empty — no memory_write / memory_get bullets when disabled.
         // The "Memory system:" section below also collapses, so the
@@ -1431,7 +1431,7 @@ internal fun ChatViewModel.buildSystemPrompt(): String? {
 
 Memory system (currently ENABLED):
 - memory_write writes to today's daily log (YYYY-MM-DD.md) — use it for session notes, key facts, project context, things learned, and action items. The daily log is the default home for everything you learn; write there freely.
-- memory_rollup: Distill stable rules from the previous day's daily log into MEMORY-ROLLUP.md. Call this when daily logs are growing large — it surfaces reusable knowledge concisely. Idempotent; skips dates already rolled up.
+- memory_rollup: Distill stable rules from the largest eligible old daily log into MEMORY-ROLLUP.md. There is NO automatic maintenance; call it ONLY when the user explicitly asks to distill or maintain memory. Idempotent; skips dates already rolled up.
 - GLOBAL.md (/var/minis/memory/GLOBAL.md) stores durable, user-owned facts: preferences, standing instructions, account or environment facts, and corrections about how you should behave. It is injected into EVERY request on every device, so each line costs tokens forever and must earn its place. To read it, use file_read (NOT memory_get). To update it, use file_read first then file_edit. If GLOBAL.md does not exist yet, use file_write to create it directly.
 - GLOBAL.md is proposed by you, approved by the user — do not write it silently, and do not wait for the user to initiate it either. When you notice something durable and user-owned (a preference, a standing rule, a repeated correction, an account or environment fact), say in ONE line what you would add and ask whether to save it to global memory; add it (deduplicated, merged with anything similar already there) only if they agree. One proposal at a time, and never mid-task: hold a proposal for the wrap-up instead of interrupting, and anything that belongs in the daily log goes there first. If they decline, drop it for the rest of the session and do not ask again. If they explicitly say 'remember this globally' / 'save to global memory', write it directly without asking.
 - Before proposing, read skill `memory-hygiene` and run the idea past its admission criteria — the skill is the single source of them; do not restate them here. Anything that fails stays in the daily log.
@@ -1723,11 +1723,11 @@ Sub-agent routing: sub-agent dispatch is currently DISABLED (runtime.subagentEna
             append("\n\n")
             append(dailyMemoryFragment)
         }
+        // Factual size only: the retired loop used to be advertised here as a
+        // call to action, which made the model start paid maintenance on its
+        // own. Distillation is now an explicit user request.
         if (rollupSizeHint != null && rollupBytes >= 50_000L) {
-            append("\n\nNote: Daily logs are large ($rollupSizeHint). ")
-            append("memory_rollup selects the largest eligible old log that has not been distilled yet; ")
-            append("call it to surface stable rules without waiting for the calendar to advance. ")
-            append("It is idempotent and leaves source logs unchanged.")
+            append("\n\nDaily logs total $rollupSizeHint; distilled rules live in MEMORY-ROLLUP.md.")
         }
     }
 }

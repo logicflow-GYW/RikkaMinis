@@ -1270,7 +1270,6 @@ class MinisApp : Application(), ImageLoaderFactory {
             override fun onReceive(ctx: Context, intent: Intent) {
                 val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO)
                 when (intent.action) {
-                    Intent.ACTION_TIME_CHANGED, Intent.ACTION_DATE_CHANGED -> Unit
                     Intent.ACTION_TIMEZONE_CHANGED -> scope.launch {
                         try {
                             ExecutionCoordinator.broadcastTimezoneChange()
@@ -1292,8 +1291,6 @@ class MinisApp : Application(), ImageLoaderFactory {
             sandboxSystemReceiver,
             IntentFilter().apply {
                 addAction(Intent.ACTION_TIMEZONE_CHANGED)
-                addAction(Intent.ACTION_TIME_CHANGED)
-                addAction(Intent.ACTION_DATE_CHANGED)
                 addAction(android.net.Proxy.PROXY_CHANGE_ACTION)
             },
         )

@@ -91,7 +91,23 @@ object MemoryRollupDocument {
         val reasons: List<String> = emptyList(),
         /** JSON provenance stays private to the parser, outside [injectableBody]. */
         val provenance: String = "[]",
-    )
+        /**
+         * Which slice of the source this commit distilled.
+         *
+         * READ-ONLY COMPATIBILITY for documents written by the retired
+         * automatic loop (2026-12-05/06): those files carry `sharded` commits
+         * and these fields. Dropping them on the next rewrite would make a
+         * sharded commit read as whole-source coverage. Nothing writes them
+         * any more — the manual path records one whole-source `published`
+         * commit.
+         */
+        val shardSource: String = "",
+        val shardFrom: Int = 0,
+        val shardTo: Int = 0,
+        val shardTotal: Int = 0,
+    ) {
+        val isShard: Boolean get() = shardSource.isNotEmpty() && shardTotal > 0
+    }
 
     data class VersionDecision(
         val disposition: String,
@@ -114,9 +130,18 @@ object MemoryRollupDocument {
         if (!parsed.versionsHealthy) return VersionDecision("unknown")
         val versions = parsed.commits.filter { sourceName in it.sourceHashes }
         val exact = versions.lastOrNull { it.sourceHashes[sourceName] == sourceHash }
-        if (exact != null) return VersionDecision(
-            exact.disposition, sourceHash, exact.attemptId, exact.acceptedCount, exact.rejectedCount,
-        )
+        if (exact != null) {
+            // A shard proves only its slice: reading it as coverage would stop
+            // the source after its first shard (the 12-05 defect). The offset
+            // lived in the retired state file, so a sharded source reads as
+            // pending and the user decides when to distill it again.
+            if (exact.isShard && exact.shardTo < exact.shardTotal) {
+                return VersionDecision("pending", sourceHash, exact.attemptId, exact.acceptedCount, exact.rejectedCount)
+            }
+            return VersionDecision(
+                exact.disposition, sourceHash, exact.attemptId, exact.acceptedCount, exact.rejectedCount,
+            )
+        }
         if (versions.isNotEmpty()) return VersionDecision("pending")
         return VersionDecision(
             if (sourceName.removeSuffix(".md") in parsed.ledgerDates) "legacy_covered" else "pending",
@@ -213,12 +238,21 @@ object MemoryRollupDocument {
         val map = hashes.keys().asSequence().associateWith { hashes.getString(it) }
         require(map.isNotEmpty() && map.values.all { it.isNotBlank() }) { "invalid source versions" }
         val disposition = o.getString("disposition")
-        require(disposition in setOf("published", "checked_no_rules", "partial", "invalid_output", "blocked", "outcome_unknown"))
+        require(
+            disposition in setOf(
+                "published", "checked_no_rules", "partial", "invalid_output",
+                "blocked", "outcome_unknown",
+                // Written only by the retired automatic loop; still readable so
+                // an upgrade does not turn a real ledger into "damaged".
+                "sharded",
+            )
+        )
         return VersionCommit(
             o.getString("attemptId"), o.getLong("generation"), o.getLong("committedAtMs"), map,
             disposition, o.optInt("acceptedCount"), o.optInt("rejectedCount"),
             o.optJSONArray("reasons")?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty(),
             o.optJSONArray("provenance")?.toString() ?: "[]",
+            o.optString("shardSource", ""), o.optInt("shardFrom"), o.optInt("shardTo"), o.optInt("shardTotal"),
         )
     }
 
@@ -227,6 +261,12 @@ object MemoryRollupDocument {
         put("sourceHashes", org.json.JSONObject(c.sourceHashes)); put("disposition", c.disposition)
         put("acceptedCount", c.acceptedCount); put("rejectedCount", c.rejectedCount)
         put("reasons", org.json.JSONArray(c.reasons)); put("provenance", org.json.JSONArray(c.provenance))
+        // Only shard commits carry these; omitting them for whole-source
+        // commits keeps the written format identical to before.
+        if (c.isShard) {
+            put("shardSource", c.shardSource); put("shardFrom", c.shardFrom)
+            put("shardTo", c.shardTo); put("shardTotal", c.shardTotal)
+        }
     }
 
     private fun isLedgerOpen(trimmed: String): Boolean =
@@ -345,5 +385,38 @@ object MemoryRollupDocument {
             p.ledgerDates
         }
         return render(dates, body, p.commits + commit)
+    }
+
+    /**
+     * Record a MANUAL distillation: append [section] (when the document does not
+     * already hold one for that date) and write one whole-source `published`
+     * commit for exactly these bytes.
+     *
+     * Why a record and not just a heading: the legacy path only appended a
+     * `## Rollup <date>` section, which is a LEGACY coverage anchor. Any exact
+     * record already present for that source (a `partial`, `invalid_output` or
+     * `sharded` one left by the retired loop) overrode it — so the next run
+     * neither reported completion nor could prove it had already written the
+     * rules. One honest record removes that ambiguity without a state machine.
+     */
+    fun withManualCompletion(
+        raw: String,
+        dateStr: String,
+        sourceHash: String,
+        nowMs: Long,
+        section: String? = null,
+    ): String {
+        val p = parse(raw)
+        val body = if (section.isNullOrBlank()) p.body else
+            (p.body.trimEnd() + "\n\n" + section.trimEnd()).trim()
+        val generation = (p.commits.maxOfOrNull { it.generation } ?: 0L) + 1
+        val commit = VersionCommit(
+            attemptId = "manual-$dateStr-$nowMs",
+            generation = generation,
+            committedAtMs = nowMs,
+            sourceHashes = mapOf("$dateStr.md" to sourceHash),
+            disposition = "published",
+        )
+        return render((p.ledgerDates + dateStr).distinct(), body, p.commits + commit)
     }
 }

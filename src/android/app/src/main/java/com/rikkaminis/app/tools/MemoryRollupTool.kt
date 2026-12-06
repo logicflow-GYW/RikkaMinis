@@ -21,11 +21,12 @@ object MemoryRollupTool {
     fun agentToolDefinition(): com.rikkaminis.app.data.model.AgentToolDefinition {
         return com.rikkaminis.app.data.model.AgentToolDefinition(
             name = TOOL_NAME,
-            description = "Distill stable rules from the largest eligible old daily log into MEMORY-ROLLUP.md. " +
-                "It selects the largest non-empty YYYY-MM-DD log that has not already been rolled up " +
-                "and contains stable entries; an older missed log remains reachable. " +
+            description = "Distill the largest eligible old daily log into MEMORY-ROLLUP.md. " +
+                "It selects the largest non-empty YYYY-MM-DD log that is not yet covered and " +
+                "contains stable entries; an older missed log remains reachable. " +
                 "A date already rolled up is skipped and source logs are never modified. " +
-                "Call this when daily logs are getting large to surface reusable knowledge.",
+                "Nothing runs automatically: call this ONLY when the user explicitly asks to " +
+                "distill or maintain memory. Do not call it on your own initiative.",
             parameters = emptyMap(),
             required = emptyList(),
             propertyOrdering = emptyList(),
@@ -66,6 +67,8 @@ object MemoryRollupTool {
                     "No eligible daily log found — nothing to roll up" to true
                 MemoryRollupRunner.Outcome.NOTHING_TO_DISTILL ->
                     "The selected log had no distillable stable rules (all entries transient)" to true
+                MemoryRollupRunner.Outcome.LEDGER_DAMAGED ->
+                    "Memory rollup refused: MEMORY-ROLLUP.md has an unreadable version ledger" to false
                 MemoryRollupRunner.Outcome.ERROR ->
                     "Memory rollup failed due to an I/O error" to false
             }

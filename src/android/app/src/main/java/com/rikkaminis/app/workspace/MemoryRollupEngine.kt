@@ -12,8 +12,8 @@ package com.rikkaminis.app.workspace
  * via memory_get, so a classification miss costs nothing more than a missing
  * (or extra) line in the rollup file.
  *
- * Not a scheduler — invoked on-demand by the agent via the memory_rollup tool
- * (or triggered automatically when daily log size exceeds a threshold).
+ * Not a scheduler — invoked on demand via the memory_rollup tool, and only
+ * when the user asks for it: the app has no automatic maintenance.
  *
  * All functions here are pure (no Android, no I/O) so the distillation logic
  * is unit-testable on the JVM. Heuristics are deliberately conservative:
