@@ -2,7 +2,6 @@ package com.rikkaminis.app.data
 
 import android.content.Context
 import android.content.SharedPreferences
-import com.rikkaminis.app.config.PrefsWriteBus
 
 /**
  * [feat/runtime-limits-panel] User-tunable agent runtime limits — the single
@@ -42,63 +41,6 @@ import com.rikkaminis.app.config.PrefsWriteBus
  */
 object AgentRuntimeLimitsPrefs {
     const val PREFS = "minis_runtime_limits_prefs"
-    private const val KEY_MAINT_REVISION_CONSENT = "memoryMaintenanceConsentRevision"
-    private const val KEY_MAINT_REVISION_ROUTE = "memoryMaintenanceRouteRevision"
-    private const val KEY_MAINT_REVISION_SNAPSHOT = "memoryMaintenanceRevisionSnapshot"
-    private const val KEY_MAINT_REVISION_HEALTH = "memoryMaintenanceRevisionHealthy"
-    @Volatile private var maintenanceConfig = MaintenanceConfiguration(false, "", emptyList(), 0, 0, true)
-    @Volatile private var maintenanceRevisionWriteFailed = false
-
-    data class MaintenanceConfiguration(
-        val enabled: Boolean,
-        val primaryEntryId: String,
-        val fallbackEntryIds: List<String>,
-        val consentRevision: Long,
-        val routeRevision: Long,
-        val revisionHealthy: Boolean,
-    )
-
-    fun memoryMaintenanceConfiguration(): MaintenanceConfiguration = maintenanceConfig
-
-    /** Compare with a persisted snapshot, not the volatile cache. All writers
-     * (UI save, config fields/write bus, restore listener, cold prime) converge here.
-     * Internal revision keys never enter ConfigBuiltins/backup/export.
-     */
-    @Synchronized
-    internal fun refreshMaintenanceRevision(p: SharedPreferences) {
-        val enabled = p.getBoolean(KEY_MEMORY_MAINT_AI_ENABLED, MEMORY_MAINT_AI_ENABLED_DEFAULT)
-        val primary = p.getString(KEY_MEMORY_MAINT_PRIMARY_ENTRY_ID, "")?.trim().orEmpty()
-        val fallbacks = p.getString(KEY_MEMORY_MAINT_FALLBACK_IDS, "")?.split(',')
-            ?.map { it.trim() }?.filter { it.isNotEmpty() && it != primary }?.distinct().orEmpty()
-        val snapshot = org.json.JSONObject().put("enabled", enabled).put("primary", primary)
-            .put("fallbacks", org.json.JSONArray(fallbacks)).toString()
-        val previousRaw = p.getString(KEY_MAINT_REVISION_SNAPSHOT, null)
-        val previous = previousRaw?.let { runCatching { org.json.JSONObject(it) }.getOrNull() }
-        val consentChanged = previous != null && previous.optBoolean("enabled") != enabled
-        val routeChanged = previous != null && (previous.optString("primary") != primary ||
-            previous.optJSONArray("fallbacks")?.toString() != org.json.JSONArray(fallbacks).toString())
-        var consent = p.getLong(KEY_MAINT_REVISION_CONSENT, 0)
-        var route = p.getLong(KEY_MAINT_REVISION_ROUTE, 0)
-        var healthy = p.getBoolean(KEY_MAINT_REVISION_HEALTH, true)
-        if (previousRaw != null && previous == null) healthy = false
-        if (consentChanged) consent = Math.addExact(consent, 1)
-        if (routeChanged) route = Math.addExact(route, 1)
-        if (previousRaw != snapshot || maintenanceRevisionWriteFailed || p.getBoolean(KEY_MAINT_REVISION_HEALTH, true) != healthy) {
-            // Publish a closed gate BEFORE notifying a nested prefs listener.
-            maintenanceConfig = MaintenanceConfiguration(enabled, primary, fallbacks, consent, route, false)
-            val ok = p.edit().putString(KEY_MAINT_REVISION_SNAPSHOT, snapshot)
-                .putLong(KEY_MAINT_REVISION_CONSENT, consent).putLong(KEY_MAINT_REVISION_ROUTE, route)
-                .putBoolean(KEY_MAINT_REVISION_HEALTH, healthy).commit()
-            maintenanceRevisionWriteFailed = !ok
-            healthy = healthy && ok
-        }
-        maintenanceConfig = MaintenanceConfiguration(enabled, primary, fallbacks, consent, route, healthy)
-    }
-
-    private val maintenanceWriteSink = PrefsWriteBus.Sink { p, key ->
-        if (key == KEY_MEMORY_MAINT_AI_ENABLED || key == KEY_MEMORY_MAINT_PRIMARY_ENTRY_ID ||
-            key == KEY_MEMORY_MAINT_FALLBACK_IDS) refreshMaintenanceRevision(p)
-    }
 
     // ── Group 1: sessions & dispatch ─────────────────────────────────────
     // (maxConcurrentSessions lives in ConcurrencyPrefs — same panel, kept in
@@ -256,22 +198,6 @@ object AgentRuntimeLimitsPrefs {
     const val MEMORY_LOOKBACK_DAYS_MAX = 180
     const val MEMORY_LOOKBACK_DAYS_DEFAULT = 30
 
-    // ── [memory-maintenance-batch-1203] Automatic daily-log maintenance ───
-    // The maintenance loop has its OWN model choice. It deliberately does not
-    // follow the session chain and does not borrow the compaction pin: memory
-    // content leaving the device is a separate consent from "which model
-    // answers my chat", and a user who pinned a cheap compaction model did not
-    // thereby agree to send their logs there.
-    const val KEY_MEMORY_MAINT_AI_ENABLED = "memoryMaintenanceAiEnabled"
-    const val MEMORY_MAINT_AI_ENABLED_DEFAULT = false
-    const val KEY_MEMORY_MAINT_PRIMARY_ENTRY_ID = "memoryMaintenancePrimaryEntryId"
-    const val MEMORY_MAINT_PRIMARY_DEFAULT = ""
-    // Comma-joined stable entry ids, in the user's chosen order. One string
-    // pref rather than a new ConfigField type: the list is at most a handful of
-    // ids and the backup remap path already handles Str lists.
-    const val KEY_MEMORY_MAINT_FALLBACK_IDS = "memoryMaintenanceFallbackEntryIds"
-    const val MEMORY_MAINT_FALLBACK_DEFAULT = ""
-
     // ── Group 6: media & tool budgets ────────────────────────────────────
     // [feat/chat-tuning-panel-b] Previously hard-coded in ImageBudget /
     // BrowserUseManager / PersistentShell; the literals become the DEFAULTs.
@@ -403,9 +329,6 @@ object AgentRuntimeLimitsPrefs {
     @Volatile private var cachedMemoryRollupKb = MEMORY_ROLLUP_KB_DEFAULT
     @Volatile private var cachedMemorySearchLines = MEMORY_SEARCH_LINES_DEFAULT
     @Volatile private var cachedMemoryLookbackDays = MEMORY_LOOKBACK_DAYS_DEFAULT
-    @Volatile private var cachedMemoryMaintAiEnabled = MEMORY_MAINT_AI_ENABLED_DEFAULT
-    @Volatile private var cachedMemoryMaintPrimary = MEMORY_MAINT_PRIMARY_DEFAULT
-    @Volatile private var cachedMemoryMaintFallbacks = MEMORY_MAINT_FALLBACK_DEFAULT
     @Volatile private var cachedImagePerImageMb = IMAGE_PER_IMAGE_MB_DEFAULT
     @Volatile private var cachedImageTotalMb = IMAGE_TOTAL_MB_DEFAULT
     @Volatile private var cachedImageRequestMb = IMAGE_REQUEST_MB_DEFAULT
@@ -453,7 +376,6 @@ object AgentRuntimeLimitsPrefs {
     /** Capture the app context and warm every cached limit. Call from MinisApp.onCreate. */
     fun prime(context: Context) {
         val p = prefs(context)
-        PrefsWriteBus.register(maintenanceWriteSink)
         if (!listenerRegistered) {
             synchronized(this) {
                 if (!listenerRegistered) {
@@ -474,7 +396,6 @@ object AgentRuntimeLimitsPrefs {
      * one).
      */
     private fun loadFromPreferences(p: SharedPreferences) {
-        refreshMaintenanceRevision(p)
         cachedMaxTurns = p.getInt(KEY_MAX_TURNS, TURNS_DEFAULT).coerceIn(TURNS_MIN, TURNS_MAX)
         cachedMaxProviderAttempts = p.getInt(KEY_MAX_PROVIDER_ATTEMPTS, PROVIDER_ATTEMPTS_DEFAULT)
             .coerceIn(PROVIDER_ATTEMPTS_MIN, PROVIDER_ATTEMPTS_MAX)
@@ -525,11 +446,6 @@ object AgentRuntimeLimitsPrefs {
             .coerceIn(MEMORY_SEARCH_LINES_MIN, MEMORY_SEARCH_LINES_MAX)
         cachedMemoryLookbackDays = p.getInt(KEY_MEMORY_LOOKBACK_DAYS, MEMORY_LOOKBACK_DAYS_DEFAULT)
             .coerceIn(MEMORY_LOOKBACK_DAYS_MIN, MEMORY_LOOKBACK_DAYS_MAX)
-        cachedMemoryMaintAiEnabled = p.getBoolean(KEY_MEMORY_MAINT_AI_ENABLED, MEMORY_MAINT_AI_ENABLED_DEFAULT)
-        cachedMemoryMaintPrimary = p.getString(KEY_MEMORY_MAINT_PRIMARY_ENTRY_ID, MEMORY_MAINT_PRIMARY_DEFAULT)
-            ?.trim().orEmpty()
-        cachedMemoryMaintFallbacks = p.getString(KEY_MEMORY_MAINT_FALLBACK_IDS, MEMORY_MAINT_FALLBACK_DEFAULT)
-            ?.trim().orEmpty()
         cachedImagePerImageMb = p.getInt(KEY_IMAGE_MAX_PER_IMAGE_MB, IMAGE_PER_IMAGE_MB_DEFAULT)
             .coerceIn(IMAGE_PER_IMAGE_MB_MIN, IMAGE_PER_IMAGE_MB_MAX)
         cachedImageTotalMb = p.getInt(KEY_IMAGE_MAX_TOTAL_MB, IMAGE_TOTAL_MB_DEFAULT)
@@ -611,16 +527,6 @@ object AgentRuntimeLimitsPrefs {
     fun memorySearchLines(): Int = cachedMemorySearchLines
     /** How far back memory search looks, in days. */
     fun memoryLookbackDays(): Int = cachedMemoryLookbackDays
-
-    /** Whether the user allowed memory content to leave the device for maintenance. */
-    fun memoryMaintenanceAiEnabled(): Boolean = cachedMemoryMaintAiEnabled
-
-    /** Model entry id the maintenance loop must use; "" = not configured. */
-    fun memoryMaintenancePrimaryEntryId(): String = cachedMemoryMaintPrimary
-
-    /** Fallback model entry ids, in the user's chosen order. */
-    fun memoryMaintenanceFallbackEntryIds(): List<String> =
-        cachedMemoryMaintFallbacks.split(',').map { it.trim() }.filter { it.isNotEmpty() }
 
     // ── Group 6: media & tool budgets [feat/chat-tuning-panel-b] ─────────
     /** Per-image byte ceiling before elision, in MB. */
@@ -706,9 +612,6 @@ object AgentRuntimeLimitsPrefs {
         memoryRollupInjectKb: Int? = null,
         memorySearchLines: Int? = null,
         memoryLookbackDays: Int? = null,
-        memoryMaintenanceAiEnabled: Boolean? = null,
-        memoryMaintenancePrimaryEntryId: String? = null,
-        memoryMaintenanceFallbackEntryIds: List<String>? = null,
         imageMaxPerImageMb: Int? = null,
         imageMaxTotalMb: Int? = null,
         imageMaxRequestMb: Int? = null,
@@ -817,21 +720,6 @@ object AgentRuntimeLimitsPrefs {
             cachedMemoryLookbackDays = it.coerceIn(MEMORY_LOOKBACK_DAYS_MIN, MEMORY_LOOKBACK_DAYS_MAX)
             e.putInt(KEY_MEMORY_LOOKBACK_DAYS, cachedMemoryLookbackDays)
         }
-        memoryMaintenanceAiEnabled?.let {
-            cachedMemoryMaintAiEnabled = it
-            e.putBoolean(KEY_MEMORY_MAINT_AI_ENABLED, cachedMemoryMaintAiEnabled)
-        }
-        memoryMaintenancePrimaryEntryId?.let {
-            cachedMemoryMaintPrimary = it.trim()
-            e.putString(KEY_MEMORY_MAINT_PRIMARY_ENTRY_ID, cachedMemoryMaintPrimary)
-        }
-        memoryMaintenanceFallbackEntryIds?.let {
-            cachedMemoryMaintFallbacks = it.map { id -> id.trim() }
-                .filter { id -> id.isNotEmpty() }
-                .distinct()
-                .joinToString(",")
-            e.putString(KEY_MEMORY_MAINT_FALLBACK_IDS, cachedMemoryMaintFallbacks)
-        }
         imageMaxPerImageMb?.let {
             cachedImagePerImageMb = it.coerceIn(IMAGE_PER_IMAGE_MB_MIN, IMAGE_PER_IMAGE_MB_MAX)
             e.putInt(KEY_IMAGE_MAX_PER_IMAGE_MB, cachedImagePerImageMb)
@@ -895,7 +783,5 @@ object AgentRuntimeLimitsPrefs {
             e.putInt(KEY_HEAVY_GATE_TIMEOUT_SEC, cachedHeavyGateTimeoutSec)
         }
         e.apply()
-        if (memoryMaintenanceAiEnabled != null || memoryMaintenancePrimaryEntryId != null ||
-            memoryMaintenanceFallbackEntryIds != null) refreshMaintenanceRevision(p)
     }
 }

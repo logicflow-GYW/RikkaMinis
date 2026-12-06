@@ -958,31 +958,22 @@ internal suspend fun ChatViewModel.executeConversationHistoryTool(argsJson: Stri
         },
     )
 
-// [T6-rollup] On-demand memory rollup: distills the previous day's daily
-// log into MEMORY-ROLLUP.md. Uses the same memory dir as the repository.
+// [T6-rollup] On-demand memory rollup: distills the largest eligible old
+// daily log into MEMORY-ROLLUP.md. Uses the same memory dir as the repository.
 //
-// [memory-maintenance-batch-1203] Now `suspend`: the rollup shares ONE lock
-// and ONE coverage ledger with the automatic maintenance loop, so a manual
-// call and a scheduled batch can never interleave, and the answer must say
-// which of the loop's states it ended in (completed / queued / waiting /
-// failed) instead of a bare success boolean. The memory switch gate is
-// unchanged and still checked FIRST, before anything touches the disk.
+// This is the ONLY distillation path: the app no longer runs an automatic
+// maintenance loop, so a rollup is a deliberate, user-visible action. The
+// memory switch gate is checked FIRST, before anything touches the disk.
 internal suspend fun ChatViewModel.executeMemoryRollupTool(): ToolExecutionResult {
     val repo = memoryRepository ?: return ToolExecutionResult("Error: Memory not available", false)
     // [fix/da1020-memory-gate-provider-fields] Same gate as memory_write
     // (below): a session with /memory off must not let a rollup call write
     // MEMORY-ROLLUP.md. Covers both dispatch sites (main loop + sub-agent
     // loop) — they share this single wrapper.
-    // Always supply the shared owner, even without app wiring: fail closed rather
-    // than falling through to the legacy writer. The executor checks memory-off FIRST.
-    val maintenance: suspend () -> com.rikkaminis.app.workspace.MemoryMaintenanceRunner.Outcome = {
-        com.rikkaminis.app.workspace.MemoryMaintenanceHost.runManual()
-    }
     return com.rikkaminis.app.ui.chat.executeMemoryRollupTool(
         repo,
         _memoryEnabled.value,
         { record -> _memoryToolRecords.value = _memoryToolRecords.value + record },
-        maintenance,
     )
 }
 

@@ -1,6 +1,6 @@
 package com.rikkaminis.app.data.repository
 
-import com.rikkaminis.app.workspace.MemoryMaintenanceModel
+import com.rikkaminis.app.workspace.MemoryRuleIdentity
 import com.rikkaminis.app.workspace.MemoryRollupDocument
 import java.io.File
 import java.time.LocalDate
@@ -36,7 +36,7 @@ class MemoryDailyLogScanTest {
         at: Long,
     ) = MemoryRollupDocument.VersionCommit(
         UUID.randomUUID().toString(), at, at,
-        mapOf(source to MemoryMaintenanceModel.hashOf(bytes)), disposition,
+        mapOf(source to MemoryRuleIdentity.hashOf(bytes)), disposition,
         acceptedCount = 1, rejectedCount = if (disposition == "partial") 1 else 0,
     )
 

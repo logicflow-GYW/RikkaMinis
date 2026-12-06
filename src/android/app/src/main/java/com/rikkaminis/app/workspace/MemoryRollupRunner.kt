@@ -71,7 +71,7 @@ class MemoryRollupRunner(
             val rollupFile = File(memoryDir, MemoryRollupEngine.ROLLUP_FILE)
             if (rollupFile.exists()) {
                 val existing = rollupFile.readText()
-                val decision = MemoryRollupDocument.versionDecision(existing, logFile.name, MemoryMaintenanceModel.hashOf(logText))
+                val decision = MemoryRollupDocument.versionDecision(existing, logFile.name, MemoryRuleIdentity.hashOf(logText))
                 if (!decision.maySendAutomatically) {
                     Log.i(TAG, "$resolvedDate already handled (${decision.disposition}) — skip")
                     return Outcome.SKIPPED_ALREADY

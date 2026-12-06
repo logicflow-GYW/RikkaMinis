@@ -125,7 +125,7 @@ object MemoryRuleProjection {
 
     /**
      * Undo the writer's continuation indent. B renders a logical newline as
-     * `\n  ` (MemoryMaintenanceModel.renderSection / MemoryRollupEngine
+     * `\n  ` (MemoryRollupEngine
      * .entryToBullet), so a bullet's continuation lines arrive with exactly
      * two extra spaces. Dropping exactly those two restores the logical text —
      * which is what MemoryRuleIdentity hashes — while deeper indentation

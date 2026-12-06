@@ -19,8 +19,9 @@ import kotlinx.coroutines.CancellationException
  * - [com.rikkaminis.app.conversation.CompactOrchestration] — compaction summary
  * - ChatPromptAndTools — session title (auto + manual regenerate share this path)
  * - QuickTestSheet — the provider connection probe (TEXT route)
- * - [com.rikkaminis.app.workspace.MemoryMaintenanceHost] — automatic daily-log
- *   maintenance. Its own source id because it is the only one that can spend
+ * - [com.rikkaminis.app.data.usage.InternalUsageSources.MEMORY_MAINTENANCE] —
+ *   retired automatic daily-log maintenance (2026-12-06). Kept only so old
+ *   ledger rows still render; nothing writes it any more.
  *   without the user sending a message: a user who sees an unexpected cost has
  *   to be able to tell which feature to turn off.
  *

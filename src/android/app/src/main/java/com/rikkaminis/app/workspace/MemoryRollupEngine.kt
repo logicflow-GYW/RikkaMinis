@@ -114,7 +114,7 @@ object MemoryRollupEngine {
         val versions = MemoryRollupDocument.parse(rollupContent).commits
         if (versions.none { fileName in it.sourceHashes } && hasRollupForDate(rollupContent, fileName.removeSuffix(".md"))) return false
         val text = readContent() ?: return false
-        if (!MemoryRollupDocument.versionDecision(rollupContent, fileName, MemoryMaintenanceModel.hashOf(text)).maySendAutomatically) return false
+        if (!MemoryRollupDocument.versionDecision(rollupContent, fileName, MemoryRuleIdentity.hashOf(text)).maySendAutomatically) return false
         return distillableEntries(extractEntries(text)).isNotEmpty()
     }
 
