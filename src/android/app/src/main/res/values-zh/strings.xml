@@ -1806,26 +1806,5 @@
     <string name="runtime_limits_model_service_accept_desc">等待本机模型服务确认接单的最长时间，不含排队、网络响应和模型生成。仅对新请求生效。</string>
     <string name="runtime_limits_seconds_value">%1$d 秒</string>
     <string name="model_service_not_accepted">本地模型服务在 %1$d 秒内未确认接单。请求已停止，请手动重试。</string>
-    <string name="memory_maint_header">自动维护</string>
-    <string name="memory_maint_footer">已写入的日报会分批提炼进 MEMORY-ROLLUP.md。在您开启并选择模型之前，不会发送任何内容。聊天与维护互不阻塞。</string>
-    <string name="memory_maint_ai_title">把日报发送给模型</string>
-    <string name="memory_maint_ai_subtitle">默认关闭。开启即表示同意这批记忆内容离开设备、发送到下方所选的服务商。</string>
-    <string name="memory_maint_primary_title">维护模型</string>
-    <string name="memory_maint_primary_none">未选择</string>
-    <string name="memory_maint_primary_subtitle">仅用于记忆维护，绝不会借用当前会话或压缩模型。</string>
-    <string name="memory_maint_dialog_title">选择维护模型</string>
-    <string name="memory_maint_dialog_clear">未选择维护模型</string>
-    <string name="memory_maint_dialog_clear_subtitle">未选择模型时不发送任何内容</string>
-    <string name="memory_maint_status_title">状态</string>
-    <string name="memory_maint_status_never">没有待处理内容</string>
-    <string name="memory_maint_status_accumulating">等待凑满一批（%1$s）</string>
-    <string name="memory_maint_status_running">正在处理一批</string>
-    <string name="memory_maint_status_published">上次运行发布了 %1$d 条规则</string>
-    <string name="memory_maint_status_published_plain">上次运行已发布规则</string>
-    <string name="memory_maint_status_waiting">等待模型</string>
-    <string name="memory_maint_status_disabled">AI 外发已关闭</string>
-    <string name="memory_maint_status_backoff">失败后退避中（%1$s）</string>
-    <string name="memory_maint_status_failed">上次运行失败（%1$s）</string>
-    <string name="memory_maint_status_budget">今日的调用额度已用完</string>
     <string name="usage_source_memory_maintenance">记忆维护</string>
 </resources>

@@ -88,11 +88,6 @@ class MinisApp : Application(), ImageLoaderFactory {
      */
     val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    /** All execution opportunities merge into the already installed main-process owner. */
-    fun runMemoryMaintenanceIfDue() {
-        com.rikkaminis.app.workspace.MemoryMaintenanceHost.setForeground(isAppForeground())
-    }
-
     /**
      * [T-android-downgrade-compat] Outcome of the pre-Room database check in
      * [onCreate]. Probed here and read in MainActivity so the UI can tell a
@@ -633,17 +628,6 @@ class MinisApp : Application(), ImageLoaderFactory {
         providerRepository = ProviderRepository(this)
         envVarRepository = EnvVarRepository(this)
         memoryRepository = MemoryRepository(java.io.File(filesDir, "minis-global/memory"))
-        // [memory-maintenance-batch-1203] Every daily-log write starts the
-        // loop's wait clock (the cheapest possible registration: it only stamps
-        // "there is pending work since T"). The model call — if any — happens
-        // later, on the maintenance loop's own schedule, never inline here.
-        memoryRepository.onDailyLogWritten = {
-            com.rikkaminis.app.workspace.MemoryMaintenanceHost.noteDailyLogWritten()
-        }
-        // Worker/reporter branches above have already returned. One app-owned runner only.
-        com.rikkaminis.app.workspace.MemoryMaintenanceHost.install(
-            this, applicationScope, memoryRepository, providerRepository, chatRepository.dao,
-        )
 
         webAppShortcutRepository = WebAppShortcutRepository(database.webAppShortcutDao())
 
@@ -1197,8 +1181,6 @@ class MinisApp : Application(), ImageLoaderFactory {
                 }
             }
             override fun onActivityResumed(activity: Activity) {
-                // A real due timer continues while foregrounded; resume merely merges an opportunity.
-                runMemoryMaintenanceIfDue()
                 // T-android-crash-freq-share: if checkAtLaunch flagged a
                 // recent burst, show the share-logs dialog on the first
                 // Activity that resumes. One-shot — clears the pending
@@ -1220,7 +1202,6 @@ class MinisApp : Application(), ImageLoaderFactory {
                 foregroundActivityCount = (foregroundActivityCount - 1).coerceAtLeast(0)
                 if (foregroundActivityCount == 0) {
                     _isAppForegroundFlow.value = false
-                    com.rikkaminis.app.workspace.MemoryMaintenanceHost.setForeground(false)
                     // T-MIUI-FGS-race: app is now fully invisible — stop
                     // initiating new FG-service starts so a background
                     // kill can't race a startForeground deadline.
@@ -1289,11 +1270,7 @@ class MinisApp : Application(), ImageLoaderFactory {
             override fun onReceive(ctx: Context, intent: Intent) {
                 val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO)
                 when (intent.action) {
-                    Intent.ACTION_TIME_CHANGED, Intent.ACTION_DATE_CHANGED -> {
-                        com.rikkaminis.app.workspace.MemoryMaintenanceHost.signal()
-                    }
                     Intent.ACTION_TIMEZONE_CHANGED -> scope.launch {
-                        com.rikkaminis.app.workspace.MemoryMaintenanceHost.signal()
                         try {
                             ExecutionCoordinator.broadcastTimezoneChange()
                         } catch (t: Throwable) {
@@ -1314,8 +1291,6 @@ class MinisApp : Application(), ImageLoaderFactory {
             sandboxSystemReceiver,
             IntentFilter().apply {
                 addAction(Intent.ACTION_TIMEZONE_CHANGED)
-                addAction(Intent.ACTION_TIME_CHANGED)
-                addAction(Intent.ACTION_DATE_CHANGED)
                 addAction(android.net.Proxy.PROXY_CHANGE_ACTION)
             },
         )

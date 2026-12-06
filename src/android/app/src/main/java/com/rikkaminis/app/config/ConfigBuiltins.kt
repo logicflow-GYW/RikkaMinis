@@ -137,18 +137,6 @@ internal object ConfigBuiltins {
                 defaultValue = true,
             )
         )
-        r.register(
-            ReadOnlyField(
-                path = "memory.maintenanceStatus",
-                displayName = "Memory maintenance status",
-                description = "Read-only foreground coordinator snapshot, shared with Settings. No model calls, repairs or configuration changes. Semantic index freshness is separate and unknown.",
-                valueSchema = ConfigSchema.Json,
-                reader = {
-                    ConfigValue.decode(com.rikkaminis.app.workspace.MemoryMaintenanceHost.snapshot().toJson().toString())
-                        ?: ConfigValue.Null
-                },
-            )
-        )
     }
 
     // -- Runtime / agent knobs --
@@ -435,35 +423,6 @@ internal object ConfigBuiltins {
             description = "How many days back recent daily logs are walked for the context injection; memory search itself reads all logs. Default 30.",
             prefs = limits, key = L.KEY_MEMORY_LOOKBACK_DAYS,
             defaultValue = L.MEMORY_LOOKBACK_DAYS_DEFAULT, minValue = L.MEMORY_LOOKBACK_DAYS_MIN, maxValue = L.MEMORY_LOOKBACK_DAYS_MAX,
-        ))
-        // [memory-maintenance-batch-1203] Automatic daily-log maintenance.
-        // Registered here (not only in the Settings screen) so the in-app
-        // backup carries the user's model choice and `minis-config` can inspect
-        // it. The fallback list is a comma-joined id string: the backup remap
-        // path already rewrites id lists carried as Str, so a restore onto
-        // another install cannot leave a dangling maintenance model.
-        r.register(PrefsBoolField(
-            path = "runtime.memoryMaintenanceAiEnabled",
-            displayName = "Memory: send daily logs to a model",
-            description = "Allow the automatic maintenance loop to send daily-log content to the selected provider. Off by default — turning it on is the explicit consent that memory content leaves the device.",
-            prefs = limits, key = L.KEY_MEMORY_MAINT_AI_ENABLED,
-            defaultValue = L.MEMORY_MAINT_AI_ENABLED_DEFAULT,
-        ))
-        r.register(PrefsStringField(
-            path = "runtime.memoryMaintenancePrimaryEntryId",
-            displayName = "Memory: maintenance model entry id",
-            description = "Model entry used for automatic daily-log maintenance. Empty = not configured (the loop waits instead of borrowing the session or compaction model).",
-            prefs = limits, key = L.KEY_MEMORY_MAINT_PRIMARY_ENTRY_ID,
-            defaultValue = L.MEMORY_MAINT_PRIMARY_DEFAULT,
-            maxLength = 128,
-        ))
-        r.register(PrefsStringField(
-            path = "runtime.memoryMaintenanceFallbackEntryIds",
-            displayName = "Memory: maintenance fallback entry ids",
-            description = "Comma-separated model entry ids tried in order when the maintenance primary reports a transferable error (rate limit / server / model missing).",
-            prefs = limits, key = L.KEY_MEMORY_MAINT_FALLBACK_IDS,
-            defaultValue = L.MEMORY_MAINT_FALLBACK_DEFAULT,
-            maxLength = 512,
         ))
         // ── [feat/chat-tuning-panel-b] Group 6: media & tool budgets ──────
         r.register(PrefsIntField(

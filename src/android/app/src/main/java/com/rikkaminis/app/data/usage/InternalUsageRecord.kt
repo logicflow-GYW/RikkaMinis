@@ -93,7 +93,8 @@ object InternalUsageSources {
     const val QUICK_TEST = "quick_test"
 
     /**
-     * [memory-maintenance-batch-1203] Automatic daily-log maintenance.
+     * [memory-maintenance-batch-1203, retired 2026-12-06] Automatic daily-log
+     * maintenance. Nothing writes this source any more; historical rows keep it.
      *
      * Its own source rather than folding into COMPACT: the two spend on
      * different things (a compaction summary is paid for to continue a

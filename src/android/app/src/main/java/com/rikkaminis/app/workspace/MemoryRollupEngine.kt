@@ -12,8 +12,8 @@ package com.rikkaminis.app.workspace
  * via memory_get, so a classification miss costs nothing more than a missing
  * (or extra) line in the rollup file.
  *
- * Not a scheduler — invoked on-demand by the agent via the memory_rollup tool
- * (or triggered automatically when daily log size exceeds a threshold).
+ * Not a scheduler — invoked on demand via the memory_rollup tool, and only
+ * when the user asks for it: the app has no automatic maintenance.
  *
  * All functions here are pure (no Android, no I/O) so the distillation logic
  * is unit-testable on the JVM. Heuristics are deliberately conservative:
@@ -114,7 +114,11 @@ object MemoryRollupEngine {
         val versions = MemoryRollupDocument.parse(rollupContent).commits
         if (versions.none { fileName in it.sourceHashes } && hasRollupForDate(rollupContent, fileName.removeSuffix(".md"))) return false
         val text = readContent() ?: return false
-        if (!MemoryRollupDocument.versionDecision(rollupContent, fileName, MemoryMaintenanceModel.hashOf(text)).maySendAutomatically) return false
+        val decision = MemoryRollupDocument.versionDecision(rollupContent, fileName, MemoryRuleIdentity.hashOf(text))
+        // This is a local, user-requested writer now, not the retired paid-send
+        // policy. Known incomplete records must remain reachable by the default
+        // picker; only completed/legacy coverage or unreadable metadata stops it.
+        if (decision.complete || decision.disposition == "legacy_covered" || decision.disposition == "unknown") return false
         return distillableEntries(extractEntries(text)).isNotEmpty()
     }
 

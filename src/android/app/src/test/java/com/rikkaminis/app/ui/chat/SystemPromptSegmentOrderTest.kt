@@ -254,7 +254,9 @@ class SystemPromptSegmentOrderTest {
         // `rollupSizeHint != null` alone survives the append being emptied out
         // (`if (rollupSizeHint != null) { }`), which is the one edit that turns
         // the hint off while every assertion still passes.
-        val hint = body.indexOf("Note: Daily logs are large")
+        // Interpolation anchors the actual emitted statistic, independent of
+        // its wording; the retired proactive-maintenance advice is not a contract.
+        val hint = body.indexOf("\$rollupSizeHint")
         assertTrue(
             "the rollup size hint is not APPENDED in buildSystemPrompt — the guard " +
                 "may still be there while its body emits nothing",
@@ -321,7 +323,7 @@ class SystemPromptSegmentOrderTest {
         // own bytes (which move only when the log sizes cross a threshold) are
         // not dragged by it. Production order: daily fragment, then the hint.
         val daily = body.indexOf("append(dailyMemoryFragment)")
-        val hint = body.indexOf("append(\"\\n\\nNote: Daily logs are large (")
+        val hint = body.indexOf("\$rollupSizeHint")
         assertTrue("the daily fragment is not appended in buildSystemPrompt", daily >= 0)
         assertTrue("the rollup size hint is not appended in buildSystemPrompt", hint >= 0)
         assertTrue(
@@ -466,6 +468,24 @@ class SystemPromptSegmentOrderTest {
                 "reference leaves them unread in the very turn that needs them",
             line.contains("read skill", ignoreCase = true),
         )
+    }
+
+    @Test
+    fun memoryMaintenanceCanBeHandledDirectlyInConversation() {
+        val sec = rawLiteralAfter("val memorySystemSection = if (memoryOn) {")
+        val line = sec.lines().single { it.startsWith("- Memory maintenance is conversational:") }
+        assertTrue("conversational review must use real file reads and edits",
+            line.contains("read the relevant files") && line.contains("normal file tools to edit"))
+        assertTrue("memory_rollup must not be presented as the maintenance workflow",
+            line.contains("memory_rollup is not required"))
+        val tool = stripComments(readRepoFile("src/main/java/com/rikkaminis/app/tools/MemoryRollupTool.kt"))
+        assertTrue("tool schema must distinguish local heuristics from semantic consolidation",
+            tool.contains("not semantic consolidation or general memory maintenance"))
+        assertTrue("a general request to maintain memory must not select the single-log tool",
+            tool.contains("single-log rollup") && !tool.contains("distill or maintain memory"))
+        val emitted = buildStringBody()
+        assertTrue("large-log statistics must not invite unsolicited maintenance",
+            !emitted.contains("call it to surface stable rules"))
     }
 
     /**

@@ -276,7 +276,7 @@ class MemoryRepository(
                     file.name in exactNames -> {
                         val decision = com.rikkaminis.app.workspace.MemoryRollupDocument.versionDecision(
                             rollupContent, file.name,
-                            com.rikkaminis.app.workspace.MemoryMaintenanceModel.hashOf(bytes),
+                            com.rikkaminis.app.workspace.MemoryRuleIdentity.hashOf(bytes),
                         )
                         !decision.complete && decision.disposition != "legacy_covered"
                     }
@@ -305,18 +305,6 @@ class MemoryRepository(
     // -- memory_write --
 
     /**
-     * [memory-maintenance-batch-1203] Called after a daily log was appended to.
-     *
-     * The contract is deliberately minimal: this hook only REGISTERS that a
-     * log changed (a cheap local bookkeeping write). It must not call a model
-     * and must not read the whole corpus — the automatic maintenance loop does
-     * that later, when a batch is due. Wired by the app (see MinisApp); null in
-     * tests and in any process without maintenance wiring.
-     */
-    @Volatile
-    var onDailyLogWritten: ((String) -> Unit)? = null
-
-    /**
      * Append a timestamped entry to today's daily log.
      * New entries are prepended (newest first).
      * Returns a success/error message string.
@@ -341,11 +329,6 @@ class MemoryRepository(
         return try {
             file.appendText(entry)
             Log.i(TAG, "Memory written to $fileName (${content.length} chars)")
-            // Cheap local registration only — never a model call from a write.
-            // A throw here must not turn a successful write into an error, so
-            // the hook is guarded: the loop's next scan re-observes the file
-            // anyway, this only starts its wait clock sooner.
-            runCatching { onDailyLogWritten?.invoke(fileName) }
             "Memory saved to $fileName (${content.length} chars)"
         } catch (e: Exception) {
             Log.e(TAG, "Failed to write memory", e)

@@ -3381,37 +3381,9 @@ internal fun remapDefaultsIds(
     localGroupIds: Set<String> = emptySet(),
     localEntryIds: Set<String> = emptySet(),
 ): FieldIdRemap {
-    // [memory-maintenance-batch-1203] The maintenance fallback list is ONE
-    // comma-joined string pref holding several entry ids. It cannot ride the
-    // single-id arm below (the whole joined string would be looked up as one
-    // id, miss, and be reported as unmapped — a restore would then drop every
-    // fallback). Remap each segment through the same entryIdMap and keep the
-    // user's order; an unresolvable segment is dropped and reported, so a
-    // second import can never introduce a dangling maintenance model.
-    if (path == "runtime.memoryMaintenanceFallbackEntryIds" && value is ConfigValue.Str) {
-        val segments = value.value.split(',').map { it.trim() }.filter { it.isNotEmpty() }
-        if (segments.isEmpty()) return FieldIdRemap(value)
-        val kept = ArrayList<String>(segments.size)
-        val unmapped = ArrayList<String>(0)
-        for (id in segments) {
-            val resolved = entryIdMap[id] ?: id.takeIf { it in localEntryIds }
-            if (resolved == null) unmapped.add(id) else kept.add(resolved)
-        }
-        return when {
-            unmapped.isEmpty() && kept == segments -> FieldIdRemap(value)
-            kept.isEmpty() -> FieldIdRemap(value = null, unmapped = unmapped)
-            else -> FieldIdRemap(ConfigValue.Str(kept.joinToString(",")), unmapped)
-        }
-    }
     val map = when (path) {
         "defaults.primaryGroup", "defaults.subGroup", "defaults.voiceInputGroup", "defaults.voiceOutputGroup", "defaults.agentLoopGroups" -> groupIdMap
         "defaults.agentLoopEntries", "runtime.compactModelEntryId" -> entryIdMap
-        // [memory-maintenance-batch-1203] The maintenance primary is a single
-        // entry id with the same dangling-reference failure mode as the
-        // compaction pin: a restore onto another install would otherwise point
-        // the loop at a uuid that does not exist there, and the loop would sit
-        // in `waiting-model` with no explanation.
-        "runtime.memoryMaintenancePrimaryEntryId" -> entryIdMap
         else -> return FieldIdRemap(value)
     }
     // [FIX-R3-D / F-02] Which ids this field's writer would still accept
@@ -3419,7 +3391,6 @@ internal fun remapDefaultsIds(
     // an empty map no longer means "the value is fine as-is" (see the KDoc).
     val localIds = when (path) {
         "defaults.agentLoopEntries", "runtime.compactModelEntryId",
-        "runtime.memoryMaintenancePrimaryEntryId",
         -> localEntryIds
         else -> localGroupIds
     }

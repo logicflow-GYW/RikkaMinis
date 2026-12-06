@@ -958,31 +958,22 @@ internal suspend fun ChatViewModel.executeConversationHistoryTool(argsJson: Stri
         },
     )
 
-// [T6-rollup] On-demand memory rollup: distills the previous day's daily
-// log into MEMORY-ROLLUP.md. Uses the same memory dir as the repository.
+// [T6-rollup] On-demand memory rollup: distills the largest eligible old
+// daily log into MEMORY-ROLLUP.md. Uses the same memory dir as the repository.
 //
-// [memory-maintenance-batch-1203] Now `suspend`: the rollup shares ONE lock
-// and ONE coverage ledger with the automatic maintenance loop, so a manual
-// call and a scheduled batch can never interleave, and the answer must say
-// which of the loop's states it ended in (completed / queued / waiting /
-// failed) instead of a bare success boolean. The memory switch gate is
-// unchanged and still checked FIRST, before anything touches the disk.
+// This is the ONLY distillation path: the app no longer runs an automatic
+// maintenance loop, so a rollup is a deliberate, user-visible action. The
+// memory switch gate is checked FIRST, before anything touches the disk.
 internal suspend fun ChatViewModel.executeMemoryRollupTool(): ToolExecutionResult {
     val repo = memoryRepository ?: return ToolExecutionResult("Error: Memory not available", false)
     // [fix/da1020-memory-gate-provider-fields] Same gate as memory_write
     // (below): a session with /memory off must not let a rollup call write
     // MEMORY-ROLLUP.md. Covers both dispatch sites (main loop + sub-agent
     // loop) — they share this single wrapper.
-    // Always supply the shared owner, even without app wiring: fail closed rather
-    // than falling through to the legacy writer. The executor checks memory-off FIRST.
-    val maintenance: suspend () -> com.rikkaminis.app.workspace.MemoryMaintenanceRunner.Outcome = {
-        com.rikkaminis.app.workspace.MemoryMaintenanceHost.runManual()
-    }
     return com.rikkaminis.app.ui.chat.executeMemoryRollupTool(
         repo,
         _memoryEnabled.value,
         { record -> _memoryToolRecords.value = _memoryToolRecords.value + record },
-        maintenance,
     )
 }
 
@@ -1427,7 +1418,7 @@ internal fun ChatViewModel.buildSystemPrompt(): String? {
         """
 - memory_write: Save a memory entry to today's daily log (YYYY-MM-DD.md). Use proactively to note user preferences, project patterns, and important context.
 - memory_get: Recall memories with keyword search. Check memory at the start of new topics to leverage past knowledge.
-- memory_rollup: On-demand memory distillation — run this when daily logs are large to extract stable rules into MEMORY-ROLLUP.md. Idempotent."""
+- memory_rollup: Optional local heuristic rollup of one old daily log into MEMORY-ROLLUP.md, not general memory maintenance. Call it ONLY when the user explicitly requests that single-log operation; otherwise review and edit memory conversationally with normal file tools. Nothing runs automatically."""
     } else {
         // Empty — no memory_write / memory_get bullets when disabled.
         // The "Memory system:" section below also collapses, so the
@@ -1440,7 +1431,8 @@ internal fun ChatViewModel.buildSystemPrompt(): String? {
 
 Memory system (currently ENABLED):
 - memory_write writes to today's daily log (YYYY-MM-DD.md) — use it for session notes, key facts, project context, things learned, and action items. The daily log is the default home for everything you learn; write there freely.
-- memory_rollup: Distill stable rules from the previous day's daily log into MEMORY-ROLLUP.md. Call this when daily logs are growing large — it surfaces reusable knowledge concisely. Idempotent; skips dates already rolled up.
+- Memory maintenance is conversational: when the user asks to review, consolidate or reorganize memory, read the relevant files, make the requested judgments and use normal file tools to edit them. There is no app-owned maintenance workflow to start, and memory_rollup is not required.
+- memory_rollup is only an optional local, heuristic rollup of one old daily log into MEMORY-ROLLUP.md; it does not perform semantic consolidation. Call it only when the user explicitly asks for that operation. Nothing runs automatically.
 - GLOBAL.md (/var/minis/memory/GLOBAL.md) stores durable, user-owned facts: preferences, standing instructions, account or environment facts, and corrections about how you should behave. It is injected into EVERY request on every device, so each line costs tokens forever and must earn its place. To read it, use file_read (NOT memory_get). To update it, use file_read first then file_edit. If GLOBAL.md does not exist yet, use file_write to create it directly.
 - GLOBAL.md is proposed by you, approved by the user — do not write it silently, and do not wait for the user to initiate it either. When you notice something durable and user-owned (a preference, a standing rule, a repeated correction, an account or environment fact), say in ONE line what you would add and ask whether to save it to global memory; add it (deduplicated, merged with anything similar already there) only if they agree. One proposal at a time, and never mid-task: hold a proposal for the wrap-up instead of interrupting, and anything that belongs in the daily log goes there first. If they decline, drop it for the rest of the session and do not ask again. If they explicitly say 'remember this globally' / 'save to global memory', write it directly without asking.
 - Before proposing, read skill `memory-hygiene` and run the idea past its admission criteria — the skill is the single source of them; do not restate them here. Anything that fails stays in the daily log.
@@ -1732,11 +1724,11 @@ Sub-agent routing: sub-agent dispatch is currently DISABLED (runtime.subagentEna
             append("\n\n")
             append(dailyMemoryFragment)
         }
+        // Factual size only: the retired loop used to be advertised here as a
+        // call to action, which made the model start paid maintenance on its
+        // own. Distillation is now an explicit user request.
         if (rollupSizeHint != null && rollupBytes >= 50_000L) {
-            append("\n\nNote: Daily logs are large ($rollupSizeHint). ")
-            append("memory_rollup selects the largest eligible old log that has not been distilled yet; ")
-            append("call it to surface stable rules without waiting for the calendar to advance. ")
-            append("It is idempotent and leaves source logs unchanged.")
+            append("\n\nDaily logs total $rollupSizeHint; distilled rules live in MEMORY-ROLLUP.md.")
         }
     }
 }
