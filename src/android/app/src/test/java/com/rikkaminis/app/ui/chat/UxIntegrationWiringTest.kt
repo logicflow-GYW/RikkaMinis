@@ -358,7 +358,9 @@ class UxIntegrationWiringTest {
         }
         val settings = source("ui/settings/AppearanceScreen.kt")
         assertTrue(settings.contains("footer = stringResource(R.string.appearance_tool_fold_footer)"))
-        assertTrue(settings.contains("title = stringResource(R.string.appearance_tool_fold_title)"))
+        assertTrue(settings.contains("title = stringResource(R.string.appearance_tool_process_panel)"))
+        assertTrue(settings.contains("title = stringResource(R.string.appearance_tool_process_folded)"))
+        assertTrue(settings.contains("title = stringResource(R.string.appearance_tool_process_expanded)"))
         val config = source("config/ConfigBuiltins.kt")
         assertTrue(config.contains("path = \"chat.toolProcessDisplay\""))
         assertTrue(config.contains("panel shows the process drawer"))
