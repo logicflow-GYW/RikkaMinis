@@ -81,7 +81,7 @@ import com.rikkaminis.app.ui.components.MinisMenuDivider
 import com.rikkaminis.app.ui.components.LocalGlassBackdrop
 import com.rikkaminis.app.ui.components.rememberGlassBackdrop
 import com.rikkaminis.app.data.ChatTuningPrefs
-import com.rikkaminis.app.ui.settings.readToolFoldEnabled
+import com.rikkaminis.app.ui.settings.readProcessDisplay
 import com.rikkaminis.app.ui.settings.rememberChatTuning
 import androidx.compose.material3.TextButton
 import androidx.compose.ui.window.Dialog
@@ -106,6 +106,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -1737,7 +1738,7 @@ fun ChatScreen(
     var showChatTitlePill by remember { mutableStateOf(appearancePrefs.getBoolean(com.rikkaminis.app.ui.settings.KEY_SHOW_CHAT_TITLE, true)) }
     // [ux-1125] Keep the live preference at screen scope so a switch flip or
     // config restore also reaches messages that are already composed.
-    var processFoldEnabled by remember { mutableStateOf(readToolFoldEnabled(appearancePrefs)) }
+    var processDisplay by remember { mutableStateOf(readProcessDisplay(appearancePrefs)) }
     // T-chat-title-pill-edit: state for the in-chat edit-title sheet (the
     // exact same SessionEditSheet hosted by the session list home screen,
     // reused via `internal` visibility — no duplicate UI). Populated by an
@@ -1751,14 +1752,16 @@ fun ChatScreen(
                 com.rikkaminis.app.ui.settings.KEY_TOOL_PREVIEW -> toolPreviewEnabled = sp.getBoolean(key, false)
                 com.rikkaminis.app.ui.settings.KEY_TOOL_STATUS_BAR -> toolStatusBarEnabled = sp.getBoolean(key, true)
                 com.rikkaminis.app.ui.settings.KEY_SHOW_CHAT_TITLE -> showChatTitlePill = sp.getBoolean(key, true)
+                com.rikkaminis.app.ui.settings.KEY_TOOL_PROCESS_DISPLAY,
                 com.rikkaminis.app.ui.settings.KEY_TOOL_FOLD_ENABLED ->
-                    processFoldEnabled = readToolFoldEnabled(sp)
+                    processDisplay = readProcessDisplay(sp)
             }
         }
         appearancePrefs.registerOnSharedPreferenceChangeListener(listener)
         onDispose { appearancePrefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
     val markdownFontScale = com.rikkaminis.app.ui.settings.fontScaleForLevel(messageFontLevel)
+    val panelMode = processDisplay == ProcessDisplay.PANEL
     val chatInputFontScale = com.rikkaminis.app.ui.settings.fontScaleForLevel(chatInputLevel)
 
     var previewUrl by remember { mutableStateOf<String?>(null) }
@@ -1916,6 +1919,7 @@ fun ChatScreen(
     // 覆盖层、以及未经本处处理的其他宿主，关闭后仍可能弹回键盘；
     // pendingNonTextSelection 是 model picker 块内的子对话框，picker 一开本守卫已生效。
     var processMessageId by remember(viewModel) { mutableStateOf<String?>(null) }
+    var collapseAllEpoch by rememberSaveable(viewModel) { mutableIntStateOf(0) }
     val selectedToolDetailId by viewModel.selectedToolDetailId.collectAsState()
     val pendingOffloadRequest by OffloadPermissionManager.pendingRequest.collectAsState()
     val anyOverlayOpen = showModelPicker || showThinkingLevelSheet ||
@@ -3239,18 +3243,18 @@ fun ChatScreen(
                 val mergedMessages = remember(messages, streamingById) {
                     viewModel.currentChatRenderSnapshot().messages
                 }
-                val legacyToolBlocks = remember(mergedMessages, processFoldEnabled) {
-                    if (processFoldEnabled) emptyList()
+                val legacyToolBlocks = remember(mergedMessages, processDisplay) {
+                    if (panelMode) emptyList()
                     else mergedMessages.asSequence().filter { it.role == "assistant" }
                         .flatMap { it.toolBlocks.asSequence() }
                         .filter { it.toolStatus != null && it.kind != "thinking" && it.kind != "info" }
                         .toList()
                 }
-                val processMessage = if (processFoldEnabled) {
+                val processMessage = if (panelMode) {
                     processMessageId?.let { id -> mergedMessages.firstOrNull { it.id == id && it.role == "assistant" } }
                 } else null
                 val processOpen = processMessage != null
-                val hasFloatingTools = !processOpen && showsLegacyToolBar(processFoldEnabled, toolStatusBarEnabled, legacyToolBlocks.isNotEmpty())
+                val hasFloatingTools = !processOpen && showsLegacyToolBar(panelMode, toolStatusBarEnabled, legacyToolBlocks.isNotEmpty())
                 val bottomReserve = if (hasFloatingTools) 79.dp else 20.dp
                 val processBlocks = remember(processMessage?.toolBlocks, processMessage?.thinkingLevel) {
                     processMessage?.let { chatProcessBlocks(it.toolBlocks, it.canShowProcessThinking()) }.orEmpty()
@@ -3751,7 +3755,7 @@ fun ChatScreen(
                         onRetry = if (block.toolStatus == ToolBlockStatus.CANCELLED && !isStreaming && !canResume) {
                             { safeMutate { viewModel.retryLast() } }
                         } else null,
-                        onStop = if (isStreaming && (message.isStreaming || !processFoldEnabled)) {
+                        onStop = if (isStreaming && (message.isStreaming || !panelMode)) {
                             { viewModel.cancelStream() }
                         } else null,
                         onOpenTerminalWithCommand = onOpenTerminalWithCommand,
@@ -3808,7 +3812,7 @@ fun ChatScreen(
                 // Gates are read at down, claim and real release; never key the
                 // pointer coroutine on streaming content. A new epoch/assistant cancels.
                 val processSwipeTarget: () -> ProcessSwipeTarget? = {
-                    val available = processFoldEnabled && processMessageId == null && !anyOverlayOpen &&
+                    val available = panelMode && processMessageId == null && !anyOverlayOpen &&
                         !showChatMenu && !slashMenuOpen && !mentionMenuOpenForSpy &&
                         selectionController.selection.value == null &&
                         markdownToolbar.status != androidx.compose.ui.platform.TextToolbarStatus.Shown &&
@@ -4336,7 +4340,8 @@ fun ChatScreen(
                                         // finished message must never show the
                                         // counter (the flag is false for it).
                                         awaitingResponseSinceMs = awaitingResponseSinceMs,
-                                        processFoldEnabled = processFoldEnabled,
+                                        processDisplay = processDisplay,
+                                        collapseAllEpoch = collapseAllEpoch,
                                         queueWaitingAhead = if (item.message.isStreaming) queueWaitingAhead else -1,
                                         onOpenProcess = { processMessageId = if (processMessageId == item.message.id) null else item.message.id },
                                         // "Revert Compact" only surfaces on the
@@ -4368,10 +4373,10 @@ fun ChatScreen(
                         // the queue position). Rendering the transcript typing band
                         // as well put the same sentence in two places a few dp
                         // apart, which is the duplication this branch removes.
-                        val typingActive = !processFoldEnabled && lastAssistant != null &&
+                        val typingActive = !panelMode && lastAssistant != null &&
                             lastAssistant.isStreaming &&
                             lastAssistant.content.isEmpty() && lastAssistant.toolBlocks.none {
-                                it.kind != "info" && (!processFoldEnabled || !it.isChatProcessBlock())
+                                it.kind != "info" && (!panelMode || !it.isChatProcessBlock())
                             }
                         if (typingActive) {
                             TypingIndicator(
@@ -4544,7 +4549,7 @@ fun ChatScreen(
                             },
                         )
                     }
-                } else if (!processFoldEnabled && selectedToolDetailId != null && hasSelectedTool) {
+                } else if (!panelMode && selectedToolDetailId != null && hasSelectedTool) {
                     ToolDetailSheet(
                         toolBlocks = detailTools,
                         selectedToolId = selectedToolDetailId!!,
@@ -4644,6 +4649,7 @@ fun ChatScreen(
                             // the explicit "return to newest / resume follow"
                             // gesture. [forward-stable] Exactly one pending
                             // bottom request — no settle second call.
+                            collapseAllEpoch++
                             followState = dispatchFollow(sessionId, followState, FollowEvent.FabDown, listState, isUserDragging, isStreaming)
                         },
                         modifier = Modifier

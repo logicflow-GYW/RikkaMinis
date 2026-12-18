@@ -52,12 +52,12 @@ class UxIntegrationWiringTest {
         assertTrue(row.contains("AssistantMessageView("))
         val ui = source("ui/chat/ChatAssistantMessageUI.kt")
         val view = ui.substringAfter("internal fun AssistantMessageView(").substringBefore("internal fun BoundsTrackedBlock(")
-        assertTrue(view.contains("val compactProcess = processFoldEnabled && message.role == \"assistant\""))
+        assertTrue(view.contains("val compactProcess = processDisplay == ProcessDisplay.PANEL && message.role == \"assistant\""))
         assertFalse(view.contains("ChatProcessFoldPlanner"))
         assertFalse(view.contains("isBrowsingHistory"))
         assertFalse(view.contains("requestScrollToItem("))
         assertFalse(view.contains("onFoldAnchor"))
-        assertFalse(screen.contains("collapseAllEpoch"))
+        assertTrue(screen.contains("collapseAllEpoch"))
     }
 
     @Test fun `process status is a sibling below the identity rather than a header column`() {
@@ -133,26 +133,33 @@ class UxIntegrationWiringTest {
         assertFalse(block.substring(0, expand).contains("MinisTextButton("))
     }
 
-    @Test fun `process folding defaults to on without overriding a saved choice`() {
+    @Test fun `process display has three modes and migrates the legacy key`() {
         val ui = source("ui/chat/ChatAssistantMessageUI.kt")
-        assertTrue(ui.contains("processFoldEnabled: Boolean,"))
-        assertTrue(ui.contains("if (compactProcess && block.isChatProcessBlock()) return@forEachIndexed"))
+        assertTrue(ui.contains("processDisplay: ProcessDisplay,"))
+        assertTrue(ui.contains("val compactProcess = processDisplay == ProcessDisplay.PANEL"))
+        assertTrue(ui.contains("val foldedProcess = processDisplay == ProcessDisplay.FOLDED"))
+        assertTrue(ui.contains("ToolFoldPlanner.liveFoldedRuns(message.toolBlocks)"))
+        assertTrue(ui.contains("rememberSaveable(message.id)"))
+        assertTrue(ui.contains("collapseAllEpoch"))
+        val planner = source("ui/chat/ToolFoldPlanner.kt")
+        assertTrue(planner.contains("const val MINIMUM_TOOL_COUNT = 2"))
+        assertTrue(planner.contains("const val LIVE_TAIL_COUNT = 3"))
+        assertTrue(planner.contains("fun planLive"))
+        val display = source("ui/chat/ProcessDisplay.kt")
+        assertTrue(display.contains("enum class ProcessDisplay"))
+        assertTrue(display.contains("PANEL(\"panel\")"))
+        assertTrue(display.contains("FOLDED(\"folded\")"))
+        assertTrue(display.contains("EXPANDED(\"expanded\")"))
+        assertTrue(display.contains("legacyPresent"))
         val settings = source("ui/settings/AppearanceScreen.kt")
-        assertTrue(settings.contains("const val KEY_TOOL_FOLD_ENABLED = \"chat.toolFoldEnabled\""))
-        assertTrue(settings.contains("const val DEFAULT_TOOL_FOLD_ENABLED = true"))
-        assertTrue(settings.contains("prefs.getBoolean(KEY_TOOL_FOLD_ENABLED, DEFAULT_TOOL_FOLD_ENABLED)"))
-        assertTrue(settings.contains("mutableStateOf(readToolFoldEnabled(prefs))"))
-        assertTrue(settings.contains("KEY_TOOL_FOLD_ENABLED -> toolFoldEnabled = readToolFoldEnabled(prefs)"))
-        assertTrue(settings.contains("putBoolean(KEY_TOOL_FOLD_ENABLED, it)"))
-        val config = source("config/ConfigBuiltins.kt").substringAfter("path = \"chat.toolFoldEnabled\"")
-            .substringBefore("\n            )")
-        assertTrue(config.contains("key = com.rikkaminis.app.ui.settings.KEY_TOOL_FOLD_ENABLED"))
-        assertTrue(config.contains("defaultValue = com.rikkaminis.app.ui.settings.DEFAULT_TOOL_FOLD_ENABLED"))
-        // The screen must own the live value so a switch flip updates mounted rows.
-        val screen = source("ui/chat/ChatScreen.kt")
-        assertTrue(screen.contains("mutableStateOf(readToolFoldEnabled(appearancePrefs))"))
-        assertTrue(Regex("KEY_TOOL_FOLD_ENABLED ->\\s*processFoldEnabled = readToolFoldEnabled\\(sp\\)").containsMatchIn(screen))
-        assertTrue(screen.contains("processFoldEnabled = processFoldEnabled,"))
+        assertTrue(settings.contains("const val KEY_TOOL_PROCESS_DISPLAY = \"chat.toolProcessDisplay\""))
+        assertTrue(settings.contains("DEFAULT_TOOL_PROCESS_DISPLAY = \"folded\""))
+        assertTrue(settings.contains("prefs.contains(KEY_TOOL_FOLD_ENABLED)"))
+        assertTrue(settings.contains("putString(KEY_TOOL_PROCESS_DISPLAY, processDisplay.wireToken)"))
+        val config = source("config/ConfigBuiltins.kt")
+        assertTrue(config.contains("path = \"chat.toolProcessDisplay\""))
+        assertTrue(config.contains("ConfigSchema.StrEnum(listOf(\"panel\", \"folded\", \"expanded\"))"))
+        assertTrue(config.contains("putString(com.rikkaminis.app.ui.settings.KEY_TOOL_PROCESS_DISPLAY"))
     }
 
     @Test fun `both modes preserve text ordering and the original tool actions`() {
@@ -188,7 +195,7 @@ class UxIntegrationWiringTest {
 
     @Test fun `legacy floating bar and its space share one decision`() {
         val screen = source("ui/chat/ChatScreen.kt")
-        assertTrue(screen.contains("val hasFloatingTools = !processOpen && showsLegacyToolBar(processFoldEnabled, toolStatusBarEnabled, legacyToolBlocks.isNotEmpty())"))
+        assertTrue(screen.contains("val hasFloatingTools = !processOpen && showsLegacyToolBar(panelMode, toolStatusBarEnabled, legacyToolBlocks.isNotEmpty())"))
         assertTrue(screen.contains("val bottomReserve = if (hasFloatingTools) 79.dp else 20.dp"))
         assertTrue(Regex("if \\(hasFloatingTools && !processOpen\\) \\{[\\s\\S]*?FloatingToolStatusBar\\(").containsMatchIn(screen))
         assertTrue(screen.contains("val upBaseBottom = if (hasFloatingTools)"))
@@ -351,11 +358,12 @@ class UxIntegrationWiringTest {
         }
         val settings = source("ui/settings/AppearanceScreen.kt")
         assertTrue(settings.contains("footer = stringResource(R.string.appearance_tool_fold_footer)"))
-        assertTrue(settings.contains("title = stringResource(R.string.appearance_tool_fold_title)"))
-        val config = source("config/ConfigBuiltins.kt").substringAfter("path = \"chat.toolFoldEnabled\"")
-            .substringBefore("prefs = appearancePrefs")
-        assertTrue(config.contains("status line"))
-        assertTrue(config.contains("own switch"))
+        assertTrue(settings.contains("title = stringResource(R.string.appearance_tool_process_panel)"))
+        assertTrue(settings.contains("title = stringResource(R.string.appearance_tool_process_folded)"))
+        assertTrue(settings.contains("title = stringResource(R.string.appearance_tool_process_expanded)"))
+        val config = source("config/ConfigBuiltins.kt")
+        assertTrue(config.contains("path = \"chat.toolProcessDisplay\""))
+        assertTrue(config.contains("panel shows the process drawer"))
     }
 
     @Test fun `compact process labels are available in all full locales`() {

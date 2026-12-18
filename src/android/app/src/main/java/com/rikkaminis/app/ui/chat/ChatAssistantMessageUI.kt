@@ -219,16 +219,37 @@ internal fun AssistantMessageView(
     // yet; drives the TypingIndicator elapsed counter. Default 0 keeps every
     // other caller (previews, legacy paths) rendering the plain indicator.
     awaitingResponseSinceMs: Long = 0L,
-    // This is the existing user preference, not a live/settled state transition.
-    processFoldEnabled: Boolean,
+    // This is the selected process presentation, not a live/settled state transition.
+    processDisplay: ProcessDisplay,
+    collapseAllEpoch: Int = 0,
     onOpenProcess: (() -> Unit)? = null,
     queueWaitingAhead: Int,
 ) {
-    val compactProcess = processFoldEnabled && message.role == "assistant"
+    val compactProcess = processDisplay == ProcessDisplay.PANEL && message.role == "assistant"
+    val foldedProcess = processDisplay == ProcessDisplay.FOLDED && message.role == "assistant"
     val showThinking = message.canShowProcessThinking()
     val processStatus = if (compactProcess) {
         remember(message.toolBlocks, showThinking) { chatProcessStatus(message.toolBlocks, showThinking) }
     } else null
+
+    var foldChoices by rememberSaveable(message.id) { mutableStateOf(hashMapOf<String, Boolean>()) }
+    var foldChoicesEpoch by rememberSaveable(message.id) { mutableStateOf(0) }
+    val activeChoices = ToolFoldPlanner.liveChoices(foldChoices, foldChoicesEpoch, collapseAllEpoch)
+    fun writeChoices(next: Map<String, Boolean>) {
+        foldChoices = HashMap(next)
+        foldChoicesEpoch = collapseAllEpoch
+    }
+    val foldedRuns = remember(message.toolBlocks, message.isStreaming, foldedProcess) {
+        val runs = if (!foldedProcess) emptyList()
+        else if (message.isStreaming) ToolFoldPlanner.liveFoldedRuns(message.toolBlocks)
+        else ToolFoldPlanner.foldedRuns(message.toolBlocks, turnEnded = true)
+        ToolFoldPlanner.numbered(runs, HashMap())
+    }
+    val foldedByIndex = remember(foldedRuns) {
+        buildMap {
+            foldedRuns.forEach { run -> run.group.range.forEach { put(it, run) } }
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -272,6 +293,20 @@ internal fun AssistantMessageView(
         val lastTextBlockIndex = message.toolBlocks.indexOfLast { it.kind == "text" }
         message.toolBlocks.forEachIndexed { index, block ->
             if (compactProcess && block.isChatProcessBlock()) return@forEachIndexed
+            val foldRun = if (foldedProcess) foldedByIndex[index] else null
+            if (foldRun != null) {
+                val expanded = activeChoices[foldRun.key] == true
+                if (index == foldRun.group.range.first) {
+                    key("tool-fold:${message.id}:${foldRun.key}") {
+                        ChatToolFoldSummary(foldRun, expanded) {
+                            val next = HashMap(activeChoices)
+                            if (expanded) next.remove(foldRun.key) else next[foldRun.key] = true
+                            writeChoices(next)
+                        }
+                    }
+                }
+                if (!expanded) return@forEachIndexed
+            }
             // Stable block scope, independent of added summaries and appended tokens.
             key(message.id, block.id) {
             when (block.kind) {
@@ -1370,4 +1405,54 @@ internal fun thinkingWindowSlice(
     if (end > from && end < content.length && Character.isHighSurrogate(content[end - 1]) &&
         Character.isLowSurrogate(content[end])) end--
     return content.substring(from, end)
+}
+
+@Composable
+private fun ChatToolFoldSummary(
+    run: ToolFoldPlanner.FoldedRun,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+) {
+    val tools = run.group.toolCount
+    val failed = run.group.failedCount
+    val cancelled = run.group.cancelledCount
+    val deduplicated = run.deduplicatedCount
+    val label = if (expanded) R.string.chat_process_expanded else R.string.chat_process_collapsed
+    val expansionLabel = stringResource(label)
+    val base = if (failed == 0 && cancelled == 0 && deduplicated == 0) {
+        stringResource(R.string.chat_process_tools, tools)
+    } else {
+        stringResource(R.string.chat_process_tool_calls, tools)
+    }
+    val duration = run.durationMs?.let { formatToolDuration(it) }
+    val details = listOfNotNull(
+        base,
+        if (failed > 0) stringResource(R.string.chat_process_failed, failed) else null,
+        if (cancelled > 0) stringResource(R.string.chat_process_cancelled, cancelled) else null,
+        if (deduplicated > 0) stringResource(R.string.chat_process_deduplicated, deduplicated) else null,
+        duration,
+    ).joinToString(" · ")
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics { stateDescription = expansionLabel }
+            .clickable(role = Role.Button, onClick = onToggle)
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = if (expanded) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+            modifier = Modifier.size(14.dp),
+        )
+        Spacer(Modifier.width(4.dp))
+        Text(
+            text = details,
+            fontSize = 12.5.sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
 }
