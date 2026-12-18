@@ -375,7 +375,7 @@
     <string name="appearance_tool_process_panel">Панель</string>
     <string name="appearance_tool_process_folded">Свернуть</string>
     <string name="appearance_tool_process_expanded">Развернуть полностью</string>
-    <string name="appearance_tool_fold_footer">Выберите панель, сворачивание последовательных вызовов инструментов в сообщении или полный показ всех блоков. Панель открывается через строку состояния ассистента; плавающая панель инструментов настраивается отдельно.</string>
+    <string name="appearance_tool_fold_footer">Выберите режим панели, сворачивание последовательных вызовов инструментов в сообщении или полный показ всех блоков. Нажмите строку состояния под именем ассистента, чтобы открыть панель; плавающая панель инструментов включается отдельно.</string>
     <string name="appearance_thinking_show_chars_title">Показывать длину</string>
     <string name="appearance_thinking_show_duration_title">Показывать время</string>
     <string name="appearance_thinking_header_footer">Что показывать рядом с заголовком блока размышлений. Длина — число символов текста рассуждений (9K ≈ девять тысяч); время измеряется, пока беседа открыта, и исчезает после её повторного открытия.</string>
