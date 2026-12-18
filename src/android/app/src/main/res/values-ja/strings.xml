@@ -1314,7 +1314,6 @@
     <!-- [T-thinking-header-toggles] Which extras a thinking block header shows beside its title. -->
     <string name="appearance_section_thinking_header">思考ヘッダー</string>
     <string name="appearance_section_tool_steps">実行過程</string>
-    <string name="appearance_tool_fold_title">実行過程を別のパネルに表示</string>
     <string name="appearance_tool_process_panel">パネル表示</string>
     <string name="appearance_tool_process_folded">折りたたむ</string>
     <string name="appearance_tool_process_expanded">完全に展開</string>
