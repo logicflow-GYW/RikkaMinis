@@ -1181,16 +1181,32 @@ internal object ConfigBuiltins {
                 defaultValue = false,
             )
         )
-        // Process presentation round-trips through minis-config and backups.
-        // Use the same default as the two live SharedPreferences readers.
+        // Three-state process presentation. Legacy boolean values are read only
+        // as a migration fallback; this field writes only the new string key.
         r.register(
-            PrefsBoolField(
-                path = "chat.toolFoldEnabled",
-                displayName = "Separate process panel",
-                description = "ON by default: thinking and tool calls appear in a separate panel opened by tapping the status line below the assistant name. OFF shows them inline; the floating tool bar has its own switch.",
-                prefs = appearancePrefs,
-                key = com.rikkaminis.app.ui.settings.KEY_TOOL_FOLD_ENABLED,
-                defaultValue = com.rikkaminis.app.ui.settings.DEFAULT_TOOL_FOLD_ENABLED,
+            ClosureField(
+                path = "chat.toolProcessDisplay",
+                displayName = "Execution process display",
+                description = "panel shows the process drawer, folded groups consecutive tool calls inline, expanded shows every block inline.",
+                valueSchema = ConfigSchema.StrEnum(listOf("panel", "folded", "expanded")),
+                risk = ConfigRisk.NORMAL,
+                revertable = true,
+                reader = {
+                    ConfigValue.Str(com.rikkaminis.app.ui.chat.resolveProcessDisplay(
+                        stored = appearancePrefs.getString(com.rikkaminis.app.ui.settings.KEY_TOOL_PROCESS_DISPLAY, null),
+                        legacyPresent = appearancePrefs.contains(com.rikkaminis.app.ui.settings.KEY_TOOL_FOLD_ENABLED),
+                        legacyValue = appearancePrefs.getBoolean(com.rikkaminis.app.ui.settings.KEY_TOOL_FOLD_ENABLED, false),
+                    ).wireToken)
+                },
+                writer = { value ->
+                    val token = (value as? ConfigValue.Str)?.value
+                        ?: throw ConfigError.TypeMismatch("string")
+                    val display = com.rikkaminis.app.ui.chat.ProcessDisplay.fromWireToken(token)
+                        ?: throw ConfigError.InvalidValue("Unknown process display: $token")
+                    appearancePrefs.edit()
+                        .putString(com.rikkaminis.app.ui.settings.KEY_TOOL_PROCESS_DISPLAY, display.wireToken)
+                        .apply()
+                },
             )
         )
         // Chat action customization (Settings → Appearance → Chat Menu).

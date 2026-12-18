@@ -258,7 +258,10 @@
     <string name="appearance_section_thinking_header">思考头部</string>
     <string name="appearance_section_tool_steps">执行过程</string>
     <string name="appearance_tool_fold_title">独立显示执行过程</string>
-    <string name="appearance_tool_fold_footer">开启后，思考和工具调用集中在独立面板中，点击助手名称下方的状态行查看详情。关闭后在消息正文中逐块显示；工具悬浮栏由其独立开关控制。</string>
+    <string name="appearance_tool_process_panel">抽屉面板</string>
+    <string name="appearance_tool_process_folded">折叠</string>
+    <string name="appearance_tool_process_expanded">完全展开</string>
+    <string name="appearance_tool_fold_footer">选择抽屉面板、在正文中折叠连续工具调用，或完全展开所有区块。抽屉从助手状态行打开；工具悬浮栏由独立开关控制。</string>
     <string name="appearance_thinking_show_chars_title">显示思考字数</string>
     <string name="appearance_thinking_show_duration_title">显示思考用时</string>
     <string name="appearance_thinking_header_footer">选择思考块标题旁显示的内容。字数是推理文本的字符数（9K 约九千字符）；用时仅在本次会话内有效，重开对话后不再显示。</string>

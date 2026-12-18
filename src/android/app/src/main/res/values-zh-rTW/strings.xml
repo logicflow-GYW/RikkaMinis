@@ -1110,7 +1110,10 @@
     <string name="appearance_section_thinking_header">思考標題列</string>
     <string name="appearance_section_tool_steps">執行過程</string>
     <string name="appearance_tool_fold_title">獨立顯示執行過程</string>
-    <string name="appearance_tool_fold_footer">開啟後，思考與工具呼叫集中在獨立面板中，點選助手名稱下方的狀態列查看詳情。關閉後在訊息本文中逐區塊顯示；工具浮動列由其獨立開關控制。</string>
+    <string name="appearance_tool_process_panel">抽屜面板</string>
+    <string name="appearance_tool_process_folded">收合</string>
+    <string name="appearance_tool_process_expanded">完全展開</string>
+    <string name="appearance_tool_fold_footer">選擇抽屜面板、在本文中收合連續工具呼叫，或完全展開所有區塊。抽屜從助手狀態列開啟；工具浮動列由獨立開關控制。</string>
     <string name="appearance_thinking_show_chars_title">顯示思考字數</string>
     <string name="appearance_thinking_show_duration_title">顯示思考耗時</string>
     <string name="appearance_thinking_header_footer">選擇思考區塊標題旁顯示的內容。字數是推理文字的字元數（9K 約九千字元）；耗時僅在本次工作階段內有效，重新開啟對話後即不顯示。</string>
