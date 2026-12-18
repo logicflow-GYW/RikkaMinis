@@ -1,6 +1,6 @@
 # rikkaminis-dev-history 按天索引
 
-快速跳转到每日开发日志。共 3213 条记录，124 天。
+快速跳转到每日开发日志。共 3231 条记录，128 天。
 
 ## 2026-08-03（11 条）
 
@@ -6757,7 +6757,7 @@
 - `23:53` **12-05 记忆自动维护接替修复**
   - 用户授权接手多轮累积改动。独立在原分支 `c4adb5fbe` 上复核；设备只读快照显示 `12-04.md` blocked/consent_or_route…
 
-## 2026-12-06（9 条）
+## 2026-12-06（11 条）
 
 - `00:16` **12-05 深夜 记忆维护装机后：有执行但没完成（交接中）**
   - 用户装了本轮构建（`9f7430af9` / CI #3755）后判「似乎完全没区别」。只读复核（`memory.maintenanceStatus`, obs…
@@ -6777,3 +6777,51 @@
   - 用户明确检查有问题处理、无问题合并。云端发现最新修复支fix/memory-manual-review-1206@aea4f13aa，原refactor@096…
 - `13:33` **12-06 开发阶段再次收尾（分支/本地/云端清理，文档同步中）**
   - 用户授权分支、文档和其它必要事务收尾。实时查main/tag=16a3dd2ac，+3762 run47601679194 attempt3五job及Publi…
+- `13:41` **12-06 收尾终态：文档已发布，全部完成**
+  - 延续13:33收尾记录：开发档案三件套3213条/124天/31主题已脱敏、三套回归绿、时序/计数/既有围栏边界通过；归档/挂载笔记/工作树/git blob四…
+- `21:30` **12-06 Ponytail 对 RikkaMinis 的只读适用性核查**
+  - 用户给 DietrichGebert/ponytail 问能否用于本应用。实读上游5.3.3核心/review/audit/debt/宿主hooks与bench…
+
+## 2026-12-08（1 条）
+
+- `10:20` **12-08 trendshift 每日翻译 CI 红 → 已修并合 master（de418db9）**
+  - 用户给的 https://github.com/***ALT_USER***/trendshift/actions 报红。真因不是环境问题，是 `cloud_sync.p…
+
+## 2026-12-11（3 条）
+
+- `22:58` **12-11 PiliPlus（bggRGjQaUbCoE）关注列表“UP 主消失”排查**
+  - 用户报：PiliPlus 里关注的 UP 过一段时间像被删了。只读排查上游代码（`/var/minis/shared/work/piliplus-probe/r…
+- `23:09` **12-11 PiliPlus issue 调研（接上一条）**
+  - GitHub 搜索（api search/issues，多个关键词组合）结果：
+- `23:20` **12-11 给 PiliPlus 提 issue 被 GitHub 拦下（取证结论：不是权限问题）**
+  - 用户要我用小号 `alarmedvine`（`GITHUB_TOKEN_FULL_RIGHT_1`）在 `bggRGjQaUbCoE/PiliPlus` 提 i…
+
+## 2026-12-13（4 条）
+
+- `11:00` **Trendshift 雷达与平板适配上线（2026-12-12）**
+  - 完成并合入 ***ALT_USER***/trendshift PR #1，merge commit `05eb52bbcf3dbb4e58e268683d5fe7931…
+- `13:50` **小米运营商组件清理（2026-12-13）**
+  - 按 TelemetryCleaner 清单检查 Redmi Note 12 Turbo：主空间 user 0 的 com.xiaomi.registration…
+- `15:56` **Trendshift 平板导航与栏目排序改动（2026-12-13）**
+  - 用户确认 PWA 平板需要左右手势切栏、栏目排序面板改成长按拖动，并明确不要左侧六点抓手、不要保留旧上下箭头；保留隐藏/恢复默认/完成。`manifest.we…
+- `16:04` **Trendshift 平板交互已合并部署（2026-12-13）**
+  - PR #2 已按 merge 方法合并，远端 master merge commit `5fccd03156b030a712a5d7b9fde641a13038…
+
+## 2026-12-18（8 条）
+
+- `13:31` **Warp.yaml 部署（2026-12-18）**
+  - 把 CMToolbox/Warp.yaml 部署为 Cloudflare Worker，**账号 = CF_ACCOUNT_ID_2（***USER***@gma…
+- `14:11` **三 CF 账号清理 + Warp.yaml 后续（2026-12-18）**
+  - 用户先在 Dashboard 处理了 #1/#3/#4（删 gemini-hub Pages、tg-tproxy、rikka-bulletin），#2 让我代做…
+- `14:16` **三 CF 账号清理收尾（2026-12-18）**
+  - 用户说把列出的点一起处理，全部做完：
+- `14:52` **warp-yaml 自定义域解绑（2026-12-18 稍后）**
+  - 用户反馈绑自定义域后效果反而更差，要求解绑：
+- `15:03` **「绑自定义域后效果更差」研究结论（2026-12-18）**
+  - 排查 warp-yaml 绑 warp.***DOMAIN***.cc.cd 后变差的可能原因（只读）：
+- `15:19` **Warp.yaml 可用性实测（2026-12-18 稍晚）**
+  - - 每份订阅 = 42 AmneziaWG（14 个 Cloudflare /24 各随机抽 1 IP × 3 端口 2408/500/1701）+ 28 MA…
+- `17:23` **2026-12-18 派发：执行过程三态 + 工具折叠对齐 OpenMinis 上游**
+  - - 用户澄清「上游像抽屉收上去的是工具收起来」= OpenMinis 上游 `ToolFoldPlanner` 折叠（当前 main 用「独立过程面板」替代了旧…
+- `20:47` **工具过程三态显示（面板/折叠/展开）已合并 main（2026-12-18）**
+  - - 用户真机观测确认「修改符合预期」并放行合并。`feat/tool-fold-1218@bf39b0311` 以 `--no-ff` 合入 main，merg…
