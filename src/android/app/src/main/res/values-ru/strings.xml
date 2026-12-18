@@ -371,7 +371,6 @@
     <!-- [T-thinking-header-toggles] Which extras a thinking block header shows beside its title. -->
     <string name="appearance_section_thinking_header">Заголовок размышлений</string>
     <string name="appearance_section_tool_steps">Ход выполнения</string>
-    <string name="appearance_tool_fold_title">Отдельная панель процесса</string>
     <string name="appearance_tool_process_panel">Панель</string>
     <string name="appearance_tool_process_folded">Свернуть</string>
     <string name="appearance_tool_process_expanded">Развернуть полностью</string>

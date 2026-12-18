@@ -1306,7 +1306,6 @@
     <!-- [T-thinking-header-toggles] Which extras a thinking block header shows beside its title. -->
     <string name="appearance_section_thinking_header">사고 헤더</string>
     <string name="appearance_section_tool_steps">실행 과정</string>
-    <string name="appearance_tool_fold_title">실행 과정을 별도 패널에 표시</string>
     <string name="appearance_tool_process_panel">패널 표시</string>
     <string name="appearance_tool_process_folded">접기</string>
     <string name="appearance_tool_process_expanded">완전히 펼치기</string>

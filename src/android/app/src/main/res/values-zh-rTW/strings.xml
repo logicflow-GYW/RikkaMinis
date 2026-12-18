@@ -1109,7 +1109,6 @@
     <!-- [T-thinking-header-toggles] Which extras a thinking block header shows beside its title. -->
     <string name="appearance_section_thinking_header">思考標題列</string>
     <string name="appearance_section_tool_steps">執行過程</string>
-    <string name="appearance_tool_fold_title">獨立顯示執行過程</string>
     <string name="appearance_tool_process_panel">抽屜面板</string>
     <string name="appearance_tool_process_folded">收合</string>
     <string name="appearance_tool_process_expanded">完全展開</string>

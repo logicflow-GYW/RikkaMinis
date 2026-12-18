@@ -1307,7 +1307,6 @@
     <!-- [T-thinking-header-toggles] Which extras a thinking block header shows beside its title. -->
     <string name="appearance_section_thinking_header">Denk-Header</string>
     <string name="appearance_section_tool_steps">Ausführungsprozess</string>
-    <string name="appearance_tool_fold_title">Separates Prozessfenster</string>
     <string name="appearance_tool_process_panel">Separates Fenster</string>
     <string name="appearance_tool_process_folded">Einklappen</string>
     <string name="appearance_tool_process_expanded">Vollständig ausklappen</string>
