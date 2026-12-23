@@ -10,12 +10,10 @@ import java.security.MessageDigest
  * install was gated on the SKILL.md `version` alone. When a bundled *script*
  * changed but the version string stayed put, the gate returned early and the
  * sibling extraction never ran — so the fix shipped inside the APK and reached
- * nobody. Caught in the wild: `FIX-RV-C2`'s zero-count guard was present in
- * `assets/skills/semantic-memory/semantic_memory.py` (22419 B) while the
- * device's live `/var/minis/skills/semantic-memory/semantic_memory.py`
- * (21204 B, both SKILL.md at `version: 1.4.1`) did not contain it. Any
- * "script-only fix" was therefore a dead letter for every existing install —
- * the delivery gap was systemic, not specific to that one guard.
+ * nobody. Caught in the wild: a shipped skill's script was updated in APK
+ * assets without a version bump, while an existing install kept the older
+ * payload. Any "script-only fix" was therefore a dead letter for existing
+ * installs — the delivery gap was systemic, not specific to that one guard.
  *
  * The sibling payload is now gated by a content hash: [MANIFEST_NAME] records
  * the hash of what was last extracted, so "the APK's payload changed" is the

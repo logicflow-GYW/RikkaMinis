@@ -138,9 +138,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.systemGestures
-import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.platform.LocalLifecycleOwner
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.filled.Undo
@@ -1761,7 +1758,6 @@ fun ChatScreen(
         onDispose { appearancePrefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
     val markdownFontScale = com.rikkaminis.app.ui.settings.fontScaleForLevel(messageFontLevel)
-    val panelMode = processDisplay == ProcessDisplay.PANEL
     val chatInputFontScale = com.rikkaminis.app.ui.settings.fontScaleForLevel(chatInputLevel)
 
     var previewUrl by remember { mutableStateOf<String?>(null) }
@@ -1918,7 +1914,6 @@ fun ChatScreen(
     // DismissImeWhileOverlayOpen（ChatInputArea 的做法）| 天花板: 未列入下方表达式的新
     // 覆盖层、以及未经本处处理的其他宿主，关闭后仍可能弹回键盘；
     // pendingNonTextSelection 是 model picker 块内的子对话框，picker 一开本守卫已生效。
-    var processMessageId by remember(viewModel) { mutableStateOf<String?>(null) }
     var collapseAllEpoch by rememberSaveable(viewModel) { mutableIntStateOf(0) }
     val selectedToolDetailId by viewModel.selectedToolDetailId.collectAsState()
     val pendingOffloadRequest by OffloadPermissionManager.pendingRequest.collectAsState()
@@ -1928,7 +1923,7 @@ fun ChatScreen(
         pendingDeleteMessageId != null ||
         showEnhancedCacheDialog || showContextExhaustedDialog ||
         showMemorySheet || showBrowserSheet ||
-        selectedToolDetailId != null || processMessageId != null || editingSession != null ||
+        selectedToolDetailId != null || editingSession != null ||
         previewUrl != null || htmlPreviewHolder != null ||
         previewImageGallery != null || previewVideoFile != null ||
         webAppSheetTarget != null || pendingOffloadRequest != null
@@ -3237,54 +3232,20 @@ fun ChatScreen(
             // Messages + scroll-to-bottom button
             Box(modifier = Modifier.weight(1f)) {
                 // The transcript, legacy bar, padding, FABs and tool viewer
-                // share one live message snapshot. Compact mode never allocates
-                // any of the floating bar's padding, even for its first tool.
+                // share one live message snapshot.
                 val streamingById by viewModel.streamingById.collectAsState()
                 val mergedMessages = remember(messages, streamingById) {
                     viewModel.currentChatRenderSnapshot().messages
                 }
-                val legacyToolBlocks = remember(mergedMessages, processDisplay) {
-                    if (panelMode) emptyList()
-                    else mergedMessages.asSequence().filter { it.role == "assistant" }
+                val legacyToolBlocks = remember(mergedMessages) {
+                    mergedMessages.asSequence().filter { it.role == "assistant" }
                         .flatMap { it.toolBlocks.asSequence() }
                         .filter { it.toolStatus != null && it.kind != "thinking" && it.kind != "info" }
                         .toList()
                 }
-                val processMessage = if (panelMode) {
-                    processMessageId?.let { id -> mergedMessages.firstOrNull { it.id == id && it.role == "assistant" } }
-                } else null
-                val processOpen = processMessage != null
-                val hasFloatingTools = !processOpen && showsLegacyToolBar(panelMode, toolStatusBarEnabled, legacyToolBlocks.isNotEmpty())
+                val hasFloatingTools = toolStatusBarEnabled && legacyToolBlocks.isNotEmpty()
                 val bottomReserve = if (hasFloatingTools) 79.dp else 20.dp
-                val processBlocks = remember(processMessage?.toolBlocks, processMessage?.thinkingLevel) {
-                    processMessage?.let { chatProcessBlocks(it.toolBlocks, it.canShowProcessThinking()) }.orEmpty()
-                }
-                // A single actual execution round, not the last round with useful tools.
-                // Structural index is stable across token updates and ignores queued prompts.
-                val processSwipeRound = remember(messages) { processSwipeRoundIndex(messages) }
-                val processSwipeEpoch = viewModel.currentStreamEpoch()
-                val processSwipeView = LocalView.current
-                val processSwipeLifecycle = LocalLifecycleOwner.current.lifecycle
-                val processSwipeDensity = LocalDensity.current
-                val processSwipeLayoutDirection = LocalLayoutDirection.current
-                val processSwipeDirection = if (processSwipeLayoutDirection == androidx.compose.ui.unit.LayoutDirection.Rtl) 1f else -1f
-                val processSwipeDistance = with(processSwipeDensity) { ProcessSwipeDistanceDp.dp.toPx() }
-                val processSwipeLeft = maxOf(WindowInsets.systemGestures.getLeft(processSwipeDensity, processSwipeLayoutDirection) + with(processSwipeDensity) { 8.dp.toPx() }, with(processSwipeDensity) { 24.dp.toPx() })
-                val processSwipeRight = maxOf(WindowInsets.systemGestures.getRight(processSwipeDensity, processSwipeLayoutDirection) + with(processSwipeDensity) { 8.dp.toPx() }, with(processSwipeDensity) { 24.dp.toPx() })
-                val processSwipeAccessibility = remember(context) {
-                    context.getSystemService(android.content.Context.ACCESSIBILITY_SERVICE) as android.view.accessibility.AccessibilityManager
-                }
-                val processSwipeHistory = remember(historyDrawerState, processSwipeDensity) { ProcessSwipeHistoryGate() }
-                val processSwipeHistoryClosed = historyDrawerState.isClosed
-                val processSwipeHistoryTargetClosed = historyDrawerState.targetValue == DrawerValue.Closed
-                val processSwipeHistoryAnimating = historyDrawerState.isAnimationRunning
-                val processSwipeHistoryOffset = historyDrawerState.currentOffset
-                SideEffect {
-                    processSwipeHistory.observe(processSwipeHistoryClosed, processSwipeHistoryTargetClosed, processSwipeHistoryAnimating, processSwipeHistoryOffset)
-                }
-                val detailTools = if (processMessage != null) {
-                    remember(processBlocks) { processBlocks.filter { it.kind == "tool_use" } }
-                } else legacyToolBlocks
+                val detailTools = legacyToolBlocks
 
                 // Flatten each message into multiple LazyColumn items so that older blocks
                 // (text / tool pills / thinking) are frozen LazyList items while only the
@@ -3755,7 +3716,7 @@ fun ChatScreen(
                         onRetry = if (block.toolStatus == ToolBlockStatus.CANCELLED && !isStreaming && !canResume) {
                             { safeMutate { viewModel.retryLast() } }
                         } else null,
-                        onStop = if (isStreaming && (message.isStreaming || !panelMode)) {
+                        onStop = if (isStreaming) {
                             { viewModel.cancelStream() }
                         } else null,
                         onOpenTerminalWithCommand = onOpenTerminalWithCommand,
@@ -3809,44 +3770,9 @@ fun ChatScreen(
                 // card isn't. If anything upstream ever clips us, the result
                 // degrades to the old straight cut rather than smearing content
                 // over the card.
-                // Gates are read at down, claim and real release; never key the
-                // pointer coroutine on streaming content. A new epoch/assistant cancels.
-                val processSwipeTarget: () -> ProcessSwipeTarget? = {
-                    val available = panelMode && processMessageId == null && !anyOverlayOpen &&
-                        !showChatMenu && !slashMenuOpen && !mentionMenuOpenForSpy &&
-                        selectionController.selection.value == null &&
-                        markdownToolbar.status != androidx.compose.ui.platform.TextToolbarStatus.Shown &&
-                        processSwipeView.hasWindowFocus() &&
-                        processSwipeLifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) &&
-                        !processSwipeAccessibility.isTouchExplorationEnabled &&
-                        processSwipeHistory.ready(historyDrawerState.isClosed,
-                            historyDrawerState.targetValue == DrawerValue.Closed,
-                            historyDrawerState.isAnimationRunning, historyDrawerState.currentOffset)
-                    if (!available || processSwipeEpoch != viewModel.currentStreamEpoch()) null else {
-                        val candidate = processSwipeMessage(mergedMessages, viewModel.isStreaming.value, processSwipeRound)
-                        // uiMessages is asynchronously projected. Refuse a stale round
-                        // during the frame before a queued prompt/placeholder is rendered.
-                        val currentMessages = viewModel.messages.value
-                        val currentRound = processSwipeRoundIndex(currentMessages)
-                        if (candidate == null || currentMessages.getOrNull(currentRound)?.id != candidate.id) null
-                        else ProcessSwipeTarget(viewModel.currentSessionId, processSwipeEpoch, candidate.id)
-                    }
-                }
-                Box(Modifier.processSwipe(
-                    session = sessionId,
-                    direction = processSwipeDirection,
-                    distancePx = processSwipeDistance,
-                    leftInsetPx = processSwipeLeft,
-                    rightInsetPx = processSwipeRight,
-                    target = processSwipeTarget,
-                    open = { target ->
-                        if (processMessageId == null && processSwipeTarget() == target) processMessageId = target.message
-                    },
-                )) {
-                // The extension and the clip ride the scroll container, NOT the
-                // enclosing Box: the FABs, the selection hosts and the drag
-                // tracker below are siblings inside that Box, so extending it
-                // would drop them ComposerArcOverlap down under the card.
+                // The extension and the clip ride the scroll container, not
+                // the selection hosts and FAB overlays that follow it, so they
+                // remain above the composer card.
                 AlwaysStretchOverscrollBox(
                     modifier = Modifier
                         // [composer-glass-1115 / composer-glass-1116] The
@@ -4335,15 +4261,8 @@ fun ChatScreen(
                                         },
                                         onRetryLabel = if (ownsContinue) R.string.resume_action else null,
                                         isRetrying = isStreaming,
-                                        // [fix/zero-chunk-cancel] Only the live
-                                        // trailing message can be awaiting; a
-                                        // finished message must never show the
-                                        // counter (the flag is false for it).
-                                        awaitingResponseSinceMs = awaitingResponseSinceMs,
                                         processDisplay = processDisplay,
                                         collapseAllEpoch = collapseAllEpoch,
-                                        queueWaitingAhead = if (item.message.isStreaming) queueWaitingAhead else -1,
-                                        onOpenProcess = { processMessageId = if (processMessageId == item.message.id) null else item.message.id },
                                         // "Revert Compact" only surfaces on the
                                         // compact-divider info row (mirrors the
                                         // flat AssistantInfo branch).
@@ -4361,22 +4280,18 @@ fun ChatScreen(
                         .lastOrNull { it.role == "assistant" }
                         ?.error
                         ?.isNotBlank() == true
-                    // Only the normal typing/waiting indicator belongs in the transcript's
-                    // fixed band. The process already owns its own entry below the name.
+                    // The transcript's fixed band owns the normal typing/waiting
+                    // indicator; tool progress is independently shown by the toolbar.
                     item(key = "__typing_band__", contentType = "typing_band") {
                         val lastAssistant = mergedMessages.lastOrNull {
                             it.role == "assistant" || (it.role == "user" && !it.isQueued)
                         }?.takeIf { it.role == "assistant" }
-                        // [one-status-only] With compact process ON the turn's
-                        // single status line lives under the identity (it already
-                        // carries "thinking" / "running N tools" / "waiting Ns" /
-                        // the queue position). Rendering the transcript typing band
-                        // as well put the same sentence in two places a few dp
-                        // apart, which is the duplication this branch removes.
-                        val typingActive = !panelMode && lastAssistant != null &&
+                        // Avoid duplicating tool progress in this band: it has its
+                        // own floating status bar when that setting is enabled.
+                        val typingActive = lastAssistant != null &&
                             lastAssistant.isStreaming &&
                             lastAssistant.content.isEmpty() && lastAssistant.toolBlocks.none {
-                                it.kind != "info" && (!panelMode || !it.isChatProcessBlock())
+                                it.kind != "info"
                             }
                         if (typingActive) {
                             TypingIndicator(
@@ -4492,10 +4407,9 @@ fun ChatScreen(
                         },
                     ),
                 )
-                } // Box (selection scope)
-                } // CompositionLocalProvider
+                } // CompositionLocalProvider (LocalMessageBoundsRegistry)
 
-                if (hasFloatingTools && !processOpen) {
+                if (hasFloatingTools) {
                     Box(
                         modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                             .padding(horizontal = 12.dp).padding(bottom = 6.dp),
@@ -4513,43 +4427,7 @@ fun ChatScreen(
                 LaunchedEffect(selectedToolDetailId, hasSelectedTool) {
                     if (selectedToolDetailId != null && !hasSelectedTool) viewModel.closeToolDetail()
                 }
-                if (processMessage != null) {
-                    CompositionLocalProvider(LocalToolProgressById provides viewModel.toolProgressById) {
-                        ChatProcessSheet(
-                            messageId = processMessage.id,
-                            blocks = processBlocks,
-                            isStreaming = processMessage.isStreaming,
-                            selectedToolId = selectedToolDetailId,
-                            onSelectTool = { viewModel.openToolDetail(it) },
-                            onClearTool = { viewModel.closeToolDetail() },
-                            onDismiss = {
-                                viewModel.closeToolDetail()
-                                processMessageId = null
-                            },
-                            onOpenTerminalWithCommand = { command ->
-                                processMessageId = null
-                                onOpenTerminalWithCommand(command)
-                            },
-                            onOpenBrowserForUrl = { url ->
-                                viewModel.closeToolDetail()
-                                processMessageId = null
-                                viewModel.openBrowserSheetForUrl(url)
-                            },
-                            toolActions = { block ->
-                                processToolActions(processMessage, block)?.let { actions ->
-                                    actions.copy(
-                                        onRetry = actions.onRetry?.let { retry ->
-                                            { processMessageId = null; retry() }
-                                        },
-                                        onRerunFromHere = actions.onRerunFromHere?.let { rerun ->
-                                            { processMessageId = null; rerun() }
-                                        },
-                                    )
-                                }
-                            },
-                        )
-                    }
-                } else if (!panelMode && selectedToolDetailId != null && hasSelectedTool) {
+                if (selectedToolDetailId != null && hasSelectedTool) {
                     ToolDetailSheet(
                         toolBlocks = detailTools,
                         selectedToolId = selectedToolDetailId!!,

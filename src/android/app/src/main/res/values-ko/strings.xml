@@ -1306,10 +1306,9 @@
     <!-- [T-thinking-header-toggles] Which extras a thinking block header shows beside its title. -->
     <string name="appearance_section_thinking_header">사고 헤더</string>
     <string name="appearance_section_tool_steps">실행 과정</string>
-    <string name="appearance_tool_process_panel">패널 표시</string>
     <string name="appearance_tool_process_folded">접기</string>
     <string name="appearance_tool_process_expanded">완전히 펼치기</string>
-    <string name="appearance_tool_fold_footer">패널 표시, 본문에서 연속 도구 호출 접기, 또는 모든 블록 펼치기를 선택합니다. 어시스턴트 이름 아래의 상태 줄을 누르면 패널이 열립니다. 플로팅 도구 모음은 별도 스위치로 설정합니다.</string>
+    <string name="appearance_tool_fold_footer">본문에서 연속 도구 호출을 접거나 모든 블록을 펼치는 방식을 선택합니다. 플로팅 도구 모음은 별도 스위치로 설정합니다.</string>
     <string name="appearance_thinking_show_chars_title">사고 글자 수 표시</string>
     <string name="appearance_thinking_show_duration_title">사고 소요 시간 표시</string>
     <string name="appearance_thinking_header_footer">사고 블록 제목 옆에 표시할 항목을 선택합니다. 글자 수는 추론 텍스트의 문자 수(9K ≒ 9천 자)입니다. 소요 시간은 이 대화를 열어 둔 동안에만 측정되며 다시 열면 표시되지 않습니다.</string>

@@ -119,7 +119,7 @@ const val KEY_TOOL_PROCESS_DISPLAY = "chat.toolProcessDisplay"
 const val KEY_TOOL_FOLD_ENABLED = "chat.toolFoldEnabled" // legacy read-only migration key
 const val DEFAULT_TOOL_PROCESS_DISPLAY = "folded"
 
-    /** Resolve the three-state process presentation, including the legacy boolean. */
+    /** Resolve the inline process presentation, including the legacy boolean. */
 fun readProcessDisplay(prefs: SharedPreferences): com.rikkaminis.app.ui.chat.ProcessDisplay =
     com.rikkaminis.app.ui.chat.resolveProcessDisplay(
         stored = prefs.getString(KEY_TOOL_PROCESS_DISPLAY, null),
@@ -564,20 +564,11 @@ fun AppearanceScreen(
             )
         }
 
-        // Keep thinking and tool calls in a separate panel opened from the
-        // assistant status line. OFF restores one inline row per block.
+        // Choose whether consecutive tool calls fold into inline summaries.
         SettingsSection(
             header = stringResource(R.string.appearance_section_tool_steps),
             footer = stringResource(R.string.appearance_tool_fold_footer),
         ) {
-            SettingsChoiceRow(
-                title = stringResource(R.string.appearance_tool_process_panel),
-                selected = processDisplay == com.rikkaminis.app.ui.chat.ProcessDisplay.PANEL,
-                onSelect = {
-                    processDisplay = com.rikkaminis.app.ui.chat.ProcessDisplay.PANEL
-                    prefs.edit().putString(KEY_TOOL_PROCESS_DISPLAY, processDisplay.wireToken).apply()
-                },
-            )
             SettingsChoiceRow(
                 title = stringResource(R.string.appearance_tool_process_folded),
                 selected = processDisplay == com.rikkaminis.app.ui.chat.ProcessDisplay.FOLDED,

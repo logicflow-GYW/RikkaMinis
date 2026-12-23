@@ -1245,10 +1245,9 @@ internal fun ChatViewModel.flushPendingStreamingOnResume() {
 }
 
 /**
- * Build the "内置集成" prompt fragment: the list of bundled platform
- * skills (semantic-memory / github-ops / cloudflare-fullright-ops)
- * with their *current* capability tier, derived from each skill's
- * `requirements.json`.
+ * Build the "内置集成" prompt fragment: the supported platform
+ * integrations (github-ops / cloudflare-fullright-ops) with their *current*
+ * capability tier, derived from each skill's `requirements.json`.
  *
  * Unlike the static `<available_skills>` block, this tells the agent
  * what it can actually do right now — so it never needs to guess from
@@ -1258,7 +1257,7 @@ internal fun ChatViewModel.flushPendingStreamingOnResume() {
  */
 internal fun ChatViewModel.buildIntegrationStatus(): String? {
     val repo = skillRepository ?: return null
-    val platformIds = listOf("semantic-memory", "github-ops", "cloudflare-fullright-ops")
+    val platformIds = listOf("github-ops", "cloudflare-fullright-ops")
     val rows = mutableListOf<String>()
 
     for (id in platformIds) {
@@ -1621,10 +1620,9 @@ Sub-agent routing: sub-agent dispatch is currently DISABLED (runtime.subagentEna
     mcpRepository?.reloadFromDisk()
     val mcpFragment = mcpRepository?.mcpPromptFragment(activeSessionId)
     markBuild("mcp")
-    // Bundled platform integrations (semantic-memory / github-ops /
-    // cloudflare-fullright-ops) with their current capability tier. Injected
-    // right after the skills fragment so the model knows what it can do with
-    // each platform before it tries anything.
+    // Bundled platform integrations (github-ops / cloudflare-fullright-ops)
+    // with their current capability tier. Injected right after the skills
+    // fragment so the model knows what it can do before it tries anything.
     val integrationFragment = buildIntegrationStatus()
     markBuild("integration")
     // [T-memory-toggle-gates-injection-and-tools-android] Skip loading

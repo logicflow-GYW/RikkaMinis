@@ -2013,8 +2013,7 @@ class SkillRepository(private val context: Context) {
      * file (`scripts/`, `*.py`, `*.pkl`, `requirements.json`, …) is
      * extracted to the skill's sandbox directory. This replaces the old
      * single hardcoded `skill-creator` bundle so platform skills
-     * (semantic-memory, github-ops, cloudflare-fullright-ops) ship
-     * in the app out of the box.
+     * (github-ops and cloudflare-fullright-ops) ship in the app out of the box.
      *
      * Two gates, deliberately different scopes:
      *  - **SKILL.md / registry row** — version-gated (same-or-newer local
