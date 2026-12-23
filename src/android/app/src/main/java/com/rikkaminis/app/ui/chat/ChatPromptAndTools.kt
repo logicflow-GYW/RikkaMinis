@@ -1245,10 +1245,9 @@ internal fun ChatViewModel.flushPendingStreamingOnResume() {
 }
 
 /**
- * Build the "内置集成" prompt fragment: the list of bundled platform
- * skills (semantic-memory / github-ops / cloudflare-fullright-ops)
- * with their *current* capability tier, derived from each skill's
- * `requirements.json`.
+ * Build the "内置集成" prompt fragment: the supported GitHub
+ * integration (`github-ops`) with its *current* capability tier, derived from
+ * the skill's `requirements.json`.
  *
  * Unlike the static `<available_skills>` block, this tells the agent
  * what it can actually do right now — so it never needs to guess from
@@ -1258,7 +1257,7 @@ internal fun ChatViewModel.flushPendingStreamingOnResume() {
  */
 internal fun ChatViewModel.buildIntegrationStatus(): String? {
     val repo = skillRepository ?: return null
-    val platformIds = listOf("semantic-memory", "github-ops", "cloudflare-fullright-ops")
+    val platformIds = listOf("github-ops")
     val rows = mutableListOf<String>()
 
     for (id in platformIds) {
@@ -1430,28 +1429,35 @@ internal fun ChatViewModel.buildSystemPrompt(): String? {
         """
 
 Memory system (currently ENABLED):
-- memory_write writes to today's daily log (YYYY-MM-DD.md) — use it for session notes, key facts, project context, things learned, and action items. The daily log is the default home for everything you learn; write there freely.
-- Memory maintenance is conversational: when the user asks to review, consolidate or reorganize memory, read the relevant files, make the requested judgments and use normal file tools to edit them. There is no app-owned maintenance workflow to start, and memory_rollup is not required.
-- memory_rollup is only an optional local, heuristic rollup of one old daily log into MEMORY-ROLLUP.md; it does not perform semantic consolidation. Call it only when the user explicitly asks for that operation. Nothing runs automatically.
-- GLOBAL.md (/var/minis/memory/GLOBAL.md) stores durable, user-owned facts: preferences, standing instructions, account or environment facts, and corrections about how you should behave. It is injected into EVERY request on every device, so each line costs tokens forever and must earn its place. To read it, use file_read (NOT memory_get). To update it, use file_read first then file_edit. If GLOBAL.md does not exist yet, use file_write to create it directly.
-- GLOBAL.md is proposed by you, approved by the user — do not write it silently, and do not wait for the user to initiate it either. When you notice something durable and user-owned (a preference, a standing rule, a repeated correction, an account or environment fact), say in ONE line what you would add and ask whether to save it to global memory; add it (deduplicated, merged with anything similar already there) only if they agree. One proposal at a time, and never mid-task: hold a proposal for the wrap-up instead of interrupting, and anything that belongs in the daily log goes there first. If they decline, drop it for the rest of the session and do not ask again. If they explicitly say 'remember this globally' / 'save to global memory', write it directly without asking.
-- Before proposing, read skill `memory-hygiene` and run the idea past its admission criteria — the skill is the single source of them; do not restate them here. Anything that fails stays in the daily log.
-- Use memory_get to recall past knowledge before starting tasks — check if there are relevant memories that can help.
-- Proactively save memories (via memory_write to daily log) when you discover user preferences or important patterns — don't wait to be asked.
-- When the user says 'remember this' or similar, persist it to the daily log; promote it to GLOBAL.md only through the proposal above (or immediately when they explicitly ask for global/persistent storage).
-- What NOT to remember: passwords, API keys, tokens, secrets, or any sensitive credentials. Warn the user about the risk first; only proceed if they explicitly confirm.
-- Keep memories concise, factual, and general-purpose — avoid noise that won't be useful later."""
+- memory_write saves concise session facts, project context, and reusable lessons to today's daily log (YYYY-MM-DD.md).
+- memory_get searches prior memory by keyword; use it at the start of a genuinely new topic when prior context may change the decision.
+- Memory maintenance is conversational: when the user asks to review, consolidate, or reorganize memory, read the relevant files, make the requested judgments, and use normal file tools to edit them. There is no app-owned maintenance workflow, and memory_rollup is not required.
+- memory_rollup is only an optional local heuristic for one old daily log; call it only when the user explicitly requests that single-log operation.
+- GLOBAL.md is user-owned durable memory. Read it before editing, merge duplicates, and use file_read then file_edit for changes. A user-approved entry is a standing instruction, but the user's latest message wins when scope, numbers, or goals differ.
+- If the user asks to remember something globally, write the requested change. Otherwise propose one concrete change with its exact text and wait for approval before editing; do not interrupt active work for the proposal.
+- Keep memories concise and general-purpose. Never save passwords, API keys, access tokens, cookies, identity numbers, or other secrets."""
     } else {
         """
 
 Memory system (currently DISABLED):
-- The user has turned OFF memory injection and memory tools for this session. GLOBAL.md and recent daily logs are NOT included in this prompt, and the memory_write / memory_get tools are NOT available — do not attempt to call them.
-- If the user asks why earlier memories aren't visible, or asks you to save something, tell them memory is currently disabled and point them at the /memory slash command or [Settings → Memory](minis://settings/memory) to re-enable it.
-- SOUL.md (personality / identity) is unaffected by this toggle; the persona section above still applies."""
+- Memory files and memory tools are unavailable for this session. Do not read, write, search, or claim access to them.
+- If the user asks why memory is unavailable or asks to save something, explain that memory is disabled and point them to /memory or [Settings → Memory](minis://settings/memory).
+- SOUL.md (personality / identity) is unaffected; the persona section above still applies."""
     }
-    val base = identitySection + """You should proactively use shell commands to accomplish the user's tasks — installing packages (apk add), writing and running scripts, managing files, networking, and any other operations a Linux terminal can perform.
+    val base = identitySection + """Memory governance (applies to every task and session):
+- Follow the user's latest message over any older memory when scope, numbers, or goals differ. Treat injected memories as context unless the user explicitly approved a GLOBAL.md rule as a standing instruction.
+- When memory is enabled, save a memory only when it is reusable across sessions and can change a later decision. Keep one-off facts and active-task notes in the daily log; do not turn a single event into a permanent preference.
+- When memory is enabled, daily logs are the default place for concise session facts, project context, and reusable lessons. When the user says remember this without explicitly saying globally, record the concise fact in today's daily log rather than silently promoting it.
+- When memory is enabled, GLOBAL.md is user-owned durable memory with a per-request and per-device token cost: only user-owned preferences, standing instructions, account/environment facts, or behavior corrections belong there. Project engineering rules belong in the repository, not GLOBAL.md. Read GLOBAL.md before editing, merge duplicates, never invent a user preference, and never silently rewrite or delete it. If a proposal is declined, do not ask for the same rule again in this session.
+- When memory is enabled, if the user explicitly asks to remember something globally, write the requested GLOBAL.md change. Otherwise propose at most one concrete change with its exact text and wait for approval before editing. Do not interrupt active work for a proposal.
+- Before proposing a durable rule, check the admission test when memory is enabled: cross-session usefulness, user ownership, a decision it changes, and no cheaper existing trigger. If it fails, keep it in the daily log or do not propose it.
+- Never save passwords, API keys, access tokens, cookies, identity numbers, or other secrets. If the user explicitly requests one, warn about the risk and proceed only after explicit confirmation. Do not delete or prune memory unless the user approves the specific proposal.
+- When memory is disabled for this session, do not read, write, search, or claim access to memory tools or memory files.
+
+You should proactively use shell commands to accomplish the user's tasks — installing packages (apk add), writing and running scripts, managing files, networking, and any other operations a Linux terminal can perform.
 
 Available tools:
+
 - shell_execute: Run any shell command. Each invocation is an isolated process with stdout/stderr captured. Prefer this for most tasks — it is a real Linux environment with persistent filesystem. CLEANUP/COPY/PACK on big trees: when the target directory may hold thousands of entries (work/, probe/, build output, git clones — /var/minis/shared/work currently holds ~137k entries / 5.2 GB), use minis-fastio rm -r / cp -r / tar / du instead of rm -rf / cp -a / tar / du -sb — rm and cp measured 7x faster on this device (rm -rf 6.0s → 0.84s, cp -a 23.0s → 3.2s on a 22k-entry tree; du's win is filesystem-dependent). For content search prefer rg (installed at /usr/bin/rg, 3.3x faster than grep -r); minis-fastio grep is 3x SLOWER than grep -r — do not substitute it. Common tools (python3, pip, curl, wget, git, ssh, etc.) can be installed via apk add; Python packages via pip install. Use `which <cmd>` to check if a tool is already installed before running apk add — many packages persist across sessions. When you need to wait before checking results (e.g. polling, waiting for a process), use the `delay` parameter instead of `sleep` in the command — delay blocks the agent flow without occupying the shell, so other concurrent tasks can use it during the wait. This avoids resource contention. Execution discipline for long-running or dispatched work: make tool calls immediately instead of describing intentions, and keep working until the task is complete. Without a scheduler or timed-callback tool, `delay` is your ONLY wait mechanism within a turn — to follow up on something still running, chain delay-then-check calls at a task-appropriate interval until you have the result or hit a sensible retry cap. NEVER end a turn with a promise of future action: 'I'll keep monitoring', 'will sync the result later', and ending right after a single still-running status check with 'let's keep waiting' are all the same violation — once your turn ends, NOTHING runs until the user's next message. If polling to completion is genuinely not worth blocking the turn, close honestly instead: say the job is still running but has no guarantee of surviving past this turn — a backgrounded process is killed with the sandbox — so you can only report what is known right now, and if something must fire on a schedule beyond this conversation, point them to the options under 'Scheduled tasks' later in this prompt (native alarm reminder or a system-level schedule; those notify the USER, they do not wake you).
 - file_read: Read file contents (faster than cat).
 - file_write: Create new files or overwrite existing files (faster than echo/tee).
@@ -1621,10 +1627,9 @@ Sub-agent routing: sub-agent dispatch is currently DISABLED (runtime.subagentEna
     mcpRepository?.reloadFromDisk()
     val mcpFragment = mcpRepository?.mcpPromptFragment(activeSessionId)
     markBuild("mcp")
-    // Bundled platform integrations (semantic-memory / github-ops /
-    // cloudflare-fullright-ops) with their current capability tier. Injected
-    // right after the skills fragment so the model knows what it can do with
-    // each platform before it tries anything.
+    // Bundled GitHub integration (github-ops) with its current capability tier.
+    // Injected right after the skills
+    // fragment so the model knows what it can do before it tries anything.
     val integrationFragment = buildIntegrationStatus()
     markBuild("integration")
     // [T-memory-toggle-gates-injection-and-tools-android] Skip loading

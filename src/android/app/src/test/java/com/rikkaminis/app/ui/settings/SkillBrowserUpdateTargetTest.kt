@@ -41,9 +41,9 @@ class SkillBrowserUpdateTargetTest {
         assertEquals(
             "custom-123",
             resolveUpdateTargetId(
-                listOf("custom-123" to "Semantic Memory"),
-                slug = "semantic-memory",
-                incomingName = "Semantic Memory",
+                listOf("custom-123" to "Example Skill"),
+                slug = "example-skill",
+                incomingName = "Example Skill",
             ),
         )
     }
@@ -53,11 +53,11 @@ class SkillBrowserUpdateTargetTest {
         // The common case: installed id equals the incoming name slug.
         // The refresh must land on that record (id pass hits).
         assertEquals(
-            "semantic-memory",
+            "example-skill",
             resolveUpdateTargetId(
-                listOf("semantic-memory" to "Semantic Memory (local rename)"),
-                slug = "semantic-memory",
-                incomingName = "Semantic Memory",
+                listOf("example-skill" to "Example Skill (local rename)"),
+                slug = "example-skill",
+                incomingName = "Example Skill",
             ),
         )
     }
@@ -68,14 +68,14 @@ class SkillBrowserUpdateTargetTest {
         // in the list, a later record matches BY ID — the id pass must win,
         // otherwise the browser silently replaces the wrong skill.
         assertEquals(
-            "semantic-memory",
+            "example-skill",
             resolveUpdateTargetId(
                 listOf(
-                    "custom-123" to "Semantic Memory",
-                    "semantic-memory" to "Some Other Name",
+                    "custom-123" to "Example Skill",
+                    "example-skill" to "Some Other Name",
                 ),
-                slug = "semantic-memory",
-                incomingName = "Semantic Memory",
+                slug = "example-skill",
+                incomingName = "Example Skill",
             ),
         )
     }
@@ -98,11 +98,11 @@ class SkillBrowserUpdateTargetTest {
         // slugs to blank, so the id pass can never hit — only the name pass
         // can find the manual-id record to refresh.
         assertEquals(
-            "semantic-memory",
+            "example-skill",
             resolveUpdateTargetId(
-                listOf("semantic-memory" to "语义记忆"),
+                listOf("example-skill" to "示例技能"),
                 slug = "",
-                incomingName = "语义记忆",
+                incomingName = "示例技能",
             ),
         )
     }

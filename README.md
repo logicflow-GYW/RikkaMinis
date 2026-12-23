@@ -125,13 +125,10 @@ SHA-256  AD:DF:D7:C6:56:06:EB:E7:05:07:5B:2E:B1:9C:A7:B8
   `workspace/attachments/offloads/browser` 是每会话私有（物理位于
   `minis-sessions/<sid>/`），只有 `shared/memory/skills/mcp-servers/mounts`
   跨会话共享。
-- **三大平台内置集成（GitHub / Cloudflare / Hugging Face）。** 完整能力见下文
-  [内置平台集成](#内置平台集成github--cloudflare--hugging-face)。简单说：三个
-  平台技能（语义记忆、GitHub 自动化、Cloudflare 运维）直接打进 APK，构建系统
-  提示词时根据你是否配置了对应的 API token（`HF_TOKEN` / `GITHUB_TOKEN` /
-  `CF_API_TOKEN`）动态计算每个平台的可用能力等级，并把「内置集成」表格注入
-  系统提示词——智能体一上来就清楚知道每个平台能做什么、不能做什么，不用靠
-  试错猜测。
+- **GitHub 内置集成。** 完整能力见下文
+  [内置平台集成](#内置平台集成github)。GitHub 运维技能直接打进 APK，
+  构建系统提示词时根据是否配置 `GITHUB_TOKEN` 动态计算可用能力等级，并把
+  「内置集成」表格注入系统提示词。
 
 **协作模式。** 这个 fork 本身是在人机协作闭环中用它自己开发的——你（决策/验证）
 + AI agent（执行/迭代）+ 外挂平台（编译/发布/存储），循环迭代。详见
@@ -176,12 +173,12 @@ SHA-256  AD:DF:D7:C6:56:06:EB:E7:05:07:5B:2E:B1:9C:A7:B8
   稳定版**同设备共存**（各自数据目录与进程名），同时也是主号那棵树处于手术中时的
   可用构建。它跟随上游 main 自动同步（每晚或手动派发）。详见
   [docs/ALT_ACCOUNT.md](docs/ALT_ACCOUNT.md)。
-- **平台技能打进资产包。** `semantic-memory`、`github-ops`、
-  `cloudflare-fullright-ops`、`skill-creator` 四个技能（含脚本）随 APK
-  一起打包在 `assets/skills/`，安装即自带，无需手动安装。
-- **集成状态动态注入 system prompt。** 每个内置技能带一份 `requirements.json`
-  声明它需要的环境变量，运行时按「哪些配置了」推导能力等级，把结论作为
-  `[IntegrationStatus]` 日志输出 + 「内置集成」表格注入系统提示词。
+- **精选技能打进资产包。** 仅 `skill-creator` 与 `github-ops`（含脚本）随 APK
+  一起打包在 `assets/skills/`，安装即自带；其他技能由用户自行导入。记忆治理规则
+  已下沉到每个会话默认系统提示词，不再作为可选技能。
+- **GitHub 集成状态动态注入 system prompt.** 内置 `github-ops` 带一份
+  `requirements.json` 声明它需要的环境变量，运行时按「哪些配置了」推导能力等级，
+  把结论作为 `[IntegrationStatus]` 日志输出 + 「内置集成」表格注入系统提示词。
 
 
 **为什么 proot 从源码构建？** 沙箱引擎 `libproot.so` 需要用上游的 Android 10+
@@ -198,65 +195,31 @@ proot / jieba / crash_handler 由各自的脚本构建，其余 cpp 改动需要
 
 ---
 
-## 内置平台集成（GitHub / Cloudflare / Hugging Face）
+## 内置平台集成（GitHub）
 
-> **这一节是本 fork 相对上游最重要、也最容易忽略的结构性改动。**
-> 它把一个"端侧单机智能体"扩展成了**一端脑三平台手**的形态——
-> 智能体不只是在你手机上跑 shell / 浏览器，还能直接操作三个外部平台。
-> 如果只是拿源码构建却不知道这层的存在，你会困惑"为什么 system prompt
-> 里多了一张内置集成表格"。
+> 本 fork 在应用内置提示词中动态说明 GitHub 技能当前可用的能力，
+> 让智能体不用靠试错判断是否已配置对应 token。
 
-### 一句话
-
-RikkaMinis 打包了三个**平台技能**——每个技能封装一个外部平台的常用操作，
-通过各自的 `requirements.json` 声明它依赖的环境变量。构建系统提示词时读取你
-配置的 token，为每个平台算出一个当前能力等级（零配置 / 只读 / 完整），把结论
-**动态注入 system prompt**，让智能体不用靠试错就知道自己此刻能碰哪些平台。
-
-### 三平台各管什么
+### GitHub 集成做什么
 
 | 平台 | 技能 | 能做什么 | 需要的 token | 最低 / 完整等级 |
 |---|---|---|---|---|
 | **GitHub** | `github-ops` | 推送代码、触发 CI、管理 issue/label/release/PR、查状态 | `GITHUB_TOKEN` | Tier 1 只读 · Tier 2 完整 |
-| **Cloudflare** | `cloudflare-fullright-ops` | 列/部署 Worker、管理 KV / R2、查 Zone / DNS | `CF_API_TOKEN` | Tier 1 只读 · Tier 2 完整 |
-| **Hugging Face** | `semantic-memory` | 语义搜索历史经验、读写 HF Dataset、跨设备持久化记忆 | `HF_TOKEN` | Tier 0 零配置搜索 · Tier 2 完整读写 |
 
-配置入口：**Settings → Environments**（或 `minis-config envvars`）。三个 token
-都是标准的个人 API token，各自平台的 dashboard 里创建。**注意：token 直接存储在
-本地（供判级时读取），不会出现在任何日志里，默认也不纳入备份导出——
-除非你在备份里显式勾选"包含机密"。**
+配置入口：**Settings → Environments**（或 `minis-config envvars`）。Token 本地保存，
+不会出现在日志中，默认不纳入备份导出（除非显式勾选「包含机密」）。
 
 ### 能力等级怎么算（`buildIntegrationStatus`）
 
-每个技能自带的 `requirements.json` 声明它需要的环境变量（如 GitHub 需要
-`GITHUB_TOKEN`）。运行时对照应用的环境变量存储，按以下规则推等级：
+GitHub 内置技能的 `requirements.json` 声明所需环境变量。运行时对照应用
+环境变量存储计算 Tier 1（只读）或 Tier 2（完整），并将结果写入
+`[IntegrationStatus]` 日志、注入 system prompt 的「内置集成」表格。未配置时标为
+「🔒 需配置」，不会误标为可用。
 
-- **Tier 0 — 零配置**：不需要任何 token 就能干的公共能力（比如语义记忆的
-  公开搜索）。
-- **Tier 1 — 只读**：声明了 env 且**部分**配置了 token（能读公开数据或有限操作）。
-- **Tier 2 — 完整**：声明了 env 且**全部**配置了 token（完整读写 / 部署）。
+### 技能存储
 
-当前等级会：
-1. 以 **`[IntegrationStatus]` 日志行**输出（`logcat | grep IntegrationStatus`），
-   附带 `declared=` 和 `found=` 的环境变量清单——排查"以为配了却显示需配置"时
-   一眼定位是哪个变量没被读到，不用瞎猜。
-2. 以**「内置集成」表格**注入 system prompt（紧跟技能列表之后、MCP 服务器
-   之前，独立的 `## 内置集成` 区块），智能体据此决定用哪种方式干活。没配置
-   token 的平台会标成 "🔒 需配置"，绝不虚标为 "⚡ 零配置可用"——宁可让它
-   什么都不干，也不能让它误导智能体去操作。
-
-### 三个技能怎么升级
-
-技能本体在仓库 `src/android/app/src/main/assets/skills/<skill>/` 下（SKILL.md
-+ requirements.json + 脚本）。改动这些文件 → 提交 → CI 重新打包 → 新 APK 里
-就是新版本技能。本地开发时也可以覆盖 `/var/minis/skills/<skill>/` 直接生效
-（应用优先读 /var/minis/skills，有才回落到 assets 内置版）。
-
-### 隐私注记
-
-平台技能只在你**明确让智能体使用**对应平台时才发起请求（换句话说：你
-在对话里让它"帮我查一下 GitHub issue"）。应用本身不会后台偷偷调用任何平台。
-token 只用于这些显式请求的鉴权。
+用户导入的技能仍由通用技能仓库管理。应用不因 APK 内置技能名单变化而删除已保存
+的技能；本地 `/var/minis/skills/<skill>/` 内容优先，没有时才回落到 APK 的内置资产。
 
 ---
 
@@ -271,7 +234,7 @@ token 只用于这些显式请求的鉴权。
 | **大目录高速原语** | 沙箱里的 `rm` / `cp` / `tar` / `du` 有原生实现兜底（`minis-fastio`），绕开 PRoot 每次系统调用 100–200 µs 的翻译税：2 万条目删除实测 6.0 s → 0.84 s，复制 23.0 s → 3.2 s。内容搜索仍用 ripgrep。 |
 | **浏览器自动化** | 智能体可以代表你浏览并操作网页。 |
 | **技能与记忆** | 可扩展技能 + 跨会话的持久记忆。完整技能包与记忆文件包含在本地备份中。 |
-| **平台集成** | 内置 GitHub / Cloudflare / Hugging Face 三平台技能，按配置的 token 动态注入可用能力（详见上节）。 |
+| **平台集成** | 内置 GitHub 集成，按配置的 token 动态注入可用能力（详见上节）。 |
 | **本地备份与恢复** | 把配置、凭据（可选）、技能、记忆、MCP 服务器与聊天历史（文本、最近 N 天）导出到一个可移植的 JSON 文件。 |
 | **工作区** | 把工作组织到独立上下文中，通过 `minis://workspace/` 访问。工作区、附件、offload 与浏览器目录是**每会话私有**的（`minis-sessions/<sid>/`）；跨会话共享的只有 `shared/`、`memory/`、`skills/`、`mcp-servers/` 与挂载目录。 |
 | **原生卸载（offload）** | 繁重或平台特定的工作交给原生代码而非沙箱处理。 |
@@ -435,10 +398,7 @@ ANSI/CSI/OSC 解析与 TUI 渲染引擎。
 [Reorderable](https://github.com/Calvin-LL/Reorderable)、[ACRA](https://github.com/ACRA/acra)
 （均为 Apache-2.0），以及 [Shizuku](https://github.com/RikkaApps/Shizuku-API)（MIT）。
 
-**平台服务** — [Hugging Face](https://huggingface.co)（`semantic-memory` 平台技能的
-嵌入模型 `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` 经其
-Inference API 调用）、[GitHub Actions](https://github.com/features/actions)
-（APK 构建与发布 CI）。
+**平台服务** — [GitHub Actions](https://github.com/features/actions)（APK 构建与发布 CI）。
 
 ---
 

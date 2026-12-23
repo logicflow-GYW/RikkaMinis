@@ -215,22 +215,11 @@ internal fun AssistantMessageView(
     // Stage D: "Revert Compact" action for an info block whose toolName is
     // "compact" — mirrors the flat AssistantInfo branch in ChatScreen.kt.
     onRevert: (() -> Unit)? = null,
-    // [fix/zero-chunk-cancel] Non-zero while the request is out with no content
-    // yet; drives the TypingIndicator elapsed counter. Default 0 keeps every
-    // other caller (previews, legacy paths) rendering the plain indicator.
-    awaitingResponseSinceMs: Long = 0L,
-    // This is the selected process presentation, not a live/settled state transition.
     processDisplay: ProcessDisplay,
     collapseAllEpoch: Int = 0,
-    onOpenProcess: (() -> Unit)? = null,
-    queueWaitingAhead: Int,
 ) {
-    val compactProcess = processDisplay == ProcessDisplay.PANEL && message.role == "assistant"
     val foldedProcess = processDisplay == ProcessDisplay.FOLDED && message.role == "assistant"
-    val showThinking = message.canShowProcessThinking()
-    val processStatus = if (compactProcess) {
-        remember(message.toolBlocks, showThinking) { chatProcessStatus(message.toolBlocks, showThinking) }
-    } else null
+    val showThinking = canShowThinkingInline(message.thinkingLevel)
 
     var foldChoices by rememberSaveable(message.id) { mutableStateOf(hashMapOf<String, Boolean>()) }
     var foldChoicesEpoch by rememberSaveable(message.id) { mutableStateOf(0) }
@@ -272,27 +261,16 @@ internal fun AssistantMessageView(
         // self-contained 44dp card with its own padding, so nothing collapses.
         if (message.role != "system") {
             AssistantHeader()
-            if (compactProcess && processStatus != null && processStatus.canOpenChatProcess(message.isStreaming) && onOpenProcess != null) {
-                ChatProcessEntry(
-                    status = processStatus,
-                    isStreaming = message.isStreaming,
-                    showWait = message.isAwaitingModelResponse,
-                    queueWaitingAhead = queueWaitingAhead,
-                    awaitingResponseSinceMs = awaitingResponseSinceMs,
-                    onToggle = onOpenProcess,
-                )
-            }
         }
 
         // Text and notices keep their original keys and ordering. Unlike a
         // folding planner, this projection never looks ahead to later tools.
-        val toolPillBlocks = if (compactProcess) emptyList() else message.toolBlocks.filter { it.kind == "tool_use" }
-        val lastThinkingId = if (compactProcess) null else message.toolBlocks.lastOrNull { it.kind == "thinking" }?.id
+        val toolPillBlocks = message.toolBlocks.filter { it.kind == "tool_use" }
+        val lastThinkingId = message.toolBlocks.lastOrNull { it.kind == "thinking" }?.id
         val lastBlockIdOverall = message.toolBlocks.lastOrNull()?.id
         val hasAnyTextBlock = message.toolBlocks.any { it.kind == "text" && it.content.isNotEmpty() }
         val lastTextBlockIndex = message.toolBlocks.indexOfLast { it.kind == "text" }
         message.toolBlocks.forEachIndexed { index, block ->
-            if (compactProcess && block.isChatProcessBlock()) return@forEachIndexed
             val foldRun = if (foldedProcess) foldedByIndex[index] else null
             if (foldRun != null) {
                 val expanded = activeChoices[foldRun.key] == true
@@ -1272,45 +1250,6 @@ private fun ThinkingFullContentDialog(content: String, onDismiss: () -> Unit) {
                         }
                     }
                 }
-            }
-        }
-    }
-}
-
-/** Lazy, selectable reasoning body shared by the compact process reader. */
-@Composable
-internal fun ChatProcessThinkingText(content: String) {
-    val textColor = MaterialTheme.colorScheme.onSurface
-    val snapshot = content
-    var chunks by remember(content) { mutableStateOf<List<IntRange>?>(null) }
-    LaunchedEffect(content) {
-        chunks = withContext(Dispatchers.Default) { ThinkingReadPlanner.chunks(content) }
-    }
-    val ranges = chunks
-    if (ranges == null) {
-        DecorativeSpinner(color = textColor, modifier = Modifier.padding(24.dp).size(40.dp))
-    } else {
-        LazyColumn(modifier = Modifier.fillMaxSize()) {
-            items(count = ranges.size, key = { ranges[it].first }) { index ->
-                val range = ranges[index]
-                val snapshot = remember(snapshot, range) { snapshot.substring(range.first, range.last + 1) }
-                androidx.compose.ui.viewinterop.AndroidView(
-                    factory = { ctx ->
-                        android.widget.TextView(ctx).apply {
-                            textSize = 14f
-                            setTextColor(textColor.toArgb())
-                            setTextIsSelectable(true)
-                            text = snapshot
-                        }
-                    },
-                    update = { textView ->
-                        textView.setTextColor(textColor.toArgb())
-                        if (shouldSyncFullContentText(textView.text, snapshot)) {
-                            textView.text = snapshot
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                )
             }
         }
     }

@@ -1181,14 +1181,14 @@ internal object ConfigBuiltins {
                 defaultValue = false,
             )
         )
-        // Three-state process presentation. Legacy boolean values are read only
-        // as a migration fallback; this field writes only the new string key.
+        // Inline process presentation. Legacy boolean values remain a read-only
+        // migration fallback; the removed drawer token resolves to folded.
         r.register(
             ClosureField(
                 path = "chat.toolProcessDisplay",
                 displayName = "Execution process display",
-                description = "panel shows the process drawer, folded groups consecutive tool calls inline, expanded shows every block inline.",
-                valueSchema = ConfigSchema.StrEnum(listOf("panel", "folded", "expanded")),
+                description = "folded groups consecutive tool calls inline; expanded shows every block inline.",
+                valueSchema = ConfigSchema.StrEnum(listOf("folded", "expanded")),
                 risk = ConfigRisk.NORMAL,
                 revertable = true,
                 reader = {

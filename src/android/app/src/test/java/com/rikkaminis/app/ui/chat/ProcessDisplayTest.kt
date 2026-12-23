@@ -2,29 +2,31 @@ package com.rikkaminis.app.ui.chat
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ProcessDisplayTest {
-    @Test fun `all stored and legacy combinations resolve deterministically`() {
-        val tokens = listOf(null, "panel", "folded", "expanded", "invalid")
-        for (stored in tokens) for (present in listOf(false, true)) for (legacy in listOf(false, true)) {
-            val actual = resolveProcessDisplay(stored, present, legacy)
-            val expected = when (stored) {
-                "panel" -> ProcessDisplay.PANEL
-                "folded" -> ProcessDisplay.FOLDED
-                "expanded" -> ProcessDisplay.EXPANDED
-                else -> if (!present) ProcessDisplay.FOLDED
-                    else if (legacy) ProcessDisplay.PANEL else ProcessDisplay.EXPANDED
-            }
-            assertEquals("stored=$stored present=$present legacy=$legacy", expected, actual)
+    @Test fun `removed panel token always falls back to folded`() {
+        for (present in listOf(false, true)) for (legacy in listOf(false, true)) {
+            assertEquals(ProcessDisplay.FOLDED, resolveProcessDisplay("panel", present, legacy))
         }
     }
 
-    @Test fun `wire tokens round trip and unknown tokens are rejected`() {
+    @Test fun `stored inline modes take precedence and legacy values migrate`() {
+        assertEquals(ProcessDisplay.FOLDED, resolveProcessDisplay("folded", true, false))
+        assertEquals(ProcessDisplay.EXPANDED, resolveProcessDisplay("expanded", true, true))
+        assertEquals(ProcessDisplay.FOLDED, resolveProcessDisplay(null, false, false))
+        assertEquals(ProcessDisplay.FOLDED, resolveProcessDisplay(null, false, true))
+        assertEquals(ProcessDisplay.FOLDED, resolveProcessDisplay(null, true, true))
+        assertEquals(ProcessDisplay.EXPANDED, resolveProcessDisplay(null, true, false))
+        assertEquals(ProcessDisplay.FOLDED, resolveProcessDisplay("invalid", false, false))
+        assertEquals(ProcessDisplay.EXPANDED, resolveProcessDisplay("invalid", true, false))
+    }
+
+    @Test fun `only folded and expanded wire tokens are accepted`() {
+        assertEquals(2, ProcessDisplay.values().size)
         for (mode in ProcessDisplay.values()) assertEquals(mode, ProcessDisplay.fromWireToken(mode.wireToken))
+        assertEquals(null, ProcessDisplay.fromWireToken("panel"))
         assertEquals(null, ProcessDisplay.fromWireToken("other"))
         assertFalse(ProcessDisplay.values().any { it.wireToken == "" })
-        assertTrue(resolveProcessDisplay(null, false, true) == ProcessDisplay.FOLDED)
     }
 }

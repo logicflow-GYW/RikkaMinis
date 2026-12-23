@@ -10,12 +10,10 @@ import java.security.MessageDigest
  * install was gated on the SKILL.md `version` alone. When a bundled *script*
  * changed but the version string stayed put, the gate returned early and the
  * sibling extraction never ran — so the fix shipped inside the APK and reached
- * nobody. Caught in the wild: `FIX-RV-C2`'s zero-count guard was present in
- * `assets/skills/semantic-memory/semantic_memory.py` (22419 B) while the
- * device's live `/var/minis/skills/semantic-memory/semantic_memory.py`
- * (21204 B, both SKILL.md at `version: 1.4.1`) did not contain it. Any
- * "script-only fix" was therefore a dead letter for every existing install —
- * the delivery gap was systemic, not specific to that one guard.
+ * nobody. Caught in the wild: a shipped skill's script was updated in APK
+ * assets without a version bump, while an existing install kept the older
+ * payload. Any "script-only fix" was therefore a dead letter for existing
+ * installs — the delivery gap was systemic, not specific to that one guard.
  *
  * The sibling payload is now gated by a content hash: [MANIFEST_NAME] records
  * the hash of what was last extracted, so "the APK's payload changed" is the
@@ -41,7 +39,7 @@ import java.security.MessageDigest
  * Context/AssetManager and can't run on the JVM, so the hash and manifest
  * contracts live here, the same split [SkillMetadataSync] uses.
  */
-// ponytail: 每次启动全量读一遍内置技能资产（4 技能 ≈100KB 兄弟文件）做哈希 | 天花板: 资产涨到 MB 级后启动可感知 | 升级触发: 内置技能资产总体积增长到启动耗时可见，或需要"部分文件更新"时改为构建期生成清单
+// ponytail: 每次启动全量读一遍当前白名单技能资产做哈希 | 天花板: 资产涨到 MB 级后启动可感知 | 升级触发: 内置技能资产总体积增长到启动耗时可见，或需要"部分文件更新"时改为构建期生成清单
 internal object SkillAssetSync {
 
     /** Sidecar manifest at the skills root: `dirName=<sha256 hex>` per line. */
@@ -100,8 +98,8 @@ internal object SkillAssetSync {
      *
      * Why this exists (found 2026-10-15, device-verified): [needsExtraction]'s
      * gate sits behind an `importSource == BUNDLED` guard in
-     * [SkillRepository.installBundledSkill], and the maintainer device has all
-     * four shipped skills labelled `file` (skills UI shows 「文件导入」, row
+     * [SkillRepository.installBundledSkill], and the maintainer device had
+     * shipped skills labelled `file` (skills UI shows 「文件导入」, row
      * versions equal the shipped ones, on-disk SKILL.md byte-identical to the
      * APK's). The guard therefore skipped exactly the installs the gate was
      * written for — no manifest, no extraction, no log line — so FIX-RV-C2's

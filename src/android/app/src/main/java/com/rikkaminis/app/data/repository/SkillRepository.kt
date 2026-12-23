@@ -77,26 +77,28 @@ internal fun mergeSessionSkillEnablement(
     overrideRows[id] ?: globalEnabled(id) ?: false
 }
 
+/** Only these general-purpose skills are shipped and auto-installed by the APK. */
+internal val BUILTIN_SKILL_IDS: Set<String> = setOf("skill-creator", "github-ops")
+
+internal fun isBuiltinSkillId(id: String): Boolean = id in BUILTIN_SKILL_IDS
+
 class SkillRepository(private val context: Context) {
 
     companion object {
         private const val TAG = "SkillRepository"
         private const val DB_NAME = "skills.db"
         private const val DB_VERSION = 3
-        // [s38a] 20 -> 40: 8 of 28 skills never entered the prompt under the
-        // old budget (4 of them core engineering skills — cloudflare-fullright-ops
-        // is the standard path in GLOBAL.md). Token cost grows linearly; the
-        // 3-tier priority below is unchanged. Upgrade path if skills > 40:
-        // keyword prefilter -> embedding retrieval (see backlog §38-A).
+        // [s38a] 20 -> 40: the prompt budget covers the shipped core skills
+        // plus user-installed skills. Token cost grows linearly; the 3-tier
+        // priority below is unchanged. Upgrade path if skills > 40: keyword
+        // prefilter -> embedding retrieval (see backlog §38-A).
         private const val MAX_SKILLS_IN_PROMPT = 40
-        // [s39] 200 -> 400: 2 of 31 shipped skills were cut mid-sentence
-        // (tierflow-key-harvest 243 / rikkaminis-dev-methodology 206), and the
-        // cut tail is always the trigger clause — exactly the part the agent
-        // needs to decide whether to read the skill at all. Truncation happens
-        // at render time in [skillPromptFragment], never on the stored row, so
-        // no migration is involved. 400 covers the longest shipped description
-        // with headroom; revisit (sentence-boundary cut) only if a real
-        // description exceeds it.
+        // [s39] 200 -> 400: long skill descriptions were previously cut
+        // mid-sentence, and the cut tail is often the trigger clause — exactly
+        // the part the agent needs to decide whether to read the skill at all.
+        // Truncation happens at render time in [skillPromptFragment], never on
+        // the stored row, so no migration is involved. 400 covers the bundled
+        // and user-installed descriptions with headroom.
         private const val MAX_SKILL_DESC_LENGTH = 400
         /** [dv22-B4] Ids per batched `IN (…)` SELECT in
          *  [sessionEnablementMap]. SQLITE_MAX_VARIABLE_NUMBER is 999 on older
@@ -2011,10 +2013,9 @@ class SkillRepository(private val context: Context) {
      * skill: `SKILL.md` (required, carries name/description/version in the
      * YAML frontmatter) is installed into the registry, and every sibling
      * file (`scripts/`, `*.py`, `*.pkl`, `requirements.json`, …) is
-     * extracted to the skill's sandbox directory. This replaces the old
-     * single hardcoded `skill-creator` bundle so platform skills
-     * (semantic-memory, github-ops, cloudflare-fullright-ops) ship
-     * in the app out of the box.
+     * extracted to the skill's sandbox directory. Only the explicit
+     * [BUILTIN_SKILL_IDS] allowlist is installed from the APK; all other
+     * skills must come from the user's own skill store or an import.
      *
      * Two gates, deliberately different scopes:
      *  - **SKILL.md / registry row** — version-gated (same-or-newer local
@@ -2033,7 +2034,7 @@ class SkillRepository(private val context: Context) {
         try {
             val skillDirs = context.assets.list("skills") ?: return
             for (dirName in skillDirs) {
-                installBundledSkill(dirName)
+                if (isBuiltinSkillId(dirName)) installBundledSkill(dirName)
             }
         } catch (e: Exception) {
             Log.w(TAG, "installBundledSkills failed: ${e.message}")
@@ -2054,8 +2055,8 @@ class SkillRepository(private val context: Context) {
         val rowBefore = _skills.value.find { it.id == dirName }
 
         // [fix/bundled-row-adoption] A shipped skill's row can carry a foreign
-        // source label — the maintainer device has all four labelled `file`
-        // (「文件导入」), version equal to the shipped one, on-disk SKILL.md
+        // source label — the maintainer device had shipped rows labelled
+        // `file` (「文件导入」), version equal to the shipped one, on-disk SKILL.md
         // byte-identical to the APK's. Without this the guard inside the early
         // return below skipped exactly those installs, so the content-hash gate
         // never ran and script-only fixes stayed in the APK. Adopt once, then
@@ -2137,8 +2138,8 @@ class SkillRepository(private val context: Context) {
 
     /**
      * [fix/bundled-row-adoption] Wiring half of the adoption decision — see
-     * [SkillAssetSync.isAdoptableBundledRow] for the incident (all four shipped
-     * skills labelled `file` on the maintainer device) and for why the
+     * [SkillAssetSync.isAdoptableBundledRow] for the incident (shipped skills
+     * labelled `file` on the maintainer device) and for why the
      * declaration, not the file bytes, is what gets compared.
      */
     private fun isAdoptableBundledRow(existing: Skill, parsed: ParsedSkill, bundledVersion: String): Boolean =

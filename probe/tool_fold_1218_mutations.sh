@@ -3,7 +3,7 @@
 # 精确变异，确认夹具精确翻红后还原（源码不被改动）。
 # 用法: sh probe/tool_fold_1218_mutations.sh
 set -e
-ROOT=/var/minis/shared/work/tool-fold-1218/repo
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 WORK=/var/minis/shared/work/tool-fold-1218/mut
 LIBS=/var/minis/shared/work/jvm-libs
 CP="$LIBS/junit-4.13.2.jar:$LIBS/hamcrest-core-1.3.jar:$LIBS/json-20231013.jar"
@@ -58,12 +58,9 @@ run_arm "cancel_not_terminal" "is Input.Tool -> block.outcome == ToolOutcome.CAN
 run_arm "live_uses_settled_plan" \
   "foldedRuns(blocks, planLive(liveInputs(blocks), enabled = true))" \
   "foldedRuns(blocks, plan(inputs(blocks), enabled = true, turnEnded = true))"
-run_arm "migration_getboolean_default" \
-  "    legacyPresent && legacyValue -> ProcessDisplay.PANEL
-    legacyPresent -> ProcessDisplay.EXPANDED
-    else -> ProcessDisplay.FOLDED" \
-  "    legacyValue -> ProcessDisplay.PANEL
-    else -> ProcessDisplay.EXPANDED"
+run_arm "panel_token_must_fall_back_to_folded" \
+  'if (stored == "panel") return ProcessDisplay.FOLDED' \
+  'if (stored == "panel") return ProcessDisplay.EXPANDED'
 run_arm "dedupe_as_failed" "ToolBlockStatus.DEDUPLICATED -> Input.Tool(ToolOutcome.SUCCEEDED)" "ToolBlockStatus.DEDUPLICATED -> Input.Tool(ToolOutcome.FAILED)"
 run_arm "subagent_not_barrier" '"spawn_agent", "subagent_task", "delegate_task", "user_ask", "ask_user",' '"nothing",'
 echo "ALL MUTATION ARMS RED AS EXPECTED"
