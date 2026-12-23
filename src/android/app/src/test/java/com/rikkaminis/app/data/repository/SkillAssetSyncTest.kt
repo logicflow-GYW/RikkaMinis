@@ -11,10 +11,10 @@ import org.junit.Test
  * extraction gate.
  *
  * Regression background (2026-10-14, device-verified): `installBundledSkill`
- * gated the entire install — including the sibling extraction — on the SKILL.md
- * `version`. FIX-RV-C2's zero-count guard was therefore present in
- * `assets/skills/semantic-memory/semantic_memory.py` inside the APK while the
- * live file on the device did not have it (both sides at `version: 1.4.1`).
+ * gated the entire install — including sibling extraction — on the SKILL.md
+ * `version`. A script-only fix could therefore be present in the APK while the
+ * live extracted file on the device still had the old bytes. These tests pin
+ * the separate sibling-payload hash gate.
  *
  * These tests pin the two properties the fix depends on:
  *  - the hash is *stable* for an unchanged payload (otherwise every launch
@@ -84,9 +84,9 @@ class SkillAssetSyncTest {
     @Test
     fun manifestRoundTrips() {
         val hashes = mapOf(
-            "semantic-memory" to "aa11",
+            "skill-creator" to "aa11",
             "github-ops" to "bb22",
-            "cloudflare-fullright-ops" to "cc33",
+            "user-imported-skill" to "cc33",
         )
         val text = SkillAssetSync.renderManifest(hashes)
         assertEquals(hashes, SkillAssetSync.parseManifest(text))
@@ -129,20 +129,20 @@ class SkillAssetSyncTest {
 
     // ------------------------------------------------------------------
     // [fix/bundled-row-adoption] — the row-label gate in front of the hash
-    // gate above. Device fixture: all four shipped skills are labelled `file`
+    // gate above. Device fixture: shipped skills may be labelled `file`
     // while their declarations still equal the shipped ones.
     // ------------------------------------------------------------------
 
     /** As shipped in the APK and as still present on the device's disk. */
-    private val shippedSemanticMemory = SkillAssetSync.Declaration(
-        name = "semantic-memory",
-        description = "HF 语义记忆系统 — 用自然语言搜索历史经验（不依赖关键词）。",
-        version = "1.4.1",
+    private val shippedGithubOps = SkillAssetSync.Declaration(
+        name = "github-ops",
+        description = "Trigger on ANY Git/GitHub op, workflow, or how to use GitHub.",
+        version = "1.0.4",
     )
 
     @Test
     fun adoptsForeignLabelledRowWhoseDeclarationIsStillShipped() {
-        // The maintainer device: source=file, version 1.4.1 == shipped 1.4.1,
+        // The maintainer device: source=file, version 1.0.4 == shipped 1.0.4,
         // on-disk SKILL.md byte-identical to the APK's → our copy, adopt it so
         // the payload gate becomes reachable.
         for (foreign in listOf("file", "url", "session")) {
@@ -151,8 +151,8 @@ class SkillAssetSyncTest {
                 SkillAssetSync.isAdoptableBundledRow(
                     storedSource = foreign,
                     bundledSource = "bundled",
-                    stored = shippedSemanticMemory,
-                    bundled = shippedSemanticMemory,
+                    stored = shippedGithubOps,
+                    bundled = shippedGithubOps,
                 ),
             )
         }
@@ -166,8 +166,8 @@ class SkillAssetSyncTest {
             SkillAssetSync.isAdoptableBundledRow(
                 storedSource = "bundled",
                 bundledSource = "bundled",
-                stored = shippedSemanticMemory,
-                bundled = shippedSemanticMemory,
+                stored = shippedGithubOps,
+                bundled = shippedGithubOps,
             ),
         )
     }
@@ -178,9 +178,9 @@ class SkillAssetSyncTest {
         // row is theirs — a fork keeps its content instead of being overwritten
         // by the next shipped payload.
         val forked = listOf(
-            shippedSemanticMemory.copy(description = "my tuned copy"),
-            shippedSemanticMemory.copy(version = "1.5.0"),
-            shippedSemanticMemory.copy(name = "semantic-memory-mine"),
+            shippedGithubOps.copy(description = "my tuned copy"),
+            shippedGithubOps.copy(version = "1.5.0"),
+            shippedGithubOps.copy(name = "github-ops-mine"),
         )
         for (stored in forked) {
             assertFalse(
@@ -189,7 +189,7 @@ class SkillAssetSyncTest {
                     storedSource = "file",
                     bundledSource = "bundled",
                     stored = stored,
-                    bundled = shippedSemanticMemory,
+                    bundled = shippedGithubOps,
                 ),
             )
         }
@@ -199,13 +199,13 @@ class SkillAssetSyncTest {
     fun normalisedBundledVersionTakesPartInTheComparison() {
         // installBundledSkill normalises a blank shipped version to "1.0.0"
         // before writing the row, so compare the same normalised value.
-        val bundled = shippedSemanticMemory.copy(version = "1.0.0")
+        val bundled = shippedGithubOps.copy(version = "1.0.0")
         assertTrue(
             SkillAssetSync.isAdoptableBundledRow("file", "bundled", bundled, bundled),
         )
         assertFalse(
             SkillAssetSync.isAdoptableBundledRow(
-                "file", "bundled", shippedSemanticMemory, bundled,
+                "file", "bundled", shippedGithubOps, bundled,
             ),
         )
     }

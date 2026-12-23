@@ -24,8 +24,8 @@ class SkillImportPreferredIdTest {
     @Test
     fun resolveImportId_validPreferredId_winsOverNameSlug() {
         assertEquals(
-            "semantic-memory",
-            SkillRestorePolicy.resolveImportId("semantic-memory", "name-slug"),
+            "example-skill",
+            SkillRestorePolicy.resolveImportId("example-skill", "name-slug"),
         )
     }
 

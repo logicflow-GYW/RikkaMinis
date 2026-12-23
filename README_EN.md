@@ -164,11 +164,9 @@ cross-boundary rule are in [protocol invariants](docs/stability/protocol-invaria
   cross-session storage semantics: `workspace/attachments/offloads/browser`
   are private per session (physically under `minis-sessions/<sid>/`), while
   only `shared/memory/skills/mcp-servers/mounts` are shared across sessions.
-- **Bundled platform integrations (GitHub / Cloudflare).** Full detail in
-  [Built-in platform integrations](#built-in-platform-integrationsgithub--cloudflare).
-  The app injects capability tiers derived from `GITHUB_TOKEN` / `CF_API_TOKEN`.
-  The semantic-memory skill remains available as a regular skill, but is not
-  auto-listed as a platform integration.
+- **Bundled GitHub integration.** Full detail in
+  [Built-in platform integration](#built-in-platform-integrationgithub).
+  The app injects a capability tier derived from `GITHUB_TOKEN`.
 
 **Collaboration pattern.** This fork is itself developed through a
 human–AI closed loop: you (decide/verify) + AI agent (execute/iterate) +
@@ -224,16 +222,15 @@ See [docs/DEVELOPMENT_LIFECYCLE.md](docs/DEVELOPMENT_LIFECYCLE.md).
   a buildable copy of the tree while this one is mid-surgery. It follows upstream
   main automatically (nightly, or on dispatch). See
   [docs/ALT_ACCOUNT.md](docs/ALT_ACCOUNT.md).
-- **Platform skills shipped in assets.** `github-ops`,
-  `cloudflare-fullright-ops`, `semantic-memory`, `skill-creator`, and other
-  skills (with their scripts) are bundled under `app/src/main/assets/skills/`.
-  Semantic memory remains available as a regular skill, but is no longer
-  auto-injected as a built-in platform integration.
-- **Two platform integration statuses are injected into the system prompt.**
-  GitHub and Cloudflare skills carry `requirements.json` files; the app derives
-  each capability tier from configured env vars, emits `[IntegrationStatus]`
-  logs, and injects an "Integrations" table. Other skills remain available
-  through the regular skill repository.
+- **Selected skills shipped in assets.** Only `skill-creator` and
+  `github-ops` (including its scripts) are bundled under
+  `app/src/main/assets/skills/`; other skills are user-imported. Memory governance
+  is part of every session's default system prompt, not an optional skill.
+- **GitHub integration status is injected into the system prompt.**
+  The bundled GitHub skill carries `requirements.json`; the app derives its
+  capability tier from configured env vars, emits `[IntegrationStatus]` logs, and
+  injects an "Integrations" table. Other skills remain available through the
+  regular skill repository.
 
 
 **Why build proot from source?** The sandbox engine `libproot.so` needs to be
@@ -255,21 +252,19 @@ normally.
 
 ---
 
-## Built-in platform integrations (GitHub / Cloudflare)
+## Built-in platform integration (GitHub)
 
-The app automatically injects current capability status for the two platform
-integrations below. The semantic-memory skill remains available in the general
-skill repository, but is not auto-listed as a platform integration.
+The app automatically injects current capability status for the bundled
+GitHub integration below.
 
 | Platform | Skill | Capabilities | Token needed | Min / full tier |
 |---|---|---|---|---|
 | **GitHub** | `github-ops` | Push code, trigger CI, manage issues / labels / releases / PRs, query status | `GITHUB_TOKEN` | Tier 1 read-only · Tier 2 full |
-| **Cloudflare** | `cloudflare-fullright-ops` | List / deploy Workers, manage KV / R2, query Zones / DNS | `CF_API_TOKEN` | Tier 1 read-only · Tier 2 full |
 
 Configured token values are stored locally, never written to logs, and excluded
 from backups unless secrets are explicitly included. Capability tiers are
 reported through `[IntegrationStatus]` logs and injected into the system prompt.
-Existing installed skills are not deleted when the platform integration list
+Existing installed skills are not deleted when the bundled skill list
 changes.
 
 ## What it does
@@ -283,7 +278,7 @@ changes.
 | **Fast primitives for big trees** | Sandbox `rm` / `cp` / `tar` / `du` fall back to a native implementation (`minis-fastio`) that skips PRoot's 100–200 µs per-syscall translation tax: deleting a 22k-entry tree measured 6.0 s → 0.84 s, copying 23.0 s → 3.2 s. Content search stays on ripgrep. |
 | **Browser automation** | The agent can browse and interact with the web on your behalf. |
 | **Skills & memory** | Extensible skills plus persistent memory across sessions. Complete skill bundles and memory files are included in local backups. |
-| **Platform integrations** | Built-in GitHub / Cloudflare integrations with token-derived capability status; semantic-memory remains a regular skill. |
+| **Platform integration** | Built-in GitHub integration with token-derived capability status. |
 | **Local backup & restore** | Export configuration, credentials (optional), skills, memory, MCP servers and chat history (text, last N days) to one portable JSON file. |
 | **Workspaces** | Organise work into separate contexts, addressable via `minis://workspace/`. Workspace, attachment, offload and browser directories are **per-session private** (`minis-sessions/<sid>/`); only `shared/`, `memory/`, `skills/`, `mcp-servers/` and mounted folders are shared across sessions. |
 | **Native offloads** | Heavy or platform-specific work is handed to native code instead of the sandbox. |
@@ -387,7 +382,7 @@ src/android/      Android app (Kotlin / Compose)
   app/src/main/jniLibs/arm64-v8a/   Native libs (vendored pty bridge, C++ runtime;
                                     jieba / crash handler are rebuilt from source
                                     in CI, as is libproot.so)
-  app/src/main/assets/              Alpine minirootfs + bundled platform skills (skills/)
+  app/src/main/assets/              Alpine minirootfs + selected bundled skills (skills/)
 src/shared/       Shared rule assets (bashism rules)
 deps/             proot source (submodule) + build_proot.sh (NDK r28 build)
 scripts/          Binary sync and developer tooling

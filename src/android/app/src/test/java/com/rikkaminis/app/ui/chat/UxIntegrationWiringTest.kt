@@ -46,19 +46,18 @@ class UxIntegrationWiringTest {
         error("production resource not found: $relative")
     }
 
-    private fun asset(relative: String): String {
+    private fun assetExists(relative: String): Boolean {
         System.getProperty("minis.test.sourceRoot")?.let { root ->
-            return File(root, "src/android/app/src/main/assets/$relative").readText()
+            return File(root, "src/android/app/src/main/assets/$relative").isFile
         }
         var dir: File? = File(System.getProperty("user.dir") ?: error("user.dir unset"))
         while (dir != null) {
             for (prefix in listOf("src/android/app", "app")) {
-                val file = File(dir, "$prefix/src/main/assets/$relative")
-                if (file.isFile) return file.readText()
+                if (File(dir, "$prefix/src/main/assets/$relative").isFile) return true
             }
             dir = dir.parentFile
         }
-        error("production asset not found: $relative")
+        return false
     }
 
     @Test fun `compact display is a projection not a scroll or settlement decision`() {
@@ -218,12 +217,20 @@ class UxIntegrationWiringTest {
         assertTrue(body.contains("if (readAnchor.isReadingHistory || currentDragging) return@collect"))
     }
 
-    @Test fun `semantic memory remains a skill but is absent from platform status`() {
+    @Test fun `only approved skills and integrations are bundled`() {
         val prompt = source("ui/chat/ChatPromptAndTools.kt")
-        assertTrue(prompt.contains("listOf(\"github-ops\", \"cloudflare-fullright-ops\")"))
+        assertTrue(prompt.contains("listOf(\"github-ops\")"))
+        assertFalse(prompt.contains("cloudflare-fullright-ops"))
         assertFalse(prompt.contains("semantic-memory"))
-        val skill = asset("skills/semantic-memory/SKILL.md")
-        assertTrue("the bundled skill must remain available", skill.contains("name: semantic-memory"))
+
+        val repo = source("data/repository/SkillRepository.kt")
+        assertTrue(repo.contains("BUILTIN_SKILL_IDS: Set<String> = setOf(\"skill-creator\", \"github-ops\")"))
+        assertTrue(repo.contains("if (isBuiltinSkillId(dirName)) installBundledSkill(dirName)"))
+        assertTrue(assetExists("skills/skill-creator/SKILL.md"))
+        assertTrue(assetExists("skills/github-ops/SKILL.md"))
+        assertFalse(assetExists("skills/memory-hygiene/SKILL.md"))
+        assertFalse(assetExists("skills/semantic-memory/SKILL.md"))
+        assertFalse(assetExists("skills/cloudflare-fullright-ops/SKILL.md"))
     }
 
     @Test fun `process setting exposes only inline folding and expansion`() {

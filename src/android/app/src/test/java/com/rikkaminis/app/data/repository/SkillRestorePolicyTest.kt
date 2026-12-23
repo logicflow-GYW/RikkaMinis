@@ -25,8 +25,8 @@ class SkillRestorePolicyTest {
         // Skill already installed locally → the id resolves to the preferred
         // one and importFromContent's replace branch refreshes it in place.
         assertEquals(
-            "semantic-memory",
-            SkillRestorePolicy.resolveImportId("semantic-memory", "new-slug"),
+            "example-skill",
+            SkillRestorePolicy.resolveImportId("example-skill", "new-slug"),
         )
     }
 
