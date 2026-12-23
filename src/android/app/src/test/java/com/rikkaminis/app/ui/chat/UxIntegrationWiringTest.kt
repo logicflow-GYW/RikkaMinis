@@ -174,7 +174,7 @@ class UxIntegrationWiringTest {
         assertTrue(screen.contains("onOpenDetail = { viewModel.openToolDetail(it) }"))
     }
 
-    @Test fun `detailed mode keeps the original reasoning card`() {
+    @Test fun `expanded inline mode keeps the original reasoning card`() {
         // Regression (2026-11-26 user report: "启动那个折叠的，思考胶囊就变回原版
         // 没有背景了"). The segment renderer used to pass inProcessSegment=true and
         // strip the card, so turning folding ON silently changed the look of

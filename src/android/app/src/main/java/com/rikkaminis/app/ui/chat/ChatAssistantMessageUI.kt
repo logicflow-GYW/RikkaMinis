@@ -259,7 +259,9 @@ internal fun AssistantMessageView(
         // has to live here. Guarding here (rather than emitting a different
         // FlatChatItem) keeps the row's body identical: FallbackInfoBlock is a
         // self-contained 44dp card with its own padding, so nothing collapses.
-        if (message.role != "system") AssistantHeader()
+        if (message.role != "system") {
+            AssistantHeader()
+        }
 
         // Text and notices keep their original keys and ordering. Unlike a
         // folding planner, this projection never looks ahead to later tools.
