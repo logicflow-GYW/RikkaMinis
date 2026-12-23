@@ -455,7 +455,7 @@ class SystemPromptSegmentOrderTest {
         val required = listOf(
             "Memory governance (applies to every task and session):",
             "Follow the user's latest message over any older memory",
-            "If the user explicitly asks to remember something globally",
+            "When memory is enabled, if the user explicitly asks to remember something globally",
             "Before proposing a durable rule, check the admission test",
             "Never save passwords, API keys, access tokens, cookies",
         )
