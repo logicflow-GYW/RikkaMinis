@@ -1,11 +1,11 @@
-# RikkaMinis 开发日志合并导出（2026-08-03 ～ 2026-12-18）
+# RikkaMinis 开发日志合并导出（2026-08-03 ～ 2026-12-24）
 
 > 📌 **注意**：本文件是 raw dump（归档快照，按时间正序排列）。
 > 按天索引见 **rikkaminis-dev-history-INDEX.md**，精炼时间线见 **RikkaMinis-开发时间线全记录.md**。
 
-- 合并范围：2026-08-03 ～ 2026-12-18，共 128 天
-- 条目总数：3231（按时间戳正序排序，已剔除与 RikkaMinis 应用开发无关的条目）
-- 总字符数：5009855 / 总行数：58472
+- 合并范围：2026-08-03 ～ 2026-12-24，共 134 天
+- 条目总数：3257（按时间戳正序排序，已剔除与 RikkaMinis 应用开发无关的条目）
+- 总字符数：5028723 / 总行数：58663
 
 ---
 
@@ -58465,6 +58465,197 @@ PR #2 已按 merge 方法合并，远端 master merge commit `5fccd03156b030a712
 - 另两条远端分支 `feat/fastio-find-linkname-1202`、`fix/l2s-host-bypass-1202-25cd8f2c` 各 ahead 1，是 12-05 有意保留的未合实验，未删。
 - 坑：`file_read` 读 94KB diff 时按 max_length 截断且行号偏移不稳，分段读要带 offset 交叉核对；`rememberSaveable { mutableStateOf(HashMap) }` 无自定义 Saver，本批靠 CI 编译+单测过关，进程重建后的展开态未在真机验证。
 - 报告：`/var/minis/shared/work/tool-fold-1218/REPORT.md`。
+
+<!-- 2026-12-18 21:39:42 -->
+## 收尾执行（2026-12-18 晚）：合并后的清理与更新
+
+
+用户要求「该删的删、该清理的清理、该更新的更新」，全部做完：
+
+**云端**：远端只剩 `main` + 两条有意保留的未合实验（`feat/fastio-find-linkname-1202`、`fix/l2s-host-bypass-1202-25cd8f2c`，各 ahead 1，12-05 决定保留）。本批删了 3 条分支（`feat/tool-fold-1218`、`docs/dev-history-20261218`、`fix/dead-resource-tool-fold-title`，均 HTTP 204）。main 现为 `0ef58ec01`（= 三态显示合并 + 档案更新 + 死资源清理）。
+
+**两个追加合并**：
+- 档案三件套重建（3,213 → **3,231 条**，覆盖到 12-18 共 128 天），脱敏 `Remaining sensitive: NONE`，纯 docs 分支直接 `--no-ff` 合 main（`4df563188`），不 dispatch CI（build-apk.yml 的 paths 排除 docs/**，确认无新 run）。挂载源与仓库内 sha256 逐份一致。
+- **死资源清理**：本批删掉了旧开关遗留的 `appearance_tool_fold_title`（7 语言 strings.xml 各 1 行）。依据是 main CI 的 lint artifact `lint-results-debug.xml`（权威清单），不是猜。复跑 lint：55 → 54 项，`UnusedResources` 43 → 42。历史 32 项 `maint_*` 退休资源属旧批，登记不修。
+
+**backlog**：新增 `§TOOL-FOLD-1218`（Note 边界偏移 + 32 项退休资源两项 P2，三件套齐全）；`scan_debt.py notes` exit 0。
+
+**本地**：`work/` 1.8 GB → 1.5 GB。删任务克隆 195 MB（内容已进 main，rk-main 是全量克隆）、变异副本、11,344 个 .class、31 个 build/ 目录、6 个 evidence jar、41 MB Android SDK 缓存、本批 /tmp 临时文件。保留报告脚本、上游克隆、归档 bundle、scratch 证据、jvm-libs。
+
+**坑**：
+- `minis-fastio rm -r` 对含 `.git/objects` 的克隆报 `l2s_hard_link` 拒绝（PRoot 假硬链接），必须回 shell `rm -rf`。
+- `minis-fastio rm` 的错误走 `results[].error` 而不是退出码，rc=0 也会什么都没删——调用方要查 error 字段。
+- 在大目录里 `grep -rn` 找 jar 引用会超时（5 分钟被杀），限定到各自目录内 grep 才是秒级。
+- Maven Central 429 又让分支 CI 假红（`checkReleaseAarMetadata` 拉 `reorderable-android:2.4.0`），同提交重新 dispatch 即绿，不改代码。
+- 施工子会话停在半途（报告没写完）时，成果可由主会话接手核查合并，不要唤醒它——唤醒会和已合并的代码并行改动。
+
+## 2026-12-19
+
+<!-- 2026-12-19 22:43:44 -->
+## OpenMinis 安卓版现状调查（2026-12-19）
+
+
+用户问 OpenMinis/OpenMinis 安卓版目前开发阶段、相对最初的隐患解决程度。只读调查，结论写入 `/var/minis/shared/openminis-android-investigation-20261219.md`。
+- 仓库：OpenMinis/OpenMinis，GPL-3.0，6761★，`src/android` 独立 Gradle 工程（989 主 .kt / 1054 test .kt / 3204 文件），无 GitHub Actions CI。最新 main `91901db`（2026-12-12，tag 1.16 同 commit），pushed 12-13。
+- 版本线：0.9-preview(6 月) → 1.12(8-18) → 1.13(9-1) → 1.14(9-29) → 1.15(10-25) → 1.16(12-12，稳定 APK build49)；共 42 release。约 3-5 周一轮大合并（1.16 一轮 android ~+14 万行）。
+- 隐患解决：冷启动 >11s 卡（0.15 修）、长会话 OOM/卡死（多轮分页/尾窗/思考窗，1.15 还在修）、崩溃循环守卫（0.15 加，0.22 修坏技能导入卡启动 #147、定时任务崩溃 #156）、耗电（1.16 修休眠泄漏/# 行占满核/空闲 CPU 90%）、Shell 中文乱码/busybox 卡/Android8-10 首启（1.15）、无障碍常驻+丢失恢复（1.15/1.16）、中文文件名+小米密码键盘（1.16）。
+- 当前阶段：**功能补齐+打磨**（1.16 加玻璃外观、小组件、待回答问题、子代理、Headscale、内置手册、匿名统计、阿语越语）非早期。仍未关：open issue 275（约 53 带 fixed 待验证、64 deferred），Android 相关 open 116（89 非 fixed）；已知未修 #637(iSH 内核缺陷)、#644 压缩失败、#643 朗读长句、#673 豆包输入法、#639 重试丢流式回答、#636 上下文 70% 静默删消息。open PR 12（#642 朗读、#638 每 provider 并发）。
+- 开源镜像源码 HEAD versionName 仍写 1.16-beta.10/versionCode 48，稳定版靠构建时改号（build49 同 commit）。
+
+## 2026-12-20
+
+<!-- 2026-12-20 00:10:16 -->
+## RikkaMinis 与 OpenMinis 上游关系调查（2026-12-19）
+
+
+- RikkaMinis fork 点为 `3b9015e28`（2026-07-25），当前 main 已有 4761 个 fork 后提交；README 说明包名迁移后已停止常规 rebase 跟上游。
+- 将 OpenMinis 1.16 merge 到当前 Rikka main 的只读模拟产生 2276 个未合并路径；归一化源目录对比为 404 个变更路径、Rikka-only 1611 项、upstream-only 2637 项。当前分支不适合直接追上游。
+- 上游 1.16 已包含 glass、tool fold、widgets、subagent、context compaction 等；未发现 Rikka 的 auto/scheduled backup、WebDAV、会话抽屉、ChatMenuPrefs、env 分组等实现。
+- 历史最小 UX 候选中，tool preview 默认关闭、取消自动聚焦键盘、导出移入更多菜单、移除 Clear Chat 等可作为重新基线后的候选；但相关热文件被上游 1.15→1.16 高频触碰，精简补丁仍有持续维护成本。
+- 调查判断：不应把当前 Rikka 分支直接合并/rebase 到上游；若将来出现明确想要的上游收益，再以当时上游版本为新基线，只重做日常确实需要的 UX，当前满足需求的分支先继续使用。只读调查，没有改产品代码。
+
+<!-- 2026-12-20 00:11:28 -->
+## RikkaMinis 是否重建为上游轻量 fork 调查（2026-12-19）
+
+
+- RikkaMinis 已停止跟随 OpenMinis rebase；fork 点 2026-07-25，之后约 4761 个提交，包名改为 `com.rikkaminis`。直接把上游 main merge 进现有分支的模拟产生 2276 个未合并路径项（UU 142、UA 1566、DU 535 等），不适合作为同步路线。
+- 归一化源码比较：404 个 Android 源码路径有改动，Rikka-only 1611 个文件、upstream-only 2637 个。候选轻量 UX 文件集 49 个，但其中 34 个被上游 1.15→1.16 改过，热点重叠仍高。
+- 上游 1.16 已有 glass、tool fold、widgets、subagent、context compaction、model picker 等，不应重复移植；未发现 auto backup、WebDAV、抽屉会话列表、自定义 chat menu、env 分组、FastIO、AppKnowledge/Manual 等 Rikka 功能。
+- 早期已有验证的 UX 改动例：tool preview 默认关闭、取消键盘自动聚焦、导出放入更多菜单、移除 Clear Chat；这些验证了产品行为，不等于移植到上游后维护成本已验证。
+- 判断：不建议继续在旧 Rikka 分支上追上游，也不建议因“可能更好同步”立刻重建。若未来要降低技术债，正确路线是以当时最新上游为基线另起干净下游，只挑明确不可缺少的用户体验差异逐项移植；接受不带回全部 Rikka 独有功能。当前用户需求已满足，暂缓迁移合理。调查只读，未改仓库。
+
+<!-- 2026-12-20 10:54:37 -->
+## 错误项目地址与 issue 导流证据（2026-12-20）
+
+
+核对发现：上游 issue #32（iigzx，2026-12-17）明确反馈「点击项目地址」跳到了 alarmedvine fork，这是错误 PROJECT_URL 被真实用户触发的直接证据。fork 的用户 issue #1/#3/#4/#11/#12/#13 全发生在错误地址存在期间（11-17 至 12-17），因此「项目地址把用户带到 fork」是合理的导流原因，但 GitHub issue API 没有 HTTP referrer，无法证明每个 issue 都是从 App 项目地址点击而来。#14 是上游作者对 PR 的投诉，不是用户导流；#15 是自动同步失败，也无关。
+
+<!-- 2026-12-20 21:26:29 -->
+## openminis-foundation-1219 接替派发（2026-12-20）
+
+
+用户要求「按建议来，但不在这里继续，开子代理继续」。已写接替任务书 `/var/minis/shared/work/openminis-foundation-1219/TASK-CONTINUE-1220.md` 并用 `minis-sessions-cli send --async` 派发会话子代理 `***UUID***`（Running，回读确认已收到）。
+
+接替四件事：① 等 run #27 `50625953089` 的 tests job `156214774016` 出结论并取 jvm-evidence XML 定性 26 条失败 ② 下载并本地验收 run #27 artifact `***PHONE***`（run #26 产物已验但 head 不一致，`artifacts/final/` 要换成 run #27）③ 用户已授权推临时分支 `chore/base-control-1219`（base `91901db` + 只带 workflow 文件）做对照跑，这是「其余失败是否上游既有」的唯一硬证据 ④ 按真实结果重写 `REPORT.md`（现内容仍是错的「APK 未产出」BLOCKED）。
+
+已解决的两个旧疑点：`RoboGraphicsProbeLegacyTest` 是 `RoboGraphicsProbeTest.kt:79` 的嵌套类（不是丢文件）；`TrashStoreTest.kt:850` 行号与 795 行源码的矛盾仍未解释，交给子代理用 jvm-evidence XML 堆栈定位。
+
+本会话已停止对该任务目录写入（子代理为唯一写者）；主会话只观测，不代收口。约束提醒：workflow `concurrency: cancel-in-progress: true`，在途 run 未结束前向该分支推提交会取消在途 run。
+
+<!-- 2026-12-20 23:21:20 -->
+## OpenMinis fork 维护目标澄清（2026-12-20）
+
+用户确认 run #27 的 APK 已下载并安装，未发现问题。分支的核心目的不是长期维护独立实现，而是低成本同步 OpenMinis 上游，再叠加满足个人需求的最小差异；后续方案应避免继续追修广泛上游测试债或维护大规模 Apple 删除集。当前 CI JVM tests 超长运行仍未最终取证，不能断定根因；base 对照因 2 GiB 编译 OOM 无法用于失败归因。建议以薄下游补丁 + 可复现 APK/签名门为核心，测试采用上游同配置差分归因。
+
+## 2026-12-21
+
+<!-- 2026-12-21 00:58:49 -->
+## OpenMinis 薄 Android fork 地基已合入 main（2026-12-20）
+
+用户明确要求「那么就先合并了吧」。薄分支 `chore/android-fork-thin-1220`（54bdc04c77e21480defc10be34027e7d50415d3a）基于完整 OpenMinis 上游 main `91901db77349579890c2449d607a19e93caf5274`，仅 5 路径、218 insertions/8 deletions；保留全部 iOS 源码，只构建 Android APK，不跑全量 JVM tests（没有声称测试绿）。以双父 merge commit `0e5aadbfc5ed8bb075dd025f07f0a001fa2f3d75` 合并推送到 alarmedvine/OpenMinis main，父为 `91901db` + `54bdc04`，远端 SHA 已独立核实，工作树干净。main 自动 thin APK CI run #3 `50651889583` exact head SHA `0e5aadb...` success，job `156295082192` success，产 APK artifact `***PHONE***`。分支 CI run #2 `50648396064` 也 success。新 APK在会话 workspace/shared 的 `artifacts/final/openminis-android-fork.apk`，SHA `3e8b1b56afe0a2d522f6d2336def70280b842531b9c1341bdf0b713a6fa2aafc`，versionCode 20002，证书同 run27 已安装版；但用户未真机安装这个新包。两条旧远端分支 `chore/android-foundation-1219`（旧大删除树）和 `chore/base-control-1219` 均保留，未清理。详细 `/var/minis/shared/work/openminis-foundation-1219/THIN-REPORT.md`。
+
+<!-- 2026-12-21 13:09:41 -->
+## OpenMinis UI/交互移植调查（2026-12-21）
+
+用户希望先调查 alarmedvine/OpenMinis 当前 UI，与 ***OWNER***/RikkaMinis 对照后给方案对齐；要求未来同步上游时尽量少冲突；本轮只调查，未获准施工。OpenMinis main 当前 `0e5aadbfc5ed8bb075dd025f07f0a001fa2f3d75`，父为上游 `91901db77349579890c2449d607a19e93caf5274` + 薄 Android build foundation `54bdc04...`，目前 fork 变更就是构建基础。RikkaMinis main `0ef58ec0139c4a8f07088227eb1af2f1b1244d3e`，基于更旧的 fork 点，包名迁移且 UI 热文件分化大，不适合整树/cherry-pick 直接搬。Rikka 参考重点：聊天内左滑历史抽屉、极简顶栏/模型选择器更靠近输入栏、消息流跟随、输入框不自动抢焦点、工具预览默认关闭、附件/命令布局收紧、会话导出入口及去除重复 Clear Chat 菜单项。抽屉起始实现曾为 4 文件 +390/-13，但当前成熟版 `ChatHistoryDrawer.kt` 704 行且不断修复；最近约 90 天 Rikka `ChatScreen.kt` 68 个提交、`AppNavigation.kt` 22 个、抽屉 12 个，说明热文件冲突实在存在。建议以当前 OpenMinis main 为基线，拆小批次：先低风险偏好/菜单，再单独新增抽屉并窄接线，最后才评估顶栏/输入栏布局；复用 OpenMinis 数据/会话生命周期，避免带入 Rikka 业务层/大文件，不能承诺零冲突。
+
+<!-- 2026-12-21 14:57:25 -->
+## OpenMinis UI 并行试用版产出（2026-12-21）
+
+用户批准通过会话子代理并行改进 OpenMinis UI。三条独立分支均从 main `0e5aadb` 起步并推送：设置返回箭头 `feat/settings-back-nav-1221` SHA `414b04f`；聊天轻交互（取消入场自动聚焦、tool preview 默认 off、菜单移除 Clear Chat、新增 JSON/text 会话导出）`feat/chat-ui-1221` SHA `6c74c7c`；手机会话历史抽屉独立续作 `feat/chat-drawer-1221` SHA `9ed33f2`（父为 chat 支线）。合成仅试用分支 `trial/ui-integration-1221`，合并提交 `1bf4b76360593ba4d53e79589198b3c156a794c1`，未动 main。定向源探针与精确负控均有证据，设置 JVM 回归 2/2。workflow `android-thin-fork.yml` run `50744417154` 精确 head 匹配且成功，artifact `***PHONE***`。APK `/var/minis/shared/artifacts/openminis-ui-1221/openminis-ui-trial.apk`，SHA256 `5246e98c5b44cc32d9c5b2ba39612b6ed1d1d802d82b367d605bcf075685013e`，包名 `com.alarmedvine.openminis`，versionCode 20004，签名证书 SHA256 `b5f786cc208907b9f4d876a0f050ce1339eb70067a7ab6f0903d049e5be2ee7c`，与此前已装 fork 一致。现在只到试用 APK，尚无真机安装/交互结论；等待用户试用反馈再迭代，不能说已合入 main 或体验已验证。总任务 `/var/minis/shared/work/openminis-ui-1221/STATUS.md`，构建验证 `/var/minis/shared/artifacts/openminis-ui-1221/VERIFICATION.md`。
+
+<!-- 2026-12-21 15:16:36 -->
+## OpenMinis UI 试用反馈待修（2026-12-21）
+
+用户实装试用 run 50744417154 后反馈体验很差：抽屉顶部 New Chat 按钮过大；进入对话后找不到 Settings 入口；新用户冷启动仍进入旧 SessionListScreen；工具预览不是只把偏好默认设 false，用户期待整个预览默认隐藏；设置装饰性右箭头仍广泛存在。用户反馈是在前次约定「试用后按体验迭代」范围内，下一轮应先拆开实际行为修复：抽屉头部/Settings、冷启动路线、FloatingToolStatusBar 全隐藏口径、Settings 全范围装饰箭头盘点；不要直接合 main。
+
+<!-- 2026-12-21 15:44:49 -->
+## OpenMinis 整页历史导航方案调查（2026-12-21）
+
+用户提出以整页左右滑动连接聊天与官方会话历史页，减少页面切换摩擦；聊天顶部标题/模型左对齐，简化 composer（附件靠近发送键，隐藏斜杠与麦克风），把新建聊天从三点菜单独立，三点菜单可隐藏，并考虑将设置/终端/定时任务移到底部。只读核查 alarmedvine/OpenMinis main `0e5aadbfc5ed8bb075dd025f07f0a001fa2f3d75`（远端 main SHA 相同）；源码未改，关键文件前后 SHA 相同。官方已有完整 `SessionListScreen` 与 `ChatSplitScaffold`，手机聊天详情 `onBack` 走 pane navigator `navigateBack()`；聊天↔列表本来就是同一列表/详情导航状态，整体滑动比另做抽屉历史子集更贴目标。注意：现有底部 `DualFabRow` 只允许 New Chat/Search 互换，不能通用排序/隐藏；Settings、Schedule、Terminal 在顶栏，Terminal 图标打开含选择/Rootfs/Browser 等菜单。把三项移底需要新增配置与布局，不是简单复用现有功能。聊天三点菜单仍含分享、聊天内搜索、清空、终端、浏览器、文件、技能/MCP/记忆、token 用量和模型/上下文开关；若隐藏需给这些功能保留可发现入口。Composer 的斜杠键可由手动输入 `/` 触发命令建议，隐藏主要损失发现性；麦克风是语音入口，隐藏要提供替代入口。整页滑动方向可行但非现成手机功能；现有 `revealListOnDrag` 只用于平板折叠列表，且横滑需让位于消息图片 Pager、代码/表格横向滚动和 Android 左缘返回。建议优先验证聊天右滑回完整列表；历史列表左滑回“上一个聊天”需要记住上次会话且会有列表语义/冷启动无目标问题，可后续按真实试用决定。结论：核心整页方向优于自制抽屉，但不应一口气捆绑双向手势、五入口自定义底栏与隐藏菜单。调查只读、无真机视觉/手势验证。
+
+<!-- 2026-12-21 16:13:33 -->
+## OpenMinis 分阶段改版开始派发（2026-12-21）
+
+用户明确同意按 `/var/minis/shared/work/openminis-nav-plan-1221/PLAN.md` 分阶段推进并使用会话子代理。当前只授权 A 阶段（官方历史页整页滑动，暂保留聊天返回箭头）施工，并平行派发 E 阶段底栏设计只读审查，不授权 E 实装。项目合同 `/var/minis/shared/work/openminis-nav-1221/TASK.md`、状态 `/var/minis/shared/work/openminis-nav-1221/STATUS.md`。A 子代理 `***UUID***`，任务 `jobs/a-swipe/session-task.md`；E 审查子代理 `***UUID***`，任务 `jobs/e-history-design/session-task.md`。两者均已回读确认收到并开始；尚无施工/审查结论。基线 OpenMinis main `0e5aadbfc5ed8bb075dd025f07f0a001fa2f3d75`，旧 `trial/ui-integration-1221` 已标弃用，禁止复用。A 要独立分支/精确 CI APK，主会话验收；无 main 合并、release 或清理授权。后续阶段待 A 真机体验与用户放行。
+
+<!-- 2026-12-21 16:29:44 -->
+## OpenMinis 阶段 E 方案收窄（2026-12-21）
+
+用户修正前次阶段 E 五入口思路：底栏只需要 `＋ 新建聊天` 与 Settings；Search 从底部移到顶部原 Settings 槽位；不做五入口、通用排序/隐藏设置。方案 `/var/minis/shared/work/openminis-nav-plan-1221/PLAN.md`、共享 TASK 与 STATUS 已更新。原 E 审查会话 `***UUID***` 读取了新任务文件，但续派反复 `send_dropped_before_stream`、未落盘报告；已新派只读接替审查会话 `***UUID***`，新任务独占输出 `jobs/e-history-design/REPORT-aligned.md`。五入口旧审查结论不可用于新方向。
+
+<!-- 2026-12-21 16:45:43 -->
+## OpenMinis 阶段 E 接替审查核验（2026-12-21）
+
+用户指定接替 E 审查并独占 REPORT-aligned.md。本会话开始前报告路径不存在，但准备写前发现另一接替会话 `***UUID***` 已写入（9839 bytes，SHA256 `bd7ead3bb0315afa64bed84545edbe028f327d5d0ce5770d0bb271c03ce4097e`）；本会话未覆盖、未双写。该报告只读了 `/var/minis/shared/work/openminis-foundation-1219/repo`，而本会话读 `/var/minis/shared/work/openminis-ui-1221/integration/repo`，两者 HEAD 都为 `0e5aadbfc5ed8bb075dd025f07f0a001fa2f3d75`；所核对关键源码哈希相同：SessionListScreen `f7d7f66...`、ChatSplitScaffold `e7f8bb7...`、BadgedIconButton `da75cff...`。
+源码事实：SessionListScreen `:1318-1338` 顶部 navigationIcon 非选择态是 Settings，`:1342-1353` 选择态改显示 Select All（不是选择态也保留 Settings）；`:2003-2093` 选择态底部 SelectionToolbar，否则只有 `hasProviders && (sessions.isNotEmpty() || isSearchActive)` 才显示 DualFabRow；onboarding `:1469-1505`；`:2042-2092` 的搜索/新建 callback，`:2317-2342` `fab_swapped` 读，`:2380-2392` 及 `:2493-2513` 拖拽写，`:2541-2542` 排序；`:5298+` Quick/Full 搜索模式菜单；`:828-859` 搜索快捷键与键盘状态。ChatSplitScaffold `:620-641` Ctrl/Meta+F -> SessionSearchRequest。路由 callback 不需改。结论偏向保留 `fab_swapped` 对 New/Settings 槽位的语义；若 Search 激活时曾用底栏临时 Settings 占位需要评审，因为它会造成动态互位与状态边界复杂。只读，无施工。
+
+<!-- 2026-12-21 17:21:26 -->
+## OpenMinis 整页导航滑动任务被安全边界阻塞（2026-12-21）
+
+按 `/var/minis/shared/work/openminis-nav-1221/jobs/a-swipe/session-task.md` 检查后，独立 clone 的 A-swipe 工作项停在 BLOCKED、未改源代码。主导航层不能读 SessionListScreen 内部的 `SessionListViewModel.isSelecting`，ChatScreen 内 modal/transient 状态也未汇总；按既有 pointer consumption 仅能避免部分子组件冲突，不能证明选择/模态门控。聊天返回历史可走 pane navigator，但历史反向滑动需本 episode 精确目标且冷启动不猜；当前列表态无经过验证的目标来源。报告 `/var/minis/shared/work/openminis-nav-1221/jobs/a-swipe/REPORT.md`；分支仍在基线 `0e5aadb`、工作树干净、未 push/未 CI。需主控/用户决定是否授权最窄状态桥或收紧手势有效区域，然后再继续。
+
+<!-- 2026-12-21 17:49:41 -->
+## OpenMinis 两个子会话最终收口（2026-12-21）
+
+用户说两个会话都完成后，核查结果：E 只读审查会话 `***UUID***` 完成，报告 `/var/minis/shared/work/openminis-nav-1221/jobs/e-history-design/REPORT-aligned.md` 与 STATE；建议正常态顶部 Search、底部 +/Settings；搜索 active 时顶栏切回 Settings、底栏 New+现有搜索框；空态保留顶栏 Settings；selection 态保留原 toolbar 并顶栏加 Settings；保留 fab_swapped 槽位语义。其最终 chat 消息又提出顶栏 Search 常驻、底部 +/Settings，和其正式报告冲突，应以报告为审查交付并让用户裁决搜索 active 排版。
+A 实施工单会话 `***UUID***` 于 17:47 最终结束，STATUS: BLOCKED；报告 `/var/minis/shared/work/openminis-nav-1221/jobs/a-swipe/REPORT.md` 和 STATE。仅建本地分支 `feat/chat-history-swipe-1221`，HEAD 仍基线 `0e5aadb...`，工作树干净，无产品改动、无 push/CI/APK。任务允许范围内无法可靠证明历史列表 selection/modal guard 和完整返回目标；需为后续授权提供极窄 Selection state callback 或重定手势契约（比如限定不交互条带），但仍需评估聊天 modal/输入区和返回状态安全。最终项目 STATUS 已更新为 COMPLETE_WITH_BLOCKER；不进入 B-F。
+
+<!-- 2026-12-21 18:10:44 -->
+## OpenMinis A 阶段接替会话已派发（2026-12-21）
+
+用户在看到 A 首轮 BLOCKED、E 已完成后说“按你说的来吧”，确认继续 A 的窄状态桥接。旧 A `***UUID***` 最终 BLOCKED 并结束；报告保留 `/var/minis/shared/work/openminis-nav-1221/jobs/a-swipe/REPORT.md`。新独立 clone `/var/minis/shared/work/openminis-nav-1221/work/a-swipe-b/repo`，branch `feat/chat-history-swipe-1221b`，基线与远端 main `0e5aadbfc5ed8bb075dd025f07f0a001fa2f3d75` 相同、初始干净。新子会话 `***UUID***` 已派发一次并回读，读取了 TASK/PLAN/技能并核对旧会话结束与新仓状态；当前为调查能否安全实施。只允许一个 existing isSelecting boolean eligibility callback + 现有 chat 窄派生资格（若需要）；不得扩产品范围。不得合 main/release/清分支。E 正式只读报告已定稿搜索激活布局，但实现仍须等待 A 真机验收和新授权。
+
+<!-- 2026-12-21 22:35:32 -->
+## OpenMinis A 阶段接替耗时与最终 BLOCKED（2026-12-21）
+
+用户问接替会话为何执行很久，核查 `***UUID***`：18:08 起约 4h23m / 823 条消息，前段在超大 ChatScreen 反复枚举状态与导航，进展极慢；22:26 协调者要求停止扩散并在最小实现或明确阻塞间收口。22:31 最终 `STATUS: BLOCKED`，草稿 `PageSwipePolicy.kt` 丢弃、Scaffold import 改动还原；独立检查分支 `feat/chat-history-swipe-1221b` HEAD 仍基线 `0e5aadb...`、工作树干净、远端无分支，无测试/提交/推送/CI/APK。阻塞：transcript LazyColumn 可挂点，但聊天 modal/menu/sheet/preview/selection/edit/composer 没有权威聚合资格信号，无法证明全排除；仅历史 `isSelecting` callback 不够。需用户选：A 授权完整 `pageSwipeEligible` 信号，或 B 授权并证明不与交互区重叠的窄起手条带。项目 STATUS 已改为 BLOCKED。给子会话续派多次 `send_dropped_before_stream`，但收口消息已送达并生效。
+
+## 2026-12-22
+
+<!-- 2026-12-22 00:14:33 -->
+## OpenMinis 改版由用户主动搁置（2026-12-22）
+
+用户亲自试用官方软件后明确叫停：认为目前小任务可以，但正式工作易出各种问题，问题处理不及 RikkaMinis；决定继续使用 RikkaMinis，先让上游改善，不值得此时做 UI 改版。已将 openminis-nav-1221/STATUS.md 标记 PARKED_BY_USER，backlog 登记触发条件=仅用户明确恢复；不再派发/改代码/跑 CI，不自动因上游新版本或旧任务授权继续。A 两次尝试无可用实现，最新工作树干净、HEAD 仍基线、未推送。既有报告/分支/产物保留，不清理。用户的稳定性评价属于实测体验反馈，未独立审计。
+
+<!-- 2026-12-22 17:35:52 -->
+## CMToolbox/WARP.yaml 原理研究（只读）
+
+下载 `_worker.js`（3748 行零依赖）到 /var/minis/shared/work/warp-yaml-study。要点：CF Worker + KV；md5(ADMIN+host+UA) 作会话 key 和 X-Auth-Key；订阅 token 单独存 KV；注册走 4 个第三方代理（cmliussss.net / cmliussss.com / 090227.xyz 各2）×4 版端点随机打乱，WG 用 x25519，MASQUE 先 POST 再 PATCH 换 secp256r1；节点数 = 端点笛卡尔积（内置 AWG 15 CIDR×4 端口 + ips.json 在线覆盖，CIDR 每次随机取 IP）；AWG 混淆参数从 md5(私钥|ip|port) 派生 i1 DNS 应答包；YAML 按 UA 分流小火箭；VPN Gate 公共 OpenVPN 落地（type: openvpn + dialer-proxy，3h KV 缓存，只 TCP/IPv4，mihomo ≥1.19.25，Concord 不兼容）；admin 页从 raw 反代。观察到可优化点：authKey 含 UA（任何头变更都掉游）；admin 静态反代未白名单文件名；KV 未做 ETag/读合并；CIDR 随机每次订阅变端点；无 WARP 设备到期刷新等。
+
+<!-- 2026-12-22 18:06:54 -->
+## warp-yaml 云端更新到上游 main（2026-12-22）
+
+
+用户要求检查已部署实例是否有必要更新。核实：acct2（CF_ACCOUNT_ID_2）Worker `warp-yaml` 原 `modified_on=2026-12-18T05:27:13Z`（= 本地 13:27 部署），脚本 sha256 `9d0a50ae…16a0`（149204B），与本地备份 `shared/work/warpyaml/_worker.js` 逐字节一致；对应上游 12-18 下午版本，落后 8 个提交（12-18 15:19Z → 12-20 09:51Z）。
+上游增量：`/stats` 与 `/api/stats` 公开节点数（免鉴权、不读 KV）、每次订阅在线拉 `admin/ips.json` 覆盖端点、MASQUE_H2 独立端点配置（198/199 /24 随机，14 节点）、ips 自带端口条目只生成单节点、IPv6 来源追加 ipv6s 节点（IPv4 客户端输出不变）。
+本地冒烟（Node 22 + 假 KV）通过：/stats 200（AmneziaWG 64、H2 14、H3 28、total 106）、/sub YAML 可解析无占位符、Shadowrocket UA 正常、错 token 404、登录/状态正常。
+部署：`shared/work/warpyaml/deploy_update_1222.py`（multipart：main_module `_worker.js` + KV 绑定 + `keep_bindings: [secret_text, secret_key]`），PUT 成功 `modified_on=2026-12-22T10:05:50Z`。上传后 CF 回读 sha256 `afee386a…92c7`（177287B）与上游 main 43717d0 一致；绑定复核 `secret_text ADMIN`、`kv_namespace KV → d95e79d3…` 仍在。
+线上验证（浏览器 UA）：/stats 与 /api/stats 200 JSON，home 200 45395B，/api/login 200→/api/status initialized=true/subTokenMasked 4ede7c2c...5f51，/admin/ 200 33124B，订阅（mihomo UA）200 206354B、130 proxies（AmneziaWG 64、H2 14、H3 28、落地 20+）、无占位符；小火箭 UA 200。注意：非浏览器 UA（Python-urllib）请求 / 与 /api/* 被 CF 边缘 403 error code 1010 拦截，非 Worker 问题。备份 `shared/work/warpyaml/backup/_worker-20261218-deployed.js`；新版存 `_worker-20261222-upstream.js` 并覆盖 `_worker.js`。
+
+## 2026-12-23
+
+<!-- 2026-12-23 19:53:11 -->
+## 技能扩展到应用行为 API 的只读调查
+
+检查 RikkaMinis Android 主源码：技能是 system prompt 中的说明/工作流，最多展示 40 个技能、每条描述最多 400 字；正文按需 file_read，`/skill` 只填输入框，不直接执行。`allowed_tools` 目前仅随 frontmatter 保存/往返，未发现运行时授权消费。应用已有 20 个 release native-offload handler（含 minis-config、minis-sessions-cli、android-calendar/contacts/photos/notification、a11y、Shizuku 等），但绝大多数只经 shell_execute 的 CLI 使用；AgentTools 默认最多 12 个原生结构化工具，MCP 也是提示服务器名后通过 minis-mcp-cli。结论：技能不是完全不能影响应用，底层能力已存在；缺口是结构化 API/tool plane 与统一能力目录。直接暴露现有 CLI 多改善可靠性/可发现性，不增加底层能力；新增行为才会扩大能力。建议窄范围 typed tool 试点复用现有权限/用户确认，skill 声明能力不可作为授权；未改代码，仓库调查开始时已有未提交改动。
+
+<!-- 2026-12-23 21:55:21 -->
+## RikkaMinis 移除过程抽屉与 HF 自动集成（2026-12-23）
+
+在私有克隆分支 `remove-process-panel-hf-integration-1223` 完成并推送：删除工具过程抽屉/PANEL 模式、sheet/swipe UI 与专属测试；保留 inline folded/expanded，旧 `panel` 偏好回落 folded。移除应用 system prompt 的 semantic-memory 平台集成条目和 README 自动集成说明，但按用户要求保留 APK 内 `assets/skills/semantic-memory` 与设备现存 `/var/minis/skills/semantic-memory` 数据。提交 `a4030c3eae1c257e5d380ecaef11ec7eb03a39ff`；Actions run #3772（51346469861）unit-tests/lint/scan-gate/build-apk 全 success，publish skipped。未合并 main。
+
+## 2026-12-24
+
+<!-- 2026-12-24 00:50:32 -->
+## 内置技能精简与记忆治理下沉（2026-12-23）
+
+用户批准并完成 RikkaMinis 内置技能精简：APK 只保留 `skill-creator` 与 `github-ops`；移除 `semantic-memory`、`memory-hygiene`、`cloudflare-fullright-ops` 资源与 Cloudflare 内置集成提示。`memory-hygiene` 规则已下沉到每个会话默认 system prompt，启用/禁用记忆两条路径均有明确规则；旧设备已存技能不自动删除。分支 `feat/bundle-skill-slim-memory-policy-1223`，代码验证提交 `e3413aedb75573517974545dc103a0c742da65a0`，CI #3774 全绿（unit-tests/scan-gate/build-apk/lint），之后仅追加文档锚点修正提交 `596eb8b652fb74edce60a406599350334722642a`，未合并 main。
+
+<!-- 2026-12-24 02:08:43 -->
+## RikkaMinis 技能精简与移除过程抽屉合并收口（2026-12-24）
+
+分支 `feat/bundle-skill-slim-memory-policy-1223` 经完整 diff、静态门禁和另一台全新设备实测确认：内置技能只保留 `skill-creator` / `github-ops`，过程抽屉与 swipe/sheet 模式移除，旧 `panel` 偏好回落 `folded`。以 `--no-ff` 合并到 main，合并提交 `4fc749cb27876c339f860b6cb2eaa5cce070aa38` 已推送；main CI #3775（head_sha 精确匹配）scan-gate/unit-tests/lint/build-apk/publish 全 success。
 
 ---
 
