@@ -165,7 +165,7 @@ cross-boundary rule are in [protocol invariants](docs/stability/protocol-invaria
   are private per session (physically under `minis-sessions/<sid>/`), while
   only `shared/memory/skills/mcp-servers/mounts` are shared across sessions.
 - **Bundled GitHub integration.** Full detail in
-  [Built-in platform integration](#built-in-platform-integrationgithub).
+  [Built-in platform integration](#built-in-platform-integration-github).
   The app injects a capability tier derived from `GITHUB_TOKEN`.
 
 **Collaboration pattern.** This fork is itself developed through a
