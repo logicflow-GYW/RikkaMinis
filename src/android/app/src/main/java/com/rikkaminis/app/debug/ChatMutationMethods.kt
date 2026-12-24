@@ -83,13 +83,13 @@ internal object ChatMutationMethods {
         if (sessionReady == null) {
             throw RPCException(-32000, "session_not_loaded_in_5s: $sessionId")
         }
-        val started = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-            vm.sendMessage(text)
-            // Same-dispatcher read straight after the call: sendMessage claims
-            // `_isStreaming` SYNCHRONOUSLY (after its drop gates), so this
-            // answers "did a run actually start?" without a second suspension.
-            vm.isStreaming.value
+        val accepted = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+            vm.sendMessage(text) != com.rikkaminis.app.ui.chat.SendAdmission.REJECTED
         }
+        // A busy session may accept this prompt into its queue while the old
+        // stream is being preempted; only the synchronous admission result can
+        // distinguish that accepted message from a dropped send.
+        val started = accepted
         return JSONObject().apply {
             put("ok", true)
             put("sessionId", sessionId)

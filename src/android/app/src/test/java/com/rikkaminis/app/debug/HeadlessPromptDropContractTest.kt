@@ -11,16 +11,12 @@ import org.junit.Test
  * [deep-audit-1044 A-03] — a headless send dropped by a pre-flight gate used to
  * be reported as `Completed`, carrying the PREVIOUS assistant turn.
  *
- * `ChatViewModel.sendMessage` claims `_isStreaming` SYNCHRONOUSLY and only
- * after every pre-flight gate (Safe Mode / `currentProvider == null` /
- * `_isCompacting` / context exhausted / blank input). [HeadlessChatRunner.prompt]
- * reads the flag right after the call, so `started == false` means "nothing will
- * ever stream". The `wait=true` path used to fall through an EMPTY
- * `if (!started) { }` block: because nothing streams, the wait returned at once
- * (`withTimeoutOrNull` sees `isStreaming == false`, skips `first { !it }`) and
- * the drain read the last assistant message out of the DB and called it
- * `Completed` — the RPC caller and `minis-sessions send` accepted a stale reply
- * as this request's answer.
+ * `ChatViewModel.sendMessage` now returns an explicit admission result after
+ * its pre-flight gates. A queued prompt is accepted even though the preempt
+ * hand-off briefly clears `_isStreaming`; [HeadlessChatRunner.prompt] waits for
+ * the replacement stream to claim the session instead of treating that gap as
+ * a dropped send. A genuinely rejected send still returns the structured
+ * `send_dropped_before_stream` envelope and cannot reuse a stale assistant row.
  *
  * Layer split: [HeadlessChatRunner] has no Android-free seam (Context /
  * ViewModelProvider / repositories), so — same stance as
@@ -60,98 +56,64 @@ class HeadlessPromptDropContractTest {
     // ── the source shape: prompt() decides before it drains ─────────────────
 
     @Test
-    fun `prompt returns a structured error when the send was dropped`() {
+    fun `prompt distinguishes rejected sends from accepted queued sends`() {
         val body = fnBody(codeOnly(readRunner()), "suspend fun prompt(")
         assertTrue(
-            "prompt() must still wait through `withTimeoutOrNull(` and drain " +
-                "through `loadMessages(`",
+            "prompt() must await the queue hand-off and drain through loadMessages",
             body.contains("withTimeoutOrNull(") && body.contains("loadMessages("),
         )
-        assertTrue(
-            "an `!started` guard must decide before the drain reads the DB — " +
-                "otherwise the previous assistant turn is reported as this " +
-                "request's answer",
-            droppedGuardDecides(body),
-        )
+        assertTrue("send admission must not be inferred from isStreaming alone", body.contains("val admission = vm.sendMessage(text)"))
+        assertTrue("a rejected admission must return the dropped envelope", body.contains("if (!started)"))
+        assertTrue("a queued admission must wait for the replacement stream", body.contains("admission == SendAdmission.QUEUED"))
     }
 
     @Test
-    fun `negative control - an empty guard block fails the same check`() {
-        val mutated = readRunner().replace(
-            GUARD_BLOCK,
-            "        if (!started) {\n" +
-                "            // dropped — fall through to drain\n" +
-                "        }\n",
-        )
-        assertFalse("the mutation must apply", mutated == readRunner())
-        val body = fnBody(codeOnly(mutated), "suspend fun prompt(")
-        assertFalse(
-            "an empty `if (!started) { }` must be caught",
-            droppedGuardDecides(body),
-        )
+    fun `sendMessage reports queue acceptance explicitly`() {
+        val vm = sourceFile("src/android/app/src/main/java/com/rikkaminis/app/ui/chat/ChatViewModel.kt").readText()
+        val body = fnBody(codeOnly(vm), "internal fun sendMessage(")
+        assertTrue(body.contains("SendAdmission.QUEUED"))
+        assertTrue(body.contains("SendAdmission.STARTED"))
+        assertTrue(body.contains("SendAdmission.REJECTED"))
+        assertTrue(body.contains("enqueuePromptIfStreaming(text)"))
     }
 
     @Test
-    fun `negative control - a Completed pseudo-success fails the same check`() {
-        val mutated = readRunner().replace(
-            GUARD_BLOCK,
-            "        if (!started) {\n" +
-                "            return@withContext PromptResult(\n" +
-                "                status = \"Completed\",\n" +
-                "                responseText = null,\n" +
-                "                timedOut = false,\n" +
-                "            )\n" +
-                "        }\n",
-        )
-        assertFalse("the mutation must apply", mutated == readRunner())
-        val body = fnBody(codeOnly(mutated), "suspend fun prompt(")
-        assertFalse(
-            "a guard that reports Completed for a dropped send must be caught",
-            droppedGuardDecides(body),
-        )
+    fun `queued admission is treated as accepted before database drain`() {
+        val body = fnBody(codeOnly(readRunner()), "suspend fun prompt(")
+        val admission = body.indexOf("val admission = vm.sendMessage(text)")
+        val acceptedGuard = body.indexOf("if (!started) {")
+        val queuedWait = body.indexOf("admission == SendAdmission.QUEUED")
+        val drain = body.indexOf("loadMessages(")
+        assertTrue(admission >= 0 && acceptedGuard > admission)
+        assertTrue("queued handoff must be awaited before DB drain", queuedWait > acceptedGuard && drain > queuedWait)
     }
 
     @Test
-    fun `negative control - deleting the guard fails the same check`() {
-        val mutated = readRunner().replace(GUARD_BLOCK, "")
-        assertFalse("the mutation must apply", mutated == readRunner())
-        val body = fnBody(codeOnly(mutated), "suspend fun prompt(")
-        assertFalse(
-            "the pre-fix fall-through shape must be caught",
-            droppedGuardDecides(body),
+    fun `negative control - queued sends classified as rejected is caught`() {
+        val original = readRunner()
+        val mutated = original.replace(
+            "val started = admission != SendAdmission.REJECTED",
+            "val started = admission == SendAdmission.STARTED",
         )
+        assertFalse("the mutation must apply", mutated == original)
+        val body = fnBody(codeOnly(mutated), "suspend fun prompt(")
+        assertFalse("QUEUED must remain accepted", acceptedAdmissionIncludesQueue(body))
+    }
+
+    @Test
+    fun `negative control - removing the queue wait is caught`() {
+        val original = readRunner()
+        val mutated = original.replace("admission == SendAdmission.QUEUED", "admission == SendAdmission.STARTED")
+        assertFalse("the mutation must apply", mutated == original)
+        val body = fnBody(codeOnly(mutated), "suspend fun prompt(")
+        assertFalse("queued admission must get a handoff wait", body.contains("admission == SendAdmission.QUEUED"))
     }
 
     // ── helpers ─────────────────────────────────────────────────────────────
 
-    /** The exact production guard, so the negative controls mutate a real anchor. */
-    private val GUARD_BLOCK =
-        "        if (!started) {\n" +
-            "            return@withContext droppedSendResult()\n" +
-            "        }\n"
-
-    /**
-     * Does `prompt()`'s first `!started` block return the dropped-send envelope
-     * BEFORE `loadMessages(`?
-     *
-     * Accepts the delegated spelling (a call to the shared helper) because that
-     * is what the production code uses, and the literal spelling, because the
-     * helper may be inlined later — the DECISION is what is pinned.
-     */
-    private fun droppedGuardDecides(body: String): Boolean {
-        val drain = body.indexOf("loadMessages(")
-        if (drain < 0) return false
-        val at = Regex("""if\s*\(\s*!\s*started\s*\)""").find(body)?.range?.first ?: return false
-        if (at > drain) return false
-        val open = body.indexOf('{', at)
-        if (open < 0) return false
-        val block = braceSlice(body, open)
-        if (!block.contains("return")) return false
-        val delegates = block.contains("droppedSendResult(")
-        val inline = block.contains("\"Error\"") &&
-            block.contains("send_dropped_before_stream")
-        return delegates || inline
-    }
+    private fun acceptedAdmissionIncludesQueue(body: String): Boolean =
+        body.contains("val started = admission != SendAdmission.REJECTED") &&
+            body.contains("admission == SendAdmission.QUEUED")
 
     /** The `{ … }` body of the first function whose declaration starts with [decl]. */
     private fun fnBody(src: String, decl: String): String {

@@ -4254,13 +4254,22 @@ fun ChatScreen(
                                         selectionController.rememberMessageMarkdown(item.messageId, item.messageMarkdown)
                                     }
                                     val ownsContinue = fallbackContinue.belongsTo(item.message.id)
+                                    // A terminal provider error clears this message's
+                                    // streaming bit before the outer stream job
+                                    // finishes. Drive the spinner from the error
+                                    // bubble, not the session-wide flag; otherwise
+                                    // an image rejection (or any stale stream
+                                    // claim) leaves Retry animated forever and
+                                    // makes every older error look busy.
+                                    val retryInFlight = item.message.isStreaming
+                                    val retryBlockedByOtherRun = isStreaming && !item.message.isStreaming
                                     AssistantMessageView(
                                         message = item.message,
-                                        onRetry = if (fallbackContinue.available && !ownsContinue) null else {
+                                        onRetry = if (retryBlockedByOtherRun || (fallbackContinue.available && !ownsContinue)) null else {
                                             { safeMutate { viewModel.retryInlineError(item.message.id, ownsContinue) } }
                                         },
                                         onRetryLabel = if (ownsContinue) R.string.resume_action else null,
-                                        isRetrying = isStreaming,
+                                        isRetrying = retryInFlight,
                                         processDisplay = processDisplay,
                                         collapseAllEpoch = collapseAllEpoch,
                                         // "Revert Compact" only surfaces on the
