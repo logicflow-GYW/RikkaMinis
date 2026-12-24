@@ -255,7 +255,7 @@ class MoveToCapsuleGateTest {
     @Test
     fun `enqueueing the draft spends the arm too`() {
         val vm = source("src/android/app/src/main/java/com/rikkaminis/app/ui/chat/ChatViewModel.kt")
-        val body = blockAfter(vm, "fun enqueuePrompt(text: String)")
+        val body = blockAfter(vm, "fun enqueuePromptIfStreaming(text: String)")
         // Scoped on purpose: `sendMessage` carries the same line, so a whole-file
         // `contains` would pass even with the enqueue path untouched.
         assertTrue(
