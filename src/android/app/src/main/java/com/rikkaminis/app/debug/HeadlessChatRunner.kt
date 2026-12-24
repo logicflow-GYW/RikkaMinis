@@ -14,6 +14,7 @@ import com.rikkaminis.app.logging.AppLogger
 import com.rikkaminis.app.ui.chat.ChatViewModel
 import com.rikkaminis.app.ui.chat.ChatViewModelStore
 import com.rikkaminis.app.ui.chat.InputAttachment
+import com.rikkaminis.app.ui.chat.SendAdmission
 import com.rikkaminis.app.ui.chat.SessionModelResolution
 import com.rikkaminis.app.ui.chat.addAttachment
 import com.rikkaminis.app.ui.chat.applyDefaultModelFallback
@@ -24,6 +25,7 @@ import com.rikkaminis.app.ui.chat.setThinkingLevel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -512,31 +514,26 @@ internal object HeadlessChatRunner {
         // after that snapshot. Set-of-ids, not a position: it must survive the
         // transcript truncation retry/rerun perform.
         val priorAnswerIds = turnAnswerSnapshot(app, sessionId)
+        val priorAssistantUiIds = vm.messages.value
+            .asSequence()
+            .filter { it.role == "assistant" }
+            .mapTo(mutableSetOf()) { it.id }
         for (att in attachments) vm.addAttachment(att)
-        vm.sendMessage(text)
-        // [da1016 B-7b] `sendMessage` claims `_isStreaming` SYNCHRONOUSLY and
-        // only after every pre-flight gate (the "send _isStreaming=true (sync)"
-        // site in ChatViewModel.sendMessage — minted AFTER the safe-mode /
-        // no-provider / compacting / context-exhausted / blank-input gates); a
-        // send that is dropped returns *before* that line, so nothing will
-        // ever stream and no settle signal will ever arrive. Reading the flag
-        // here (same Main dispatcher, straight after the call) therefore
-        // answers "did a run actually start?".
-        //
-        // Pre-fix the `!wait` branch returned "Running" unconditionally: the
-        // scheduler's fire() then held its in-process single-flight lock until
-        // reapAbandonedDispatch's deadline+grace expired (30 min for a default
-        // task), blocking every other task in the meantime.
-        //
-        // Residual window: a drop that happens INSIDE the launched coroutine
-        // (awaitAutoCompactIfNeeded, ensureSession failure) still reports
-        // "Running" — reapAbandonedDispatch is its backstop. A run that starts
-        // *and* finishes before we read the flag cannot happen: the streaming
-        // Job is created by an IO coroutine, which only runs after this
-        // function returns to its suspension point.
-        val started = vm.isStreaming.value
+        // `sendMessage` returns the admission decision. Sampling only
+        // `isStreaming` here is racy: a prompt sent to a busy session is
+        // accepted into the queue, then cancelStream() briefly clears the old
+        // stream before resumeQueueAfterCancel claims the replacement. That
+        // used to report SEND_FAILED even though the queued message was later
+        // delivered and answered.
+        val admission = vm.sendMessage(text)
+        // Keep the `started` guard required by the session-id binding gate;
+        // it now means accepted, including a prompt accepted into the queue.
+        val started = admission != SendAdmission.REJECTED
+        val accepted = started
+        // A queued prompt is accepted before the replacement stream claims its
+        // slot. The wait branch below handles that bounded hand-off window.
         if (!wait) {
-            return@withContext if (started) {
+            return@withContext if (accepted) {
                 PromptResult(status = "Running", responseText = null, timedOut = false)
             } else {
                 // Status strings are a contract: ScheduledTaskRunner settles
@@ -551,26 +548,13 @@ internal object HeadlessChatRunner {
             }
         }
 
-        // [deep-audit-1044 A-03] `started == false` here means the send was
-        // dropped by one of the pre-flight gates (Safe Mode / no provider /
-        // compacting / context exhausted / blank input): `sendMessage` claims
-        // `_isStreaming` synchronously, AFTER them, so nothing will ever
-        // stream. Falling through used to "settle" immediately (`isStreaming`
-        // is already false, so `withTimeoutOrNull` returns at once) and the
-        // drain below then read the PREVIOUS assistant turn out of the DB and
-        // reported it as `Completed` — the caller (chat.prompt RPC /
-        // `minis-sessions send`) accepted a stale reply as this request's
-        // answer. A run that starts and finishes before we read the flag
-        // cannot happen: the streaming Job is created by an IO coroutine that
-        // only runs after we return to the suspension point.
-        //
-        // Same envelope as the `!wait` branch above and as retry() /
-        // rerunFromToolBlock() — status strings are a contract
-        // (ScheduledTaskRunner settles any status != "Running" as RESULT_ERROR,
-        // the offload/CLI layer passes responseText through as the reason).
+        // A rejected send is the only condition that should produce the
+        // dropped-send envelope. QUEUED is accepted even though the preempt
+        // path briefly leaves `isStreaming` false before the drain claims it.
         if (!started) {
             return@withContext droppedSendResult()
         }
+
         // [INCR-1117 A-F04] Stop means stop for the CHILD too. The turn below
         // streams on its own viewModelScope, so a cancelled caller (user pressed
         // stop on the dispatching turn; RPC connection went away) used to sail
@@ -586,11 +570,16 @@ internal object HeadlessChatRunner {
         // the same rule through `abandoningWaitStopsRun`.
         val finished = try {
             withTimeoutOrNull(timeoutMs) {
-                // Skip the initial false (if we were called before sendMessage flipped true)
-                if (vm.isStreaming.value) {
-                    // Wait for the next false transition.
-                    vm.isStreaming.first { !it }
+                // The queued hand-off may still be between the synchronous
+                // admission and the stream claim. Wait until a stream starts,
+                // or until a newly-created assistant row proves it started and
+                // already failed/completed quickly; then wait for its end.
+                if (admission == SendAdmission.QUEUED && !vm.isStreaming.value) {
+                    combine(vm.isStreaming, vm.messages) { streaming, messages ->
+                        streaming || messages.any { it.role == "assistant" && it.id !in priorAssistantUiIds }
+                    }.first { it }
                 }
+                if (vm.isStreaming.value) vm.isStreaming.first { !it }
                 true
             } ?: false
         } catch (ce: CancellationException) {

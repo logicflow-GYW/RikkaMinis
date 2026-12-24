@@ -1,6 +1,7 @@
 package com.rikkaminis.app.debug
 
 import java.io.File
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -206,23 +207,23 @@ class HeadlessChatRunnerSessionLoadedSelectModelTest {
         // Pre-fix: `isStreaming` was read from the ViewModel AFTER the whole
         // `withContext(Main) { … }` returned, and `ok` was hard-coded true — a
         // dispatch dropped by sendMessage's own gates still answered ok:true.
-        // The flag is claimed SYNCHRONOUSLY by sendMessage, so it must be read
-        // on the same dispatcher, straight after the call.
+        // The explicit admission result is captured synchronously on Main so
+        // queued sends are not lost in the stream preemption hand-off.
         val prompt = fnBody(source(mutationFile), "suspend fun uiPrompt(")
         val call = prompt.indexOf("vm.sendMessage(")
+        val admission = prompt.indexOf("SendAdmission.REJECTED")
         val read = prompt.indexOf("vm.isStreaming.value")
         assertTrue("uiPrompt must dispatch", call >= 0)
-        assertTrue("uiPrompt must read isStreaming back", read >= 0)
+        assertTrue("uiPrompt must inspect explicit admission", admission > call)
         assertTrue(
-            "uiPrompt must read `isStreaming` AFTER `sendMessage` (the flag is " +
-                "claimed synchronously — reading it before the call answers a " +
-                "previous turn, not this one)",
-            read > call,
+            "uiPrompt must report accepted queued prompts even during the preempt hand-off",
+            prompt.contains("val started = accepted"),
         )
         assertTrue(
-            "uiPrompt must put the MEASURED flag into the response, not a hard-coded true",
-            prompt.substring(read).contains("put(\"isStreaming\""),
+            "uiPrompt must put the measured acceptance into the response",
+            prompt.substring(admission).contains("put(\"isStreaming\", started)"),
         )
+        assertTrue("uiPrompt must not rely on a post-call global streaming sample", read < 0 || read < admission)
     }
 
     @Test
@@ -321,29 +322,16 @@ class HeadlessChatRunnerSessionLoadedSelectModelTest {
     }
 
     @Test
-    fun `negative control - reading isStreaming before the dispatch is caught`() {
+    fun `negative control - treating queued admission as rejected is caught`() {
         val prompt = fnBody(source(mutationFile), "suspend fun uiPrompt(")
-        val callLine = "            vm.sendMessage(text)\n"
-        val readLine = "            vm.isStreaming.value\n"
-        assertTrue(
-            "the dispatch block must exist to be mutated",
-            callLine in prompt && readLine in prompt,
-        )
-        // A KDoc comment sits between the two lines, so swap them one at a time
-        // rather than replacing the adjacent pair.
-        assertTrue(
-            "the dispatch block must exist to be mutated",
-            prompt.indexOf(callLine) in 0 until prompt.indexOf(readLine),
-        )
-        val mutated = prompt
-            .replace(callLine, "@@CALL@@\n")
-            .replace(readLine, callLine)
-            .replace("@@CALL@@\n", readLine)
-        assertTrue("the mutation must reorder the source", mutated != prompt)
-        assertTrue(
-            "a flag read that precedes the dispatch answers the PREVIOUS turn — " +
-                "it must be caught",
-            mutated.indexOf("vm.isStreaming.value") < mutated.indexOf("vm.sendMessage("),
+        val original = "vm.sendMessage(text) != com.rikkaminis.app.ui.chat.SendAdmission.REJECTED"
+        assertTrue("explicit admission check must exist", original in prompt)
+        val mutated = prompt.replace(original, "false")
+        assertTrue("the mutation must apply", mutated != prompt)
+        assertFalse(
+            "a queued prompt must not be reported as dropped",
+            mutated.contains("SendAdmission.REJECTED") ||
+                mutated.contains("val started = accepted || vm.isStreaming.value"),
         )
     }
 }

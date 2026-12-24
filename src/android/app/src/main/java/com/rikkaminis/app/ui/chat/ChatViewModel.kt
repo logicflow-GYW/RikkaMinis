@@ -94,6 +94,13 @@ internal data class ExpandedPaste(
     val pasteStart: Int?,
 )
 
+/** Synchronous admission result for a user prompt. */
+internal enum class SendAdmission {
+    REJECTED,
+    STARTED,
+    QUEUED,
+}
+
 class ChatViewModel(
     internal val sessionId: String,
     internal val chatRepository: ChatRepository,
@@ -4138,15 +4145,20 @@ class ChatViewModel(
     }
 
     /**
-     * Enqueue a prompt to be injected into the currently running agent loop.
-     * The message appears immediately in the chat with isQueued=true; when the
-     * current agent loop finishes, drainQueuedPrompts() consumes the queue.
+     * Queue a prompt to be injected into the currently running agent loop.
+     * The message appears immediately with isQueued=true; when the current
+     * agent loop finishes, drainQueuedPrompts() consumes the queue.
      * Mirrors iOS AIChatViewModel.enqueuePrompt().
      */
     fun enqueuePrompt(text: String) {
+        enqueuePromptIfStreaming(text)
+    }
+
+    /** Returns true only when the prompt was accepted into the active queue. */
+    private fun enqueuePromptIfStreaming(text: String): Boolean {
         val trimmed = text.trim()
         val pendingAttachments = _attachments.value
-        if ((trimmed.isBlank() && pendingAttachments.isEmpty()) || !_isStreaming.value) return
+        if ((trimmed.isBlank() && pendingAttachments.isEmpty()) || !_isStreaming.value) return false
 
         val prompt = QueuedPrompt(
             id = "queued_${System.currentTimeMillis()}_${(Math.random() * 1_000_000).toInt()}",
@@ -4166,6 +4178,7 @@ class ChatViewModel(
         // stays armed and reappears over the next draft the user types.
         if (_hasInjectedShareContent.value) _hasInjectedShareContent.value = false
         Log.i(TAG, "Enqueued prompt (${trimmed.length}ch, ${pendingAttachments.size} attachments), queue=${_promptQueue.value.size}")
+        return true
     }
 
     /** Remove a queued prompt and its chat message by prompt id. */
@@ -4265,7 +4278,14 @@ class ChatViewModel(
         )
     }
 
-    fun sendMessage(rawText: String, pasteStartIndex: Int? = null) {
+    /**
+     * Send or queue a user prompt.
+     *
+     * [SendAdmission] distinguishes a live turn from a prompt accepted into
+     * the preempt queue. Headless session dispatch must use this admission
+     * result instead of sampling the global streaming flag during hand-off.
+     */
+    internal fun sendMessage(rawText: String, pasteStartIndex: Int? = null): SendAdmission {
         // [feat/paste-fold-marker] Folded pastes come back BEFORE anything else
         // reads the text: this function is the single funnel for the UI (send
         // button, Enter/swipe), the debug RPC and the headless runner, so
@@ -4340,9 +4360,10 @@ class ChatViewModel(
                     iconKind = "info",
                 )
                 restoreComposerAfterRefusal(text)
-                return
+                return SendAdmission.REJECTED
             }
-            enqueuePrompt(text)
+            val queued = enqueuePromptIfStreaming(text)
+            if (!queued) return SendAdmission.REJECTED
             // [T-user-message-preempts-agent] User messages win over the
             // running agent task: immediately cancel the in-flight stream so
             // the queued prompt drains as a fresh turn (cancelStream() ->
@@ -4361,12 +4382,12 @@ class ChatViewModel(
             // the abandoned task should continue after addressing the new
             // message.
             cancelStream()
-            return
+            return SendAdmission.QUEUED
         }
         // T180: allow attachments-only sends (no caption). Mirrors iOS, where
         // an empty text + non-empty attachments still produces a valid user
         // message. Without this an image-only "look at this" send dropped.
-        if (trimmed.isBlank() && _attachments.value.isEmpty()) return
+        if (trimmed.isBlank() && _attachments.value.isEmpty()) return SendAdmission.REJECTED
         if (_isCompacting.value) {
             appendSystemInfo(
                 text = context.getString(R.string.sysmsg_wait_compact),
@@ -4381,7 +4402,7 @@ class ChatViewModel(
             // typed (or a paste it had already expanded) was dropped in
             // exchange for an inline "wait for compaction" notice.
             restoreComposerAfterRefusal(text)
-            return
+            return SendAdmission.REJECTED
         }
         // Context pressure check — warns at the needsCompact threshold but
         // BLOCKS the send at the exhausted threshold (mirroring iOS's
@@ -4420,14 +4441,14 @@ class ChatViewModel(
             pendingExhaustedText = trimmed
             pendingExhaustedHasAttachments = _attachments.value.isNotEmpty()
             _showContextExhaustedDialog.value = true
-            return
+            return SendAdmission.REJECTED
         }
         val initialProvider = currentProvider
         if (initialProvider == null) {
             _error.value = "No provider configured"
             // The caller cleared the field; refusals owe the expanded text back.
             restoreComposerAfterRefusal(text)
-            return
+            return SendAdmission.REJECTED
         }
         var provider: LLMProvider = initialProvider
         val claimToken = Any()
@@ -4459,7 +4480,7 @@ class ChatViewModel(
         if (!claimed) {
             // Keep attachments/edit/share staging intact; do not preempt the winner.
             restoreComposerAfterRefusal(text)
-            return
+            return SendAdmission.REJECTED
         }
         AppLogger.info(TAG_STREAM, "send _isStreaming=true (sync, sid=$activeSessionId)")
         _error.value = null
@@ -4736,6 +4757,7 @@ class ChatViewModel(
                 }
             }
         }
+        return SendAdmission.STARTED
     }
 
 
