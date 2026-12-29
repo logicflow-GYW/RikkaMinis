@@ -997,7 +997,11 @@ class BrowserUseManager(
                 // error page's own onPageFinished is a no-op here.
                 navigationDeferred?.complete(NavigationResult(NavigationOutcome.LOADED))
                 navigationDeferred = null
-                if (restoredPage?.finish() == true) restoredPage = null
+                val finishedRestore = restoredPage
+                if (finishedRestore != null) {
+                    finishedRestore.finish()
+                    if (restoredPage === finishedRestore) restoredPage = null
+                }
                 // Record in browser history
                 val histUrl = url ?: ""
                 val histTitle = view.title ?: ""
@@ -1502,6 +1506,7 @@ class BrowserUseManager(
         val normalized = normalizeBrowserUrl(urlString)
 
         // This navigation has its own waiter and supersedes restoration.
+        // release-ok: explicit navigate replaces the pending restore gate.
         restoredPage = null
         val deferred = CompletableDeferred<NavigationResult>()
         navigationDeferred = deferred
