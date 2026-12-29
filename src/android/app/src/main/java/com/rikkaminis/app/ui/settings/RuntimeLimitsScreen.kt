@@ -27,6 +27,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import kotlin.math.roundToInt
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -39,6 +40,7 @@ import com.rikkaminis.app.data.AgentRuntimeLimitsPrefs
 import com.rikkaminis.app.data.ConcurrencyPrefs
 import com.rikkaminis.app.data.SubagentPrefs
 import com.rikkaminis.app.ui.components.MinisTextButton
+import com.rikkaminis.app.ui.components.pollWhileStarted
 
 /**
  * [feat/runtime-limits-panel] Runtime Limits — the ONE page that groups every
@@ -84,12 +86,13 @@ fun RuntimeLimitsScreen(onBack: () -> Unit) {
     // ── Group 1 state ──
     var subagentEnabled by remember { mutableStateOf(SubagentPrefs.isEnabled(context)) }
     var maxSessions by remember { mutableStateOf(ConcurrencyPrefs.maxConcurrentSessions()) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     val occupancy by produceState(
         initialValue = com.rikkaminis.app.service.SessionConcurrencyManager.occupancy(),
+        key1 = lifecycle,
     ) {
-        while (true) {
+        lifecycle.pollWhileStarted {
             value = com.rikkaminis.app.service.SessionConcurrencyManager.occupancy()
-            kotlinx.coroutines.delay(1000L)
         }
     }
 

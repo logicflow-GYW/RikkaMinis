@@ -3,6 +3,7 @@ package com.rikkaminis.app.ui.settings
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
+import com.rikkaminis.app.ui.components.pollWhileStarted
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
@@ -28,7 +29,7 @@ class PermissionStatusPollingTest {
             val lifecycle = owner.lifecycle
             lifecycle.currentState = Lifecycle.State.CREATED
             var probes = 0
-            val job = launch { lifecycle.pollPermissionStatusWhileStarted { probes++ } }
+            val job = launch { lifecycle.pollWhileStarted { probes++ } }
             runCurrent()
             assertEquals(0, probes)
 

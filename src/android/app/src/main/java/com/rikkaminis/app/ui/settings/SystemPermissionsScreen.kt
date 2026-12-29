@@ -33,6 +33,7 @@ import com.rikkaminis.app.offload.ShizukuManager
 import com.rikkaminis.app.power.PowerOptimizationManager
 import kotlinx.coroutines.launch
 import com.rikkaminis.app.ui.theme.ChatColors
+import com.rikkaminis.app.ui.components.pollWhileStarted
 
 /**
  * T323: surfaces OS-level permission states (Accessibility service,
@@ -75,7 +76,7 @@ fun SystemPermissionsScreen(onBack: () -> Unit) {
 
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(lifecycle, context) {
-        lifecycle.pollPermissionStatusWhileStarted {
+        lifecycle.pollWhileStarted {
             val status = a11yStatusOf(context)
             a11yEnabled = status == A11yStatus.READY
             a11yDegraded = status == A11yStatus.DEGRADED

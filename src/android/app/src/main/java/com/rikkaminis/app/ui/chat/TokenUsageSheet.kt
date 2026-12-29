@@ -25,9 +25,10 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.delay
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.rikkaminis.app.R
 import com.rikkaminis.app.data.model.LLMModel
+import com.rikkaminis.app.ui.components.pollWhileStarted
 
 /**
  * Session Token Usage bottom sheet — mirrors iOS `TokenUsageSheet` and uses
@@ -65,15 +66,15 @@ fun TokenUsageSheet(
     var maxOutput by remember { mutableStateOf(viewModel.currentModelMaxOutputTokens) }
     var thinking by remember { mutableStateOf(viewModel.thinkingInfo()) }
 
-    LaunchedEffect(Unit) {
-        while (true) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(viewModel, lifecycle) {
+        lifecycle.pollWhileStarted {
             stats = viewModel.loadSessionTokenStats()
             contextWindow = viewModel.currentModelContextWindow
             contextWindowSource = viewModel.currentModelContextWindowSource
             groupLimit = viewModel.currentGroupContextLimit
             maxOutput = viewModel.currentModelMaxOutputTokens
             thinking = viewModel.thinkingInfo()
-            delay(1000L)
         }
     }
 

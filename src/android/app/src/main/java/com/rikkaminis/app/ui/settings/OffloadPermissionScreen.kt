@@ -46,6 +46,7 @@ import com.rikkaminis.app.power.PowerOptimizationManager
 import com.rikkaminis.app.sandbox.ZoneDeleteGuardStore
 import com.rikkaminis.app.ui.components.MinisMenu
 import com.rikkaminis.app.ui.components.MinisTextButton
+import com.rikkaminis.app.ui.components.pollWhileStarted
 import kotlinx.coroutines.launch
 import com.rikkaminis.app.ui.theme.ChatColors
 
@@ -132,7 +133,7 @@ fun OffloadPermissionScreen(
     val scope = rememberCoroutineScope()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(lifecycle, context) {
-        lifecycle.pollPermissionStatusWhileStarted {
+        lifecycle.pollWhileStarted {
             // [dv15-B2 / B-08] Was `isA11yServiceEnabled(context) || getInstance() != null`,
             // which reported a listed-but-killed service as enabled (the ROM kills
             // the process while Settings.Secure keeps the entry) — that hid the

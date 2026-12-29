@@ -17,14 +17,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.repeatOnLifecycle
 import com.rikkaminis.app.R
 import com.rikkaminis.app.accessibility.A11yState
 import com.rikkaminis.app.accessibility.AccessibilityRecoveryManager
 import com.rikkaminis.app.accessibility.MinisAccessibilityService
 import com.rikkaminis.app.power.PowerOptimizationManager
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -53,17 +50,6 @@ internal fun a11yStatusOf(context: Context): A11yStatus = classifyA11yStatus(
     serviceConnected = MinisAccessibilityService.getInstance() != null,
     everGranted = AccessibilityRecoveryManager.hasEverBeenGranted(context),
 )
-
-// A settings destination can stay composed behind Android Settings. Stop probing
-// there, and sample immediately on return before resuming the one-second cadence.
-internal suspend fun Lifecycle.pollPermissionStatusWhileStarted(refresh: () -> Unit) {
-    repeatOnLifecycle(Lifecycle.State.STARTED) {
-        while (true) {
-            refresh()
-            delay(1000L)
-        }
-    }
-}
 
 /**
  * [T-android-restricted-settings] The one settings deeplink both screens use.
