@@ -3,6 +3,7 @@ package com.rikkaminis.app.speech
 import android.content.Context
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice
 import android.util.Log
 import com.rikkaminis.app.R
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -27,9 +28,19 @@ class TextToSpeechManager : TextToSpeech.OnInitListener {
         // shared by every TTS path, so they can't drift.
     }
 
-    private var tts: TextToSpeech? = null
+    // Offload diagnostics may list engines before the main-thread init completes.
+    @Volatile private var tts: TextToSpeech? = null
+    @Volatile
     var isInitialized = false
         private set
+
+    internal fun installedEngineNames(): List<String> = try {
+        tts?.engines.orEmpty().mapNotNull { it.name }
+    } catch (_: Exception) {
+        emptyList()
+    }
+
+    internal fun availableVoices(): Set<Voice> = tts?.voices.orEmpty()
 
     // [fix/da1016-tts-voice] Mirror of the language the engine is currently
     // set to — only tags the engine ACCEPTED are recorded (a rejected
@@ -101,8 +112,8 @@ class TextToSpeechManager : TextToSpeech.OnInitListener {
 
     override fun onInit(status: Int) {
         if (status == TextToSpeech.SUCCESS) {
-            isInitialized = true
-            tts?.apply {
+            val engine = tts ?: return
+            engine.apply {
                 setSpeechRate(speechRate)
                 setPitch(speechPitch)
                 setOnUtteranceProgressListener(createProgressListener())
@@ -112,6 +123,9 @@ class TextToSpeechManager : TextToSpeech.OnInitListener {
             // the start — a --voice tag the engine later rejects then reports
             // the language that will actually be spoken, not "unknown".
             applyLanguage(Locale.US)
+            // Publish readiness last: the first offload call must not race the
+            // listener setup or have its explicit voice overwritten by US.
+            isInitialized = true
             Log.d(TAG, "TTS initialized successfully")
         } else {
             Log.e(TAG, "TTS initialization failed with status: $status")

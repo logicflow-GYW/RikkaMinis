@@ -1,8 +1,8 @@
 package com.rikkaminis.app.sandbox.offload
 
 import android.content.Context
-import android.os.Build
-import android.speech.tts.TextToSpeech
+import android.os.Handler
+import android.os.Looper
 import android.speech.tts.Voice
 import android.util.Log
 import com.rikkaminis.app.sandbox.NativeOffloadHandler
@@ -42,8 +42,26 @@ import org.json.JSONObject
  * [TextToSpeechManager.currentLanguageTag] — a refused tag is no longer
  * echoed back as if it were in effect.
  */
-class SpeakOffloadHandler(private val context: Context) : NativeOffloadHandler {
-    private val tts = TextToSpeechManager().also { it.init(context) }
+class SpeakOffloadHandler internal constructor(createManager: () -> TextToSpeechManager) : NativeOffloadHandler {
+    constructor(context: Context) : this({
+        TextToSpeechManager().also { manager ->
+            // Requests run on offload workers. Keep construction of the Android
+            // engine on main, as it was when registration ran at app startup.
+            Handler(Looper.getMainLooper()).post {
+                try {
+                    manager.init(context)
+                } catch (e: Exception) {
+                    // The caller's bounded wait returns the usual unavailable result.
+                    Log.w(TAG, "Could not initialize TTS", e)
+                }
+            }
+        }
+    })
+
+    // Concurrent first requests must share a single binding. Merely registering
+    // the handler, printing help or stopping an idle app needs no speech service.
+    private val engine = lazy(createManager)
+    private val tts by engine
 
     override fun handle(request: NativeOffloadRequest): NativeOffloadResult {
         // [da1026-B] `--stop` / `--status` are read with hasFlag below, so they
@@ -104,7 +122,7 @@ class SpeakOffloadHandler(private val context: Context) : NativeOffloadHandler {
                         "Ask the user to install a TTS engine — on most devices " +
                         "'Google Text-to-speech' from the Play Store or an OEM equivalent works.",
                 )
-                .put("available_engines", JSONArray(probeEngineNames()))
+                .put("available_engines", JSONArray(tts.installedEngineNames()))
                 .toString()
             return NativeOffloadResult(1, OffloadOutput.formatBody(body, args) + "\n")
         }
@@ -173,7 +191,7 @@ class SpeakOffloadHandler(private val context: Context) : NativeOffloadHandler {
     }
 
     private fun cmdStop(args: OffloadArgs): NativeOffloadResult {
-        tts.stop()
+        if (engine.isInitialized() && tts.isInitialized) tts.stop()
         val body = JSONObject().put("status", "stopped").toString()
         return NativeOffloadResult(0, OffloadOutput.formatBody(body, args) + "\n")
     }
@@ -198,38 +216,24 @@ class SpeakOffloadHandler(private val context: Context) : NativeOffloadHandler {
         }
         val languagePrefix = args.get("language")
         val items = JSONArray()
-        // Pull voices through a fresh probe — the long-lived
-        // [TextToSpeechManager] doesn't expose them, and a probe is cheap.
-        val probe = TextToSpeech(context.applicationContext, null)
-        try {
-            // Voices are enumerable as soon as the engine is installed; a
-            // 200ms post-construction settle is enough on every device I've
-            // tested. waitForInit above already established this engine is
-            // alive globally, so the probe constructor inheriting the same
-            // engine binding shouldn't need a long wait.
-            Thread.sleep(200)
-            val voices: Set<Voice>? = probe.voices
-            voices?.forEach { v ->
-                val tag = v.locale?.toLanguageTag() ?: ""
-                if (!languagePrefix.isNullOrBlank() && !tag.startsWith(languagePrefix)) {
-                    return@forEach
-                }
-                val quality = when (v.quality) {
-                    Voice.QUALITY_VERY_HIGH, Voice.QUALITY_HIGH -> "premium"
-                    Voice.QUALITY_NORMAL -> "enhanced"
-                    else -> "default"
-                }
-                items.put(
-                    JSONObject()
-                        .put("id", v.name ?: "")
-                        .put("name", v.name ?: "")
-                        .put("language", tag)
-                        .put("quality", quality)
-                        .put("gender", "unspecified"),
-                )
+        tts.availableVoices().forEach { v ->
+            val tag = v.locale?.toLanguageTag() ?: ""
+            if (!languagePrefix.isNullOrBlank() && !tag.startsWith(languagePrefix)) {
+                return@forEach
             }
-        } finally {
-            try { probe.shutdown() } catch (_: Throwable) {}
+            val quality = when (v.quality) {
+                Voice.QUALITY_VERY_HIGH, Voice.QUALITY_HIGH -> "premium"
+                Voice.QUALITY_NORMAL -> "enhanced"
+                else -> "default"
+            }
+            items.put(
+                JSONObject()
+                    .put("id", v.name ?: "")
+                    .put("name", v.name ?: "")
+                    .put("language", tag)
+                    .put("quality", quality)
+                    .put("gender", "unspecified"),
+            )
         }
         val body = JSONObject()
             .put("voices", items)
@@ -241,14 +245,13 @@ class SpeakOffloadHandler(private val context: Context) : NativeOffloadHandler {
     // ── Diagnostics (Android-only, no iOS analogue) ──────────────────────────
 
     private fun buildStatus(args: OffloadArgs): NativeOffloadResult {
-        val engines = probeEngineNames()
         val ready = waitForInit(500)
         val body = JSONObject()
             .put("ready", ready)
             .put("speaking", tts.isSpeaking.value)
             .put("rate", tts.speechRate.toDouble())
             .put("pitch", tts.speechPitch.toDouble())
-            .put("available_engines", JSONArray(engines))
+            .put("available_engines", JSONArray(tts.installedEngineNames()))
         return NativeOffloadResult(0, OffloadOutput.formatBody(body.toString(2), args) + "\n")
     }
 
@@ -259,23 +262,6 @@ class SpeakOffloadHandler(private val context: Context) : NativeOffloadHandler {
         }
         return tts.isInitialized
     }
-
-    /** Best-effort: enumerate installed TTS engines via a throw-away TextToSpeech probe. */
-    private fun probeEngineNames(): List<String> {
-        return try {
-            val probe = TextToSpeech(context.applicationContext, null)
-            try {
-                probe.engines.orEmpty().mapNotNull { it.name }
-            } finally {
-                try { probe.shutdown() } catch (_: Throwable) {}
-            }
-        } catch (_: Throwable) {
-            emptyList()
-        }
-    }
-
-    @Suppress("unused")
-    private val androidApiLevel: Int = Build.VERSION.SDK_INT
 
     companion object {
         private const val TAG = "SpeakOffload"
