@@ -98,6 +98,62 @@ class AgentLoopStateTest {
         assertEquals(1, s.toolInputChunkRings["tool_1"]!!.size)
     }
 
+    @Test fun `throttled reasoning tail preserves the first completion stamp and does not republish`() {
+        val s = state()
+        val buffer = StringBuilder()
+        s.lastUiUpdateMs = 10_000L
+        assertTrue(s.appendThinkingDelta(1, buffer, "one", 10_000L))
+        assertFalse(s.appendThinkingDelta(1, buffer, " two", 10_001L))
+        assertEquals("one", s.allToolBlocks.single().content)
+        assertEquals("one two", buffer.toString())
+        s.finishThinkingBlock(1, 10_030L)
+        assertTrue(s.flushThinkingTail(1, buffer, 10_031L))
+        s.finishThinkingBlock(1, 11_000L)
+        assertFalse(s.flushThinkingTail(1, buffer, 11_001L))
+        val block = s.allToolBlocks.single()
+        assertEquals("thinking_1", block.id)
+        assertEquals("one two", block.content)
+        assertEquals(10_000L, block.startTimeMs)
+        assertEquals(30L, block.durationMs)
+        assertEquals(ToolBlockStatus.SUCCESS, block.toolStatus)
+        assertEquals(10_031L, s.lastThinkingUiUpdateMs)
+        assertEquals(10_000L, s.lastUiUpdateMs)
+    }
+
+    @Test fun `tail alone can create a block and never overwrites another turn`() {
+        val s = state()
+        val buffer = StringBuilder()
+        assertFalse(s.flushThinkingTail(1, buffer, 5_000L))
+        assertTrue(s.appendThinkingDelta(1, buffer, "first", 5_000L))
+        buffer.clear()
+        assertFalse(s.appendThinkingDelta(2, buffer, "next", 5_001L))
+        assertTrue(s.flushThinkingTail(2, buffer, 5_002L))
+        s.finishThinkingBlock(2, 4_999L)
+        assertEquals(listOf("first", "next"), s.allToolBlocks.map { it.content })
+        assertEquals(5_002L, s.allToolBlocks.last().startTimeMs)
+        assertEquals(0L, s.allToolBlocks.last().durationMs)
+        assertEquals(ToolBlockStatus.SUCCESS, s.allToolBlocks.last().toolStatus)
+    }
+
+    @Test fun `retry reopens all throttle gates without erasing buffers or blocks`() {
+        val s = state()
+        s.lastUiUpdateMs = 8_000L
+        s.lastFlushedLen = 10
+        s.lastFileToolInputMs = 7_990L
+        s.lastOtherToolInputMs = 7_999L
+        s.pendingChunkSb.append("pending")
+        assertTrue(s.appendThinkingDelta(1, StringBuilder(), "a", 8_000L))
+        s.resetStreamThrottle()
+        assertEquals(0L, s.lastUiUpdateMs)
+        assertEquals(0, s.lastFlushedLen)
+        assertEquals(0L, s.lastThinkingUiUpdateMs)
+        assertEquals(0L, s.lastFileToolInputMs)
+        assertEquals(0L, s.lastOtherToolInputMs)
+        assertEquals("pending", s.pendingChunkSb.toString())
+        assertTrue(s.appendThinkingDelta(2, StringBuilder(), "b", 8_001L))
+        assertEquals(listOf("a", "b"), s.allToolBlocks.map { it.content })
+    }
+
     /** Minimal LLMProvider surface for state-holder semantics (JVM only). */
     private class FakeProvider(
         override val name: String,

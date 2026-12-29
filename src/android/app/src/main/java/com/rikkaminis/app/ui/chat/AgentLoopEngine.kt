@@ -266,59 +266,7 @@ internal class AgentLoopEngine(
         return e
     }
 
-    /**
-     * [T-android-thinking-delta-main-thread-throttle] Flush a throttled thinking
-     * tail so the reasoning block is never left frozen mid-sentence.
-     *
-     * WHY: the ThinkingDelta branch now skips its UI push while inside the
-     * `textDeltaThrottleMs` window. The next flush would normally come from a
-     * later thinking delta, but the stream can transition away from thinking at
-     * any moment (text starts, a tool call starts, or the stream just ends). In
-     * those cases no further thinking delta arrives, so without this the block
-     * would keep the content it had at the last tick and the user would watch a
-     * truncated reasoning panel for the rest of the turn.
-     *
-     * This mirrors the existing T154 pre-tool-use flush for text ("first push the
-     * latest accumulated text *unthrottled* so the text block freezes at its
-     * complete value").
-     *
-     * Cheap: `block.content` is compared by reference first, so a turn whose
-     * thinking block was already up to date costs one field read.
-     */
-    private suspend fun flushThinkingTailIfPending(
-        loopState: AgentLoopState,
-        turn: Int,
-        turnThinking: StringBuilder,
-        turnTextSb: StringBuilder,
-    ) {
-        if (turnThinking.isEmpty()) return
-        val latest = turnThinking.toString()
-        val thinkIdx = loopState.allToolBlocks.indexOfFirst { it.kind == "thinking" && it.id == "thinking_$turn" }
-        if (thinkIdx >= 0 && loopState.allToolBlocks[thinkIdx].content == latest) return
-        if (thinkIdx < 0) {
-            // No block yet: the whole thinking phase fit inside one throttle
-            // window, so no delta ever published. Create it here rather than
-            // bailing out — otherwise a short reasoning phase would render no
-            // panel at all (a regression vs the pre-throttle behaviour, where
-            // the first delta always published because lastThinkingUiUpdateMs
-            // is reset to 0 and System.currentTimeMillis() is far larger than
-            // any throttle tier).
-            loopState.allToolBlocks.add(AssistantBlock(
-                id = "thinking_$turn",
-                kind = "thinking",
-                content = latest,
-                toolTitle = "Thinking",
-                // [T-thinking-duration] Stamped so finishThinkingBlock() can
-                // freeze the phase duration for the header. startTimeMs is a
-                // rough "first published delta" here (this path only runs when
-                // the throttle swallowed the whole phase), which is why the
-                // header falls back to the char count when the value is 0.
-                startTimeMs = System.currentTimeMillis(),
-            ))
-        } else {
-            loopState.allToolBlocks[thinkIdx] = loopState.allToolBlocks[thinkIdx].copy(content = latest)
-        }
-        loopState.lastThinkingUiUpdateMs = System.currentTimeMillis()
+    private suspend fun publishThinking(loopState: AgentLoopState, turnTextSb: StringBuilder) {
         withContext(Dispatchers.Main) {
             host.updateAssistantMessage(
                 loopState.assistantId,
@@ -329,54 +277,13 @@ internal class AgentLoopEngine(
         }
     }
 
-    /**
-     * [T-thinking-duration] Mark this turn's thinking block finished and freeze
-     * its duration — the thinking-phase counterpart of the tool pills, which
-     * stamp `startTimeMs` at block creation and `durationMs` when execution
-     * ends. Called from the two places the phase can end (text starts, a tool
-     * call starts); before this the same two-site `copy(toolStatus = SUCCESS)`
-     * was inlined in both, which is exactly how one site drifts from the other.
-     *
-     * Idempotent: the guard leaves an already-finished block untouched, so the
-     * second caller cannot overwrite the first duration with a later stamp.
-     */
-    private fun finishThinkingBlock(loopState: AgentLoopState, turn: Int) {
-        val thinkIdx = loopState.allToolBlocks.indexOfFirst { it.kind == "thinking" && it.id == "thinking_$turn" }
-        if (thinkIdx < 0) return
-        val block = loopState.allToolBlocks[thinkIdx]
-        if (block.toolStatus == ToolBlockStatus.SUCCESS) return
-        loopState.allToolBlocks[thinkIdx] = block.copy(
-            toolStatus = ToolBlockStatus.SUCCESS,
-            durationMs = if (block.startTimeMs > 0L) {
-                (System.currentTimeMillis() - block.startTimeMs).coerceAtLeast(0L)
-            } else {
-                0L
-            },
-        )
-    }
-
-    /**
-     * §24a Zero the five per-stream throttle clocks so the next stream's
-     * first delta publishes immediately instead of coalescing against the
-     * previous stream's baseline.
-     *
-     * Extracted (change-ladder level 2) because three sites needed the same
-     * five assignments and only two had them: the retry path and the normal
-     * completion path reset all five, while the provider-fallback path reset
-     * none — so the first delta after a fallback could be swallowed by a
-     * stale gate and the reply visibly stalled at its head. Keeping one copy
-     * is what stops a fourth site from drifting the same way.
-     *
-     * Values are the [AgentLoopState] declaration defaults (`0L` / `0`), and
-     * `System.currentTimeMillis() - 0` exceeds every throttle tier, so a zeroed
-     * clock always opens the gate.
-     */
-    private fun resetStreamThrottle(loopState: AgentLoopState) {
-        loopState.lastUiUpdateMs = 0L
-        loopState.lastFlushedLen = 0
-        loopState.lastThinkingUiUpdateMs = 0L
-        loopState.lastFileToolInputMs = 0L
-        loopState.lastOtherToolInputMs = 0L
+    private suspend fun flushThinkingTailIfPending(
+        loopState: AgentLoopState,
+        turn: Int,
+        turnThinking: StringBuilder,
+        turnTextSb: StringBuilder,
+    ) {
+        if (loopState.flushThinkingTail(turn, turnThinking)) publishThinking(loopState, turnTextSb)
     }
 
     /**
@@ -1467,52 +1374,12 @@ internal class AgentLoopEngine(
                 streamChunkCount++
                 when (chunk) {
                     is LLMStreamChunk.ThinkingDelta -> {
-                        turnThinking.append(chunk.text)
-                        // [T-android-thinking-delta-main-thread-throttle] Gate the
-                        // UI push here, on the engine side, BEFORE any O(n) work —
-                        // exactly like the sibling Text branch below does with
-                        // textDeltaThrottleMs.
-                        //
-                        // Previously this branch had no gate at all, so every
-                        // thinking delta (91.8% of all deltas; up to 1,052/s and
-                        // 14,258 per turn on device) posted to the main Looper and
-                        // ran an O(accumulated-text) Utf16Sanitizer.sanitize()
-                        // inside updateAssistantMessage — before that function's
-                        // own throttle gate could reject it. Main thread measured
-                        // at 59.8% of one core => input-box lag.
-                        val thinkNowMs = System.currentTimeMillis()
-                        if (thinkNowMs - loopState.lastThinkingUiUpdateMs <
-                            textDeltaThrottleMs(turnThinking.length)
-                        ) {
-                            // Skipped: the block content stays in `turnThinking`
-                            // (append-only), and the throttle tail is flushed by
-                            // the Text / ToolUseStart / stream-end paths below.
-                            return@collect
-                        }
-                        loopState.lastThinkingUiUpdateMs = thinkNowMs
-                        // Update thinking block in UI
-                        val thinkIdx = loopState.allToolBlocks.indexOfFirst { it.kind == "thinking" && it.id == "thinking_$turn" }
-                        if (thinkIdx < 0) {
-                            loopState.allToolBlocks.add(AssistantBlock(
-                                id = "thinking_$turn",
-                                kind = "thinking",
-                                content = turnThinking.toString(),
-                                toolTitle = "Thinking",
-                                // [T-thinking-duration] Phase start for the header
-                                // duration; read the throttle's own timestamp so
-                                // the stamp matches the delta that created it.
-                                startTimeMs = thinkNowMs,
-                            ))
-                        } else {
-                            loopState.allToolBlocks[thinkIdx] = loopState.allToolBlocks[thinkIdx].copy(content = turnThinking.toString())
-                        }
-                        withContext(Dispatchers.Main) {
-                            host.updateAssistantMessage(loopState.assistantId, loopState.accumulatedText + turnTextSb.toString(), true, loopState.allToolBlocks)
-                        }
+                        if (!loopState.appendThinkingDelta(turn, turnThinking, chunk.text)) return@collect
+                        publishThinking(loopState, turnTextSb)
                     }
                     is LLMStreamChunk.Text -> {
                         // Mark thinking block as done when text starts flowing
-                        finishThinkingBlock(loopState, turn)
+                        loopState.finishThinkingBlock(turn)
                         // [T-android-thinking-delta-main-thread-throttle] The
                         // thinking phase is over — drain any tail the throttle
                         // skipped so the reasoning panel shows the full text.
@@ -1639,7 +1506,7 @@ internal class AgentLoopEngine(
                         val toolUseId = dedupeToolStartId(chunk.id)
                         android.util.Log.d("ToolChain[VM]", "[turn=$turn] ToolUseStart id=$toolUseId name=${chunk.name}")
                         // Mark thinking block as done when tool use starts
-                        finishThinkingBlock(loopState, turn)
+                        loopState.finishThinkingBlock(turn)
                         // [T-android-thinking-delta-main-thread-throttle] Same as
                         // the Text branch: the thinking phase ends here, so drain
                         // the throttled tail before the tool block is appended.
@@ -1925,11 +1792,11 @@ internal class AgentLoopEngine(
                     // stamp one. Idempotent: the SUCCESS guard leaves a block the
                     // two sibling hooks already finished — and its earlier, correct
                     // stamp — untouched.
-                    finishThinkingBlock(loopState, turn)
+                    loopState.finishThinkingBlock(turn)
                     // T256: reset throttle bookkeeping for the next turn so the
                     // first delta of the next assistant message fires immediately
                     // rather than coalescing against this turn's stale baseline.
-                    resetStreamThrottle(loopState)
+                    loopState.resetStreamThrottle()
                     collectDone = true
                     // T7-A: 观察 —— provider 尝试成功（T5 ProviderAttemptFinished(SUCCESS)）
                     traceObserver.t7State(ChatAgentTraceObserver.t7PhaseSchema(AgentRunPhase.CALLING_MODEL), ChatAgentTraceObserver.t7PhaseSchema(AgentRunPhase.EXECUTING_TOOLS), "ProviderAttemptFinished(SUCCESS)")
@@ -2089,7 +1956,7 @@ internal class AgentLoopEngine(
                             turnThinking.clear()
                             toolCalls.clear()
                             loopState.pendingChunkSb.setLength(0)
-                            resetStreamThrottle(loopState)
+                            loopState.resetStreamThrottle()
                             withContext(Dispatchers.Main) { host.clearInlineError() }
                             // [incr1113 F-03] T7 terminal events for this attempt.
                             //
@@ -2200,8 +2067,8 @@ internal class AgentLoopEngine(
                         materializeActiveTextBlock()
                         loopState.pendingChunkSb.setLength(0)
                         flushThinkingTailIfPending(loopState, turn, turnThinking, turnTextSb)
-                        finishThinkingBlock(loopState, turn)
-                        resetStreamThrottle(loopState)
+                        loopState.finishThinkingBlock(turn)
+                        loopState.resetStreamThrottle()
                         turnFinishReason = "network_error"
                         turnTruncated = true
                         partialStreamFailure = true
@@ -2338,7 +2205,7 @@ internal class AgentLoopEngine(
                         // the next attempt's first delta fires through immediately
                         // rather than coalescing against stale baselines.
                         loopState.pendingChunkSb.setLength(0)
-                        resetStreamThrottle(loopState)
+                        loopState.resetStreamThrottle()
                         // T7-A: 观察 —— 决定重试（T5 RetryRequested：RETRYING → CALLING_MODEL）
                         traceObserver.t7State(ChatAgentTraceObserver.t7PhaseSchema(AgentRunPhase.RETRYING), ChatAgentTraceObserver.t7PhaseSchema(AgentRunPhase.CALLING_MODEL), "RetryRequested(provider_attempt)")
                         // T7-D: 旁路验证 —— 重试请求
@@ -2550,7 +2417,7 @@ internal class AgentLoopEngine(
                         // completion paths — without it the fallback provider's
                         // first delta coalesces against the failed attempt's
                         // clocks and the reply head stalls visibly.
-                        resetStreamThrottle(loopState)
+                        loopState.resetStreamThrottle()
                         // [deep-audit-1016 6a] The member that will serve the
                         // next attempt is a different one — re-derive the
                         // budget/calibration from IT before the retry loop
