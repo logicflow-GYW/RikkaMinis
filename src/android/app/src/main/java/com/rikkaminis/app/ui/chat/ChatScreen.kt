@@ -83,10 +83,6 @@ import com.rikkaminis.app.ui.components.rememberGlassBackdrop
 import com.rikkaminis.app.data.ChatTuningPrefs
 import com.rikkaminis.app.ui.settings.readProcessDisplay
 import com.rikkaminis.app.ui.settings.rememberChatTuning
-import androidx.compose.material3.TextButton
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import androidx.compose.material3.Surface
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -4636,70 +4632,19 @@ fun ChatScreen(
             // Offer a real way forward (new chat / clear chat) instead of a
             // silent drop. Cancel restores the stashed message to the input.
             if (showContextExhaustedDialog) {
-                Dialog(
-                    onDismissRequest = { viewModel.dismissContextExhaustedDialog(restoreInput = true) },
-                    properties = DialogProperties(dismissOnBackPress = true, dismissOnClickOutside = true),
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        tonalElevation = 6.dp,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            Text(
-                                text = stringResource(R.string.context_full_dialog_title),
-                                style = MaterialTheme.typography.titleLarge,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 24.dp),
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text(
-                                text = stringResource(R.string.context_full_dialog_body),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 24.dp),
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            // New Chat
-                            TextButton(
-                                onClick = {
-                                    viewModel.dismissContextExhaustedDialog(restoreInput = false)
-                                    onNewChat()
-                                },
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-                            ) { Text(stringResource(R.string.chat_menu_new_chat)) }
-                            // Clear Chat (destructive, iOS parity)
-                            TextButton(
-                                onClick = {
-                                    viewModel.dismissContextExhaustedDialog(restoreInput = false)
-                                    viewModel.clearChat()
-                                    // [W1118-COMPOSER F-04] Same contract as the
-                                    // drawer's Clear Chat: the composer wipes
-                                    // itself through the three-write funnel. This
-                                    // entrance was the only one that skipped it,
-                                    // so a hardware keystroke or a late callback
-                                    // landing while the dialog was up survived a
-                                    // "Clear Chat" in `_inputText`, the persisted
-                                    // draft slot and `savedInputBeforeSlash`.
-                                    viewModel.requestComposerCommand(ComposerCommand.Clear)
-                                },
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.chat_menu_clear_chat),
-                                    color = MaterialTheme.colorScheme.error,
-                                )
-                            }
-                            // Cancel — restore the stashed message to the input
-                            TextButton(
-                                onClick = { viewModel.dismissContextExhaustedDialog(restoreInput = true) },
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-                            ) { Text(stringResource(R.string.common_cancel)) }
-                            Spacer(modifier = Modifier.height(8.dp))
-                        }
-                    }
-                }
+                ContextFullDialog(
+                    onNewChat = {
+                        viewModel.dismissContextExhaustedDialog(restoreInput = false)
+                        onNewChat()
+                    },
+                    onClearChat = {
+                        viewModel.dismissContextExhaustedDialog(restoreInput = false)
+                        viewModel.clearChat()
+                        // Also clear the live IME burst and the saved slash-menu draft.
+                        viewModel.requestComposerCommand(ComposerCommand.Clear)
+                    },
+                    onCancel = { viewModel.dismissContextExhaustedDialog(restoreInput = true) },
+                )
             }
 
             // T137: Clear Chat confirmation. Wipes messages + agent history +
