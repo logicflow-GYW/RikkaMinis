@@ -9,6 +9,7 @@ import com.rikkaminis.app.data.AnthropicReplayPublicProjection
 import com.rikkaminis.app.diagnostics.MemorySpikeRecorder
 import com.rikkaminis.app.logging.AppLogger
 import com.rikkaminis.app.data.db.ChatDao
+import com.rikkaminis.app.data.db.SESSION_IDS_WITH_MESSAGES_SQL
 import com.rikkaminis.app.data.db.ChatSessionEntity
 import com.rikkaminis.app.data.db.MessageEntity
 import com.rikkaminis.app.data.db.UsageRecord
@@ -17,7 +18,10 @@ import com.rikkaminis.app.provider.openai.stripOrphanThinkClosers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import java.util.UUID
 
@@ -56,9 +60,11 @@ class ChatRepository(
 
     fun observeSessions(): Flow<List<ChatSessionEntity>> = dao.observeSessions()
 
-    /** [P0-1-drawer-title-visibility] Live message-count map per session. */
-    fun observeMessageCountsPerSession(): Flow<Map<String, Int>> =
-        dao.messageCountsPerSession()
+    fun observeSessionIdsWithMessages(): Flow<Set<String>> =
+        dao.sessionIdsWithMessages(androidx.sqlite.db.SimpleSQLiteQuery(SESSION_IDS_WITH_MESSAGES_SQL))
+            .map { it.toSet() }
+            .distinctUntilChanged()
+            .flowOn(Dispatchers.Default)
 
     suspend fun createSession(
         modelId: String,

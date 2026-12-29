@@ -6,7 +6,7 @@ import org.junit.Test
 
 /**
  * [T-bridge-message-ui-leak-android] Verifies ChatMessage.isInternalBridge —
- * the belt-and-suspenders classifier the uiMessages sink uses to keep the
+ * the belt-and-suspenders classifier the messageWindow sink uses to keep the
  * internal role-alternation bridge out of the chat UI. Mirrors the intent of
  * iOS's isInternalBridge coverage.
  */

@@ -4377,7 +4377,7 @@ internal class AgentLoopEngine(
                         if (index >= 0 && loopState.allToolBlocks[index].toolStatus in ChatViewModel.IN_FLIGHT_TOOL_STATUSES) {
                             val block = loopState.allToolBlocks[index]
                             val output = if (block.toolName == "shell_execute") {
-                                toolOutputForStorage(block.content, result.output.lines().takeLast(80).joinToString("\n"))
+                                toolOutputForStorage(block.content, toolOutputTail(result.output))
                             } else result.output
                             loopState.allToolBlocks[index] = block.copy(
                                 content = output,
@@ -5040,7 +5040,7 @@ internal class AgentLoopEngine(
                     // this; mirror that intent by gating the trim to shell_execute.
                     val existingContent = loopState.allToolBlocks[blockIdx].content
                     val resultContent = if (name == "shell_execute") {
-                        result.output.lines().takeLast(80).joinToString("\n")
+                        toolOutputTail(result.output)
                     } else {
                         result.output
                     }

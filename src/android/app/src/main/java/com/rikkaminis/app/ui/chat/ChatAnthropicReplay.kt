@@ -133,7 +133,10 @@ private fun publicStamp(parts: JsonArray): String = MessageDigest.getInstance("S
 
 /** Separate metadata read: no ParsedPart/UI exhaustive-when expansion, no lossy numeric tree. */
 internal fun readAnthropicReplayPart(raw: String, role: String, parts: List<ParsedPart>): AnthropicReplay? {
-    if (raw.length > ChatRepository.MAX_MESSAGE_PARTS_JSON_BYTES || role != "assistant" ||
+    // Qualification below requires at least one matching public tool use.
+    // Plain assistant text can never qualify, even with escaped JSON keys.
+    if (role != "assistant" || parts.none { it is ParsedPart.ToolUse }) return null
+    if (raw.length > ChatRepository.MAX_MESSAGE_PARTS_JSON_BYTES ||
         raw.toByteArray(Charsets.UTF_8).size > ChatRepository.MAX_MESSAGE_PARTS_JSON_BYTES) return null
     val array = try { Json.parseToJsonElement(raw) as? JsonArray } catch (_: Exception) { null } ?: return null
     val privateParts = array.filterIsInstance<JsonObject>().filter {

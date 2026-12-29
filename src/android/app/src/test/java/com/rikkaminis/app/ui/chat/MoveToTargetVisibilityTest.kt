@@ -30,41 +30,41 @@ class MoveToTargetVisibilityTest {
 
     @Test
     fun `an unpinned empty session with no preview is not a target`() {
-        assertFalse(isMoveToTargetVisible("s2", "s1", pinnedAt = null, messageCount = 0, lastMessage = null))
+        assertFalse(isMoveToTargetVisible("s2", "s1", pinnedAt = null, hasMessages = false, lastMessage = null))
     }
 
     @Test
     fun `a whitespace-only preview does not make a ghost row a target`() {
-        assertFalse(isMoveToTargetVisible("s2", "s1", pinnedAt = null, messageCount = 0, lastMessage = "   "))
+        assertFalse(isMoveToTargetVisible("s2", "s1", pinnedAt = null, hasMessages = false, lastMessage = "   "))
     }
 
     @Test
     fun `a blank preview does not make a ghost row a target`() {
-        assertFalse(isMoveToTargetVisible("s2", "s1", pinnedAt = null, messageCount = 0, lastMessage = ""))
+        assertFalse(isMoveToTargetVisible("s2", "s1", pinnedAt = null, hasMessages = false, lastMessage = ""))
     }
 
     // ── real sessions stay offered ─────────────────────────────────────────
 
     @Test
     fun `a session with messages is a target`() {
-        assertTrue(isMoveToTargetVisible("s2", "s1", pinnedAt = null, messageCount = 3, lastMessage = null))
+        assertTrue(isMoveToTargetVisible("s2", "s1", pinnedAt = null, hasMessages = true, lastMessage = null))
     }
 
     @Test
     fun `a pinned empty session is a target`() {
-        assertTrue(isMoveToTargetVisible("s2", "s1", pinnedAt = 1_700_000_000_000L, messageCount = 0, lastMessage = null))
+        assertTrue(isMoveToTargetVisible("s2", "s1", pinnedAt = 1_700_000_000_000L, hasMessages = false, lastMessage = null))
     }
 
     @Test
     fun `a preview-only session is a target`() {
-        assertTrue(isMoveToTargetVisible("s2", "s1", pinnedAt = null, messageCount = 0, lastMessage = "hi"))
+        assertTrue(isMoveToTargetVisible("s2", "s1", pinnedAt = null, hasMessages = false, lastMessage = "hi"))
     }
 
     // ── the self filter the caller always had ──────────────────────────────
 
     @Test
     fun `the current session is never a target even when it has content`() {
-        assertFalse(isMoveToTargetVisible("s1", "s1", pinnedAt = 1L, messageCount = 9, lastMessage = "hi"))
+        assertFalse(isMoveToTargetVisible("s1", "s1", pinnedAt = 1L, hasMessages = true, lastMessage = "hi"))
     }
 
     // ── anti-drift: the drawer predicate is the only definition ────────────
@@ -79,25 +79,25 @@ class MoveToTargetVisibilityTest {
             assertEquals(
                 "lastMessage=$lm count=$c pinned=$p",
                 expected,
-                isMoveToTargetVisible("s2", "s1", p, c, lm),
+                isMoveToTargetVisible("s2", "s1", p, c > 0, lm),
             )
             assertEquals(
                 "the drawer itself must agree",
                 expected,
-                isDrawerRowVisible(pinnedAt = p, messageCount = c, lastMessage = lm),
+                isDrawerRowVisible(pinnedAt = p, hasMessages = c > 0, lastMessage = lm),
             )
-            assertFalse(isMoveToTargetVisible("s1", "s1", p, c, lm))
+            assertFalse(isMoveToTargetVisible("s1", "s1", p, c > 0, lm))
         }
     }
 
     // ── source shape ───────────────────────────────────────────────────────
 
     @Test
-    fun `the sheet filters through the predicate and reads real message counts`() {
+    fun `the sheet filters through the predicate and reads message presence`() {
         val src = readRepoFile(sourcePath)
         assertTrue(src.contains("isMoveToTargetVisible("))
-        assertTrue("counts must come from the drawer's live map, not a hardcoded 0",
-            src.contains("chatRepository.observeMessageCountsPerSession().first()"))
+        assertTrue("presence must come from the drawer's live set",
+            src.contains("chatRepository.observeSessionIdsWithMessages().first()"))
         assertFalse("the id-only filter is the defect",
             src.contains("chatRepository.dao.listSessions().filter { it.id != currentSessionId }"))
     }
@@ -106,7 +106,7 @@ class MoveToTargetVisibilityTest {
     fun `the drawer still owns the three-term definition`() {
         val src = readRepoFile(drawerSourcePath)
         assertTrue(src.contains("internal fun isDrawerRowVisible("))
-        assertTrue(src.contains("pinnedAt != null || messageCount > 0 || !lastMessage.isNullOrBlank()"))
+        assertTrue(src.contains("pinnedAt != null || hasMessages || !lastMessage.isNullOrBlank()"))
     }
 
     /**

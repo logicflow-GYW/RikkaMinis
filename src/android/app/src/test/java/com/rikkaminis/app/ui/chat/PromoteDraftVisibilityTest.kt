@@ -44,21 +44,21 @@ class PromoteDraftVisibilityTest {
         assertTrue(
             "a promoted draft's body lives in last_message until its first send — hiding the row " +
                 "is exactly the bug (the text is then unreachable)",
-            isDrawerRowVisible(pinnedAt = null, messageCount = 0, lastMessage = "两百字的草稿正文"),
+            isDrawerRowVisible(pinnedAt = null, hasMessages = false, lastMessage = "两百字的草稿正文"),
         )
     }
 
     @Test
     fun `an ordinary chat is visible through its message count`() {
         assertTrue(
-            isDrawerRowVisible(pinnedAt = null, messageCount = 3, lastMessage = null),
+            isDrawerRowVisible(pinnedAt = null, hasMessages = true, lastMessage = null),
         )
     }
 
     @Test
     fun `a pinned empty row stays visible`() {
         assertTrue(
-            isDrawerRowVisible(pinnedAt = 1_700_000_000_000L, messageCount = 0, lastMessage = null),
+            isDrawerRowVisible(pinnedAt = 1_700_000_000_000L, hasMessages = false, lastMessage = null),
         )
     }
 
@@ -67,7 +67,7 @@ class PromoteDraftVisibilityTest {
         assertFalse(
             "an empty chat materialised by a /memory or /thinking toggle must not appear in the " +
                 "drawer (P0-1-drawer-title-visibility)",
-            isDrawerRowVisible(pinnedAt = null, messageCount = 0, lastMessage = null),
+            isDrawerRowVisible(pinnedAt = null, hasMessages = false, lastMessage = null),
         )
     }
 
@@ -75,14 +75,14 @@ class PromoteDraftVisibilityTest {
     fun `a whitespace-only preview is not content`() {
         assertFalse(
             "blankness, not null-ness, decides: a whitespace preview carries nothing",
-            isDrawerRowVisible(pinnedAt = null, messageCount = 0, lastMessage = "   \n"),
+            isDrawerRowVisible(pinnedAt = null, hasMessages = false, lastMessage = "   \n"),
         )
     }
 
     @Test
     fun `an empty-string preview is not content`() {
         assertFalse(
-            isDrawerRowVisible(pinnedAt = null, messageCount = 0, lastMessage = ""),
+            isDrawerRowVisible(pinnedAt = null, hasMessages = false, lastMessage = ""),
         )
     }
 
@@ -178,7 +178,7 @@ class PromoteDraftVisibilityTest {
         )
         assertTrue(
             "and the fixed decision keeps it",
-            isDrawerRowVisible(pinnedAt = null, messageCount = 0, lastMessage = "草稿"),
+            isDrawerRowVisible(pinnedAt = null, hasMessages = false, lastMessage = "草稿"),
         )
     }
 

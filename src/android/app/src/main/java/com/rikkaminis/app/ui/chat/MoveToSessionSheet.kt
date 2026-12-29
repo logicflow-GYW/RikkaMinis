@@ -78,16 +78,16 @@ fun MoveToSessionSheet(
             // with no preview — showed up here as untitled rows the user could
             // "move into" and see nothing. isDrawerRowVisible is the drawer's
             // own contract (dv24-b3), so the two lists now agree on what counts
-            // as a real session; message counts come from the same live map the
+            // as a real session; message presence comes from the same live set the
             // drawer reads (one snapshot per sheet open).
-            val messageCounts = chatRepository.observeMessageCountsPerSession().first()
+            val nonEmptyIds = chatRepository.observeSessionIdsWithMessages().first()
             chatRepository.dao.listSessions()
                 .filter { session ->
                     isMoveToTargetVisible(
                         sessionId = session.id,
                         currentSessionId = currentSessionId,
                         pinnedAt = session.pinnedAt,
-                        messageCount = messageCounts[session.id] ?: 0,
+                        hasMessages = session.id in nonEmptyIds,
                         lastMessage = session.lastMessage,
                     )
                 }
@@ -149,12 +149,12 @@ internal fun isMoveToTargetVisible(
     sessionId: String,
     currentSessionId: String,
     pinnedAt: Long?,
-    messageCount: Int,
+    hasMessages: Boolean,
     lastMessage: String?,
 ): Boolean = sessionId != currentSessionId &&
     isDrawerRowVisible(
         pinnedAt = pinnedAt,
-        messageCount = messageCount,
+        hasMessages = hasMessages,
         lastMessage = lastMessage,
     )
 

@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -87,6 +88,20 @@ internal fun StreamingDotsText() {
 // text changing never shifts the layout. Plain val: Kotlin const val
 // rejects Dp.
 internal val TYPING_BAND_HEIGHT = 36.dp
+
+// Only the active band needs queue updates. Preserve its height while idle.
+@Composable
+internal fun TranscriptTypingBand(assistant: ChatMessage?, viewModel: ChatViewModel) {
+    if (assistant == null) {
+        Spacer(Modifier.height(TYPING_BAND_HEIGHT))
+        return
+    }
+    val queueWaitingAhead by viewModel.queueWaitingAhead.collectAsState()
+    val since = if (assistant.isAwaitingModelResponse) {
+        viewModel.awaitingResponseSinceMs.collectAsState().value
+    } else 0L
+    TypingIndicator(queueWaitingAhead = queueWaitingAhead, awaitingNetworkSinceMs = since)
+}
 
 @Composable
 internal fun TypingIndicator(queueWaitingAhead: Int = -1, awaitingNetworkSinceMs: Long = 0L) {

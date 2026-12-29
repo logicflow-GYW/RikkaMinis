@@ -3,6 +3,7 @@ package com.rikkaminis.app.ui.chat
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -97,6 +98,39 @@ class AggregateChatItemGeneratorTest {
         val legacy = ChatMessage(id = "a2", role = "assistant", content = "plain answer")
         val itemB = buildAggregateChatItems(listOf(legacy))[0] as FlatChatItem.AssistantMessageItem
         assertEquals("plain answer", itemB.messageMarkdown)
+    }
+
+    @Test
+    fun `streaming markdown shares a single nonempty text block even among tools`() {
+        val text = "正文".repeat(16_000)
+        val message = assistantMessage("a", listOf("", text, ""), withTool = true, withThinking = true)
+        val row = buildAggregateChatItems(listOf(message)).single() as FlatChatItem.AssistantMessageItem
+        assertTrue("single text block was copied", text === row.messageMarkdown)
+    }
+
+    @Test
+    fun `incremental duplicate user across the prefix boundary matches full build`() {
+        val base = listOf(userMessage("u1"), assistantMessage("a1"))
+        val appended = base + listOf(userMessage("u1"), userMessage("u2"))
+        val previous = buildAggregateChatItems(base)
+        val rows = buildAggregateChatItemsIncremental(previous, base, appended)
+        assertEquals(buildAggregateChatItems(appended), rows)
+        assertSame(previous.first(), rows.first())
+        assertTrue((rows.last() as FlatChatItem.UserBubble).precededByUser)
+    }
+
+    @Test
+    fun `hidden bridge and duplicate user in reused prefix do not shift the changed tail`() {
+        val bridge = assistantMessage("b", content =
+            "(Interrupted mid-task to handle your new message. Will return to the prior task after.)")
+        val base = listOf(userMessage("u1"), bridge, userMessage("u1"), assistantMessage("a"))
+        val previous = buildAggregateChatItems(base)
+        val edited = base.dropLast(1) + assistantMessage("a", listOf("one", "", " ", "two"))
+        val rows = buildAggregateChatItemsIncremental(previous, base, edited)
+        assertEquals(buildAggregateChatItems(edited), rows)
+        assertSame(previous.first(), rows.first())
+        assertEquals("one\n\n \n\ntwo", (rows.last() as FlatChatItem.AssistantMessageItem).messageMarkdown)
+        assertEquals(previous.take(1), buildAggregateChatItemsIncremental(rows, edited, edited.take(3)))
     }
 
     // ── cheap-equals: frozen vs streaming ─────────────────────────────────

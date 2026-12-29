@@ -108,7 +108,7 @@ data class ChatMessage(
      * to the DB, never appended to `_messages`), so it cannot currently
      * leak through any UI path — unlike iOS, where a persisted bridge row
      * leaked after the 2026-07-23 wording change. This property exists as a
-     * belt-and-suspenders filter (applied at the `uiMessages` sink) so a
+     * belt-and-suspenders filter (applied at the `messageWindow` sink) so a
      * future refactor that accidentally routes the bridge into `_messages`
      * still can't surface it. Mirrors iOS `ChatMessage.isInternalBridge`.
      */

@@ -158,7 +158,7 @@ class PartsJsonFunnelTest {
             startMs: Long?,
             endMs: Long?,
         ): Int = rows.size
-        override fun messageCountsPerSession(): Flow<Map<String, Int>> = flowOf(emptyMap())
+        override fun sessionIdsWithMessages(query: androidx.sqlite.db.SupportSQLiteQuery): Flow<List<String>> = flowOf(emptyList())
         override suspend fun deleteEmptySessions(activeIds: List<String>, staleBefore: Long): Int = 0
         // [dv21-a2] inert: this test never runs the empty-session sweep.
         override suspend fun selectEmptySessionIds(

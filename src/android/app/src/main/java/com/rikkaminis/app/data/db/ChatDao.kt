@@ -3,7 +3,6 @@ package com.rikkaminis.app.data.db
 import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Insert
-import androidx.room.MapInfo
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.RawQuery
@@ -54,6 +53,11 @@ data class SessionTailRow(
     val role: String,
     @ColumnInfo(name = "parts_json") val partsJson: String,
 )
+
+// A fixed query. EXISTS stops at the first (session_id, sort_order) index hit.
+internal const val SESSION_IDS_WITH_MESSAGES_SQL =
+    "SELECT s.id FROM sessions AS s WHERE EXISTS " +
+        "(SELECT 1 FROM messages AS m WHERE m.session_id = s.id)"
 
 @Dao
 interface ChatDao {
@@ -497,19 +501,11 @@ interface ChatDao {
         endMs: Long?,
     ): Int
 
-    /**
-     * [P0-1-drawer-title-visibility] Message counts per session, keyed by
-     * session id. The history drawer uses this (instead of `title` /
-     * `last_message` presence) to decide which sessions to surface: a session
-     * that has real messages must be findable even while its auto-generated
-     * title is still pending, and message-less draft rows stay hidden.
-     */
-    @MapInfo(keyColumn = "sessionId", valueColumn = "cnt")
-    @Query(
-        "SELECT session_id AS sessionId, COUNT(*) AS cnt " +
-            "FROM messages GROUP BY session_id"
-    )
-    fun messageCountsPerSession(): Flow<Map<String, Int>>
+    // Every message has a parent session (FK, ON DELETE CASCADE). The set
+    // changes only on message writes. Observing sessions here too would rerun
+    // the entire lookup on each streaming preview or title update.
+    @RawQuery(observedEntities = [MessageEntity::class])
+    fun sessionIdsWithMessages(query: SupportSQLiteQuery): Flow<List<String>>
 
     /**
      * [T-empty-session-residue] Startup sweep for message-less sessions.

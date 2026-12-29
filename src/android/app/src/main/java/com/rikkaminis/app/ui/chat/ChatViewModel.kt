@@ -270,14 +270,14 @@ class ChatViewModel(
         // [T-android-stream-flush-dualpath] Newline fast-path thresholds (iOS parity).
         internal const val NEWLINE_FLUSH_MIN_CHARS = 50
         internal const val NEWLINE_FLUSH_MAX_LEN = 5_000
-        // [T-android-larky-longsession-followup] see uiMessages / hasOlderMessages.
-        /** Tail window size used by [uiMessages] when a session exceeds it. */
+        // [T-android-larky-longsession-followup] see messageWindow.
+        /** Tail window size used by [messageWindow] when a session exceeds it. */
         const val INITIAL_VISIBLE_MESSAGE_CAP: Int = 200
         /** Each "load older" tap grows the cap by this many messages. */
         const val VISIBLE_MESSAGE_CAP_STEP: Int = 100
         /**
          * Sessions with this many or fewer messages bypass the windowing
-         * machinery entirely — the derived `uiMessages` returns the same
+         * machinery entirely — a bridge-free `messageWindow` holds the same
          * list reference as `messages`, so Compose sees identity-equal
          * snapshots and the existing flat/stream pipeline is untouched.
          */
@@ -477,11 +477,10 @@ class ChatViewModel(
     //
     // Strategy: keep `_messages` as the canonical full list (every legacy
     // caller — compact / fork / regenerate / agentHistory / send pipeline —
-    // still sees the whole thing) and expose a derived `uiMessages` that
-    // takes the TAIL N. ChatScreen consumes `uiMessages`; everything else
-    // keeps reading `messages`. When the list is short (<= cap) the derived
-    // value IS the source list (same reference), so this is zero-overhead
-    // for normal sessions.
+    // still sees the whole thing) and expose a derived `messageWindow` that
+    // takes the TAIL N. ChatScreen consumes `messageWindow`; everything else
+    // keeps reading `messages`. A short, bridge-free window shares the
+    // original list.
     //
     // Users scroll up through the windowed slice; when they reach the top
     // of the tail-window AND older messages exist, [loadOlderMessages]
@@ -492,7 +491,7 @@ class ChatViewModel(
 
     internal val _visibleMessageCap = MutableStateFlow(INITIAL_VISIBLE_MESSAGE_CAP)
     /**
-     * Current tail cap. Reflective via [uiMessages]; bump with
+     * Current tail cap. Reflective via [messageWindow]; bump with
      * [loadOlderMessages] when the user scrolls past the windowed top.
      * Reset to [INITIAL_VISIBLE_MESSAGE_CAP] each time [loadSession]
      * (re)mounts a session — different sessions shouldn't inherit each
@@ -500,27 +499,20 @@ class ChatViewModel(
      */
     val visibleMessageCap: StateFlow<Int> = _visibleMessageCap.asStateFlow()
 
-    /**
-     * Tail-windowed view of [messages] for ChatScreen's LazyColumn. For
-     * sessions with `count <= LONG_SESSION_THRESHOLD` or `count <= cap`
-     * this returns the EXACT SAME list reference as `_messages.value` —
-     * Compose / collectAsState gets identity-equal snapshots, no extra
-     * allocation, no behavior change for normal sessions.
-     */
-    val uiMessages: StateFlow<List<ChatMessage>> =
+    /** Publish the page and its header together so hidden bridge rows can
+     * never advertise another page when the full transcript is visible. */
+    internal val messageWindow: StateFlow<ChatMessageWindow> =
         kotlinx.coroutines.flow.combine(_messages, _visibleMessageCap) { raw, cap ->
-            // [T-bridge-message-ui-leak-android] Both UI readers share the
-            // same bridge filter and tail window, including identity reuse.
-            visibleChatMessages(raw, cap, LONG_SESSION_THRESHOLD)
+            chatMessageWindow(raw, cap, LONG_SESSION_THRESHOLD)
         }.stateIn(
             viewModelScope,
             kotlinx.coroutines.flow.SharingStarted.Eagerly,
-            emptyList(),
+            ChatMessageWindow(emptyList(), hasOlderMessages = false),
         )
 
     private val chatRenderReader = ChatRenderReader()
 
-    /** Main-thread render read: no asynchronous uiMessages payload can lag a drain. */
+    /** Main-thread render read: no asynchronous messageWindow payload can lag a drain. */
     internal fun currentChatRenderSnapshot(): ChatRenderSnapshot = chatRenderReader.read(
         _messages.value,
         _visibleMessageCap.value,
@@ -528,20 +520,6 @@ class ChatViewModel(
         _streamingById.value,
         currentStreamEpoch(),
     )
-
-    /**
-     * Whether the current session has older messages above the window.
-     * ChatScreen uses this to show / hide the "Load older messages" header
-     * pill on the LazyColumn.
-     */
-    val hasOlderMessages: StateFlow<Boolean> =
-        kotlinx.coroutines.flow.combine(_messages, _visibleMessageCap) { full, cap ->
-            full.size > LONG_SESSION_THRESHOLD && full.size > cap
-        }.stateIn(
-            viewModelScope,
-            kotlinx.coroutines.flow.SharingStarted.Eagerly,
-            false,
-        )
 
     /**
      * Bump the visible cap by [VISIBLE_MESSAGE_CAP_STEP], saturating at

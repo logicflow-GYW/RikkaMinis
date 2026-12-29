@@ -101,21 +101,25 @@ internal fun mergeStreamingOverlay(
     currentEpoch: Long = 0L,
 ): List<ChatMessage> {
     if (streaming.isEmpty()) return messages
-    return messages.map { m ->
-        val delta = streaming[m.id] ?: return@map m
+    // A stale delta or one outside the visible window must not allocate a frame.
+    var merged: MutableList<ChatMessage>? = null
+    messages.forEachIndexed { index, m ->
+        val delta = streaming[m.id] ?: return@forEachIndexed
         // [T-android-thinking-indicator-linger] Epoch filter: a delta from a
         // previous turn (cancelled-then-resent, trailing flush that survived
         // streamJob.cancel) carries an older epoch — ignore it here so it can
         // never force a stale message back to isStreaming=true, which is what
         // rendered the residual second "thinking" row.
-        if (delta.epoch != currentEpoch) return@map m
-        m.copy(
+        if (delta.epoch != currentEpoch) return@forEachIndexed
+        val target = merged ?: messages.toMutableList().also { merged = it }
+        target[index] = m.copy(
             content = delta.content,
             isStreaming = true,
             toolBlocks = delta.toolBlocks,
             isAwaitingModelResponse = delta.isAwaitingModelResponse,
         )
     }
+    return merged ?: messages
 }
 
 /**
@@ -131,7 +135,7 @@ internal fun mergeStreamingOverlay(
  *                     `content`), byte-consistent with the `joinedMarkdown`
  *                     used by the selection toolbar for Copy Markdown.
  *  - `isInternalBridge` messages are always skipped (defensive, mirrors the
- *    uiMessages sink's bridge filter) — a bridge must never render.
+ *    messageWindow sink's bridge filter) — a bridge must never render.
  *
  * No ledger / segmenter / skipTextBlocks machinery: the whole list is built
  * in one pass, rendered by AssistantMessageView.
@@ -182,65 +186,58 @@ internal fun buildAggregateChatItemsIncremental(
     // 2) Everything identical → reuse by reference.
     if (prefix == prevMessages.size && prefix == messages.size) return prevItems
 
-    // 3) Map message-prefix → item-prefix. Each non-bridge prefix message
-    //    produced exactly one item, so the item prefix count = number of
-    //    non-bridge messages in messages 0..<prefix. We walk prevItems and
-    //    stop at the first item whose owning id is NOT in the prefix set
-    //    (robust against future builder changes; ids are unique).
-    val prefixIds = HashSet<String>(prefix * 2)
-    for (i in 0 until prefix) prefixIds.add(prevMessages[i].id)
-    var prefixItems = 0
-    while (prefixItems < prevItems.size &&
-        prefixIds.contains(prevItems[prefixItems].owningMessageId())
-    ) {
-        prefixItems++
+    // Without hidden bridges or duplicate users the two indices coincide.
+    // Otherwise match the actual emitted rows, skipping suppressed messages.
+    var prefixItems = prefix
+    if (prevItems.size != prevMessages.size) {
+        prefixItems = 0
+        for (i in 0 until prefix) {
+            if (prefixItems == prevItems.size) break
+            val source = when (val row = prevItems[prefixItems]) {
+                is FlatChatItem.UserBubble -> row.message
+                is FlatChatItem.AssistantMessageItem -> row.message
+            }
+            if (source === prevMessages[i]) prefixItems++
+        }
     }
-
-    // 4) Rebuild the suffix from messages prefix..size. Builder is pure; we only
-    //    need `precededByUser` correct for the suffix's first user message,
-    //    which looks back at the last prefix message.
-    val suffix = buildAggregateChatItemsFrom(messages, fromIndex = prefix)
-    val out = ArrayList<FlatChatItem>(prefixItems + suffix.size)
+    val out = ArrayList<FlatChatItem>(prefixItems + (messages.size - prefix))
     for (i in 0 until prefixItems) out.add(prevItems[i])
-    out.addAll(suffix)
-    return out
+    return buildAggregateChatItemsFrom(messages, prefix, out)
 }
 
-/**
- * Build the aggregate items for messages fromIndex..size, used by the
- * incremental path's suffix rebuild. Semantics identical to
- * [buildAggregateChatItems] restricted to the suffix; `precededByUser` for
- * the suffix's first element still looks back at messages[fromIndex - 1]
- * (the caller guarantees fromIndex ≤ size; a fromIndex of 0 yields the full
- * build).
- */
+/** Append the changed suffix, preserving the raw lookback for consecutive users. */
 internal fun buildAggregateChatItemsFrom(
     messages: List<ChatMessage>,
     fromIndex: Int,
+    out: MutableList<FlatChatItem> = ArrayList(messages.size - fromIndex),
 ): List<FlatChatItem> {
-    val out = mutableListOf<FlatChatItem>()
-    val usedKeys = mutableSetOf<String>()
+    // Streaming assistant updates need no set. When a user does arrive,
+    // deduplicate against both the reused rows and the newly built suffix.
+    var userIds: HashSet<String>? = null
     for (idx in fromIndex until messages.size) {
         val message = messages[idx]
         if (message.isInternalBridge) continue
         if (message.role == "user") {
-            val prevIsUser = idx > 0 && messages[idx - 1].role == "user"
-            val key = "user:${message.id}"
-            if (usedKeys.add(key)) {
+            if (userIds == null) {
+                userIds = HashSet()
+                for (row in out) if (row is FlatChatItem.UserBubble) userIds.add(row.message.id)
+            }
+            if (userIds.add(message.id)) {
+                val prevIsUser = idx > 0 && messages[idx - 1].role == "user"
                 out.add(FlatChatItem.UserBubble(message, precededByUser = prevIsUser))
             }
             continue
         }
-        val messageMarkdown = run {
-            val parts = message.toolBlocks
-                .filter { it.kind == "text" && it.content.isNotEmpty() }
-                .joinToString("\n\n") { it.content }
-            if (parts.isNotEmpty()) parts else message.content
+        val markdown = RestoredText()
+        for (block in message.toolBlocks) {
+            if (block.kind != "text" || block.content.isEmpty()) continue
+            if (markdown.length > 0) markdown.append("\n\n")
+            markdown.append(block.content)
         }
         out.add(FlatChatItem.AssistantMessageItem(
             messageId = message.id,
             message = message,
-            messageMarkdown = messageMarkdown,
+            messageMarkdown = markdown.toString().ifEmpty { message.content },
         ))
     }
     return out

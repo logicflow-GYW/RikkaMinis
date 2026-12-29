@@ -1345,7 +1345,7 @@ def check_drawer_visibility(src):
     close = match_bracket(code, paren) if paren >= 0 else -1
     decision = code[close + 1:body_end] if close > paren else code[decl_start:body_end]
     for term, label in (("pinnedAt", "the pinned reason"),
-                        ("messageCount", "the has-messages reason"),
+                        ("hasMessages", "the has-messages reason"),
                         ("lastMessage", "the has-a-preview reason")):
         if term not in decision:
             v.append("ChatHistoryDrawer.kt: isDrawerRowVisible does not consult '%s' (%s) — "
@@ -2233,13 +2233,13 @@ BAD_PROMOTE_NO_RESTORE = GOOD_PROMOTE_OWNED.replace(
 GOOD_DRAWER = '''
 @Composable
 fun ChatHistoryDrawer(chatRepository: ChatRepository) {
-    val messageCounts by chatRepository.observeMessageCountsPerSession()
-        .collectAsState(initial = emptyMap())
-    val visibleSessions = remember(sessions, messageCounts) {
+    val nonEmptyIds by remember(chatRepository) { chatRepository.observeSessionIdsWithMessages() }
+        .collectAsState(initial = emptySet())
+    val visibleSessions = remember(sessions, nonEmptyIds) {
         sessions.filter { session ->
             isDrawerRowVisible(
                 pinnedAt = session.pinnedAt,
-                messageCount = messageCounts[session.id] ?: 0,
+                hasMessages = session.id in nonEmptyIds,
                 lastMessage = session.lastMessage,
             )
         }
@@ -2248,9 +2248,9 @@ fun ChatHistoryDrawer(chatRepository: ChatRepository) {
 
 internal fun isDrawerRowVisible(
     pinnedAt: Long?,
-    messageCount: Int,
+    hasMessages: Boolean,
     lastMessage: String?,
-): Boolean = pinnedAt != null || messageCount > 0 || !lastMessage.isNullOrBlank()
+): Boolean = pinnedAt != null || hasMessages || !lastMessage.isNullOrBlank()
 '''
 
 # The pre-fix inline filter: no preview term at all, and no shared predicate.
@@ -2258,7 +2258,7 @@ BAD_DRAWER_INLINE_FILTER = GOOD_DRAWER.replace(
     """        sessions.filter { session ->
             isDrawerRowVisible(
                 pinnedAt = session.pinnedAt,
-                messageCount = messageCounts[session.id] ?: 0,
+                hasMessages = session.id in nonEmptyIds,
                 lastMessage = session.lastMessage,
             )
         }""",
@@ -2267,7 +2267,7 @@ BAD_DRAWER_INLINE_FILTER = GOOD_DRAWER.replace(
 
 # Dropping the has-messages term makes every ordinary chat vanish.
 BAD_DRAWER_NO_COUNT = GOOD_DRAWER.replace(
-    "): Boolean = pinnedAt != null || messageCount > 0 || !lastMessage.isNullOrBlank()",
+    "): Boolean = pinnedAt != null || hasMessages || !lastMessage.isNullOrBlank()",
     "): Boolean = pinnedAt != null || !lastMessage.isNullOrBlank()",
 )
 
@@ -2668,7 +2668,7 @@ def selftest():
     bad_inline = check_drawer_visibility(BAD_DRAWER_INLINE_FILTER)
     expect_trip("inline drawer filter (B-06)", bad_inline, "does not route through", failures)
     bad_no_count = check_drawer_visibility(BAD_DRAWER_NO_COUNT)
-    expect_trip("drawer predicate without messageCount (B-06)", bad_no_count, "does not consult 'messageCount'",
+    expect_trip("drawer predicate without hasMessages (B-06)", bad_no_count, "does not consult 'hasMessages'",
                 failures)
     if len(bad_no_count) != 1:
         failures.append("no-count drawer fixture tripped %d arms, expected exactly 1: %r"

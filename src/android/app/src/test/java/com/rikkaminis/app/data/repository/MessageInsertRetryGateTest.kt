@@ -287,7 +287,7 @@ internal open class InertChatDao : ChatDao {
         startMs: Long?,
         endMs: Long?,
     ): Int = 0
-    override fun messageCountsPerSession(): Flow<Map<String, Int>> = flowOf(emptyMap())
+    override fun sessionIdsWithMessages(query: androidx.sqlite.db.SupportSQLiteQuery): Flow<List<String>> = flowOf(emptyList())
     override suspend fun deleteEmptySessions(activeIds: List<String>, staleBefore: Long): Int = 0
     override suspend fun selectEmptySessionIds(
         activeIds: List<String>, staleBefore: Long,

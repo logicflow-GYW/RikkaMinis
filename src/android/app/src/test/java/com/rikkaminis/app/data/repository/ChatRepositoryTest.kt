@@ -222,7 +222,7 @@ class ChatRepositoryCreateSessionTest {
             startMs: Long?,
             endMs: Long?,
         ): Int = error("messageCountForSessionInRange is not stubbed in this test")
-        override fun messageCountsPerSession(): Flow<Map<String, Int>> = flowOf(emptyMap())
+        override fun sessionIdsWithMessages(query: androidx.sqlite.db.SupportSQLiteQuery): Flow<List<String>> = flowOf(emptyList())
 
         // -- [dv21-a2] the startup empty-session sweep ----------------------
         /** What `selectEmptySessionIds` reports as sweepable. */

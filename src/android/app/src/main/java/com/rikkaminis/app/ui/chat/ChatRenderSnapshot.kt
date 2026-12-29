@@ -6,11 +6,52 @@ import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.sample
 
-/** Shared projection for the asynchronous UI flow and the synchronous render read. */
-internal fun visibleChatMessages(raw: List<ChatMessage>, cap: Int, threshold: Int): List<ChatMessage> {
-    val full = if (raw.any { it.isInternalBridge }) raw.filterNot { it.isInternalBridge } else raw
-    return if (full.size <= threshold || full.size <= cap) full
-    else full.subList(full.size - cap, full.size)
+internal data class ChatMessageWindow(
+    val messages: List<ChatMessage>,
+    val hasOlderMessages: Boolean,
+)
+
+/** Count only visible rows for both the header and the tail. Stop as soon
+ * as one row beyond both limits proves that an older page exists. */
+internal fun chatMessageWindow(raw: List<ChatMessage>, cap: Int, threshold: Int): ChatMessageWindow {
+    val rows = raw.listIterator(raw.size)
+    val limit = maxOf(cap, threshold)
+    var visible = 0
+    var start = raw.size
+    while (rows.hasPrevious() && visible <= limit) {
+        if (rows.previous().isInternalBridge) continue
+        visible++
+        if (visible == cap) start = rows.nextIndex()
+    }
+
+    val hasOlder = visible > limit
+    val tail = if (hasOlder) raw.subList(start, raw.size) else raw
+    val count = if (hasOlder) cap else visible
+    return ChatMessageWindow(
+        messages = if (tail.size == count) tail else tail.filterNot { it.isInternalBridge },
+        hasOlderMessages = hasOlder,
+    )
+}
+
+/** A queued prompt does not supersede the active assistant. A sent one does. */
+internal fun typingAssistant(messages: List<ChatMessage>): ChatMessage? {
+    val latest = messages.lastOrNull { it.role == "assistant" || (it.role == "user" && !it.isQueued) }
+    return latest?.takeIf {
+        it.role == "assistant" && it.isStreaming && it.content.isEmpty() &&
+            it.toolBlocks.all { block -> block.kind == "info" }
+    }
+}
+
+/** The floating bar and detail sheet share the same chronological tool list. */
+internal fun visibleToolBlocks(messages: List<ChatMessage>): List<AssistantBlock> = buildList {
+    for (message in messages) {
+        if (message.role != "assistant") continue
+        for (block in message.toolBlocks) {
+            if (block.toolStatus != null && block.kind != "thinking" && block.kind != "info") {
+                add(block)
+            }
+        }
+    }
 }
 
 internal data class ChatRenderSnapshot(
@@ -40,7 +81,7 @@ internal class ChatRenderReader {
         // list/cap change invalidates it, including empty, deletion and retry.
         // Tokens must not re-scan the entire unwindowed session for bridges.
         if (raw !== previousRaw || cap != previousCap || threshold != previousThreshold) {
-            visible = visibleChatMessages(raw, cap, threshold)
+            visible = chatMessageWindow(raw, cap, threshold).messages
             previousRaw = raw
             previousCap = cap
             previousThreshold = threshold

@@ -169,6 +169,83 @@ class ChatRenderHandoffTest {
         assertTrue(reader.read(emptyList(), 200, 300, emptyMap(), 7).messages.isEmpty())
     }
 
+    @Test fun typingBandIgnoresQueuedPromptsButYieldsToContentAndTools() {
+        val waiting = base.last().copy(toolBlocks = listOf(AssistantBlock("notice", "info")))
+        val user = base.first()
+        assertSame(waiting, typingAssistant(listOf(waiting, user.copy(isQueued = true))))
+        assertNull(typingAssistant(listOf(waiting, user)))
+        assertNull(typingAssistant(listOf(waiting.copy(content = "answer"))))
+        assertNull(typingAssistant(listOf(waiting.copy(toolBlocks = blocks))))
+        assertNull(typingAssistant(listOf(waiting.copy(isStreaming = false))))
+        assertNull(typingAssistant(emptyList()))
+    }
+
+    @Test fun toolListKeepsOnlyAssistantToolsInOrderAcrossMessages() {
+        val first = blocks[1]
+        val second = first.copy(id = "second")
+        val raw = listOf(
+            base.first().copy(toolBlocks = listOf(first)),
+            base.last().copy(toolBlocks = listOf(first.copy(kind = "thinking"), first, blocks.last())),
+            base.last().copy(id = "next", toolBlocks = listOf(first.copy(kind = "info"), second)),
+        )
+        assertEquals(listOf(first, second), visibleToolBlocks(raw))
+    }
+
+    @Test fun largeWindowDoesNotInspectTheHiddenPrefix() {
+        val row = ChatMessage("m", "user", "history")
+        val raw = object : AbstractList<ChatMessage>(), RandomAccess {
+            override val size = 5_000
+            override fun get(index: Int): ChatMessage {
+                check(index >= size - 301) { "unnecessary history read at $index" }
+                return row
+            }
+        }
+        assertEquals(200, chatMessageWindow(raw, 200, 300).messages.size)
+    }
+
+    @Test fun hiddenRowsWithinTheTailOnlyExtendTheScanByTheirOwnCount() {
+        val bridge = ChatMessage("b", "assistant", "(Interrupted mid-task to handle your new message. Will return to the prior task after.)")
+        val raw = object : AbstractList<ChatMessage>(), RandomAccess {
+            override val size = 5_000
+            override fun get(index: Int): ChatMessage {
+                check(index >= size - 303) { "unnecessary history read at $index" }
+                return if (index == size - 2 || index == size - 15) bridge else ChatMessage("$index", "user", "x")
+            }
+        }
+        val window = chatMessageWindow(raw, 200, 300)
+        assertTrue(window.hasOlderMessages)
+        assertEquals(200, window.messages.size)
+        assertEquals("4798", window.messages.first().id)
+        assertFalse(window.messages.any { it.isInternalBridge })
+    }
+
+    @Test fun hiddenRowsDoNotAdvertiseAnEmptyPage() {
+        val bridge = ChatMessage("b", "assistant", "(Interrupted mid-task to handle your new message. Will return to the prior task after.)")
+        val visible = List(300) { ChatMessage("$it", "user", "x") }
+        val raw = visible + List(50) { bridge }
+        for (cap in listOf(200, 300)) {
+            val window = chatMessageWindow(raw, cap, 300)
+            assertEquals(visible, window.messages)
+            assertFalse(window.hasOlderMessages)
+        }
+    }
+
+    @Test fun windowMatchesFullFilterAroundThresholdAndPageBoundaries() {
+        val bridge = ChatMessage("b", "assistant", "(Interrupted mid-task to handle your new message. Will return to the prior task after.)")
+        for (size in listOf(299, 300, 301, 302, 501, 5000)) {
+            for (position in listOf(-1, 0, size - 301, size - 200, size - 1)) {
+                val raw = List(size) { if (it == position) bridge else ChatMessage("$it", "user", "x") }
+                val full = raw.filterNot { it.isInternalBridge }
+                for (cap in listOf(200, 300, 400, 600)) {
+                    val expected = if (full.size <= 300) full else full.takeLast(cap)
+                    val window = chatMessageWindow(raw, cap, 300)
+                    assertEquals(expected, window.messages)
+                    assertEquals(full.size > expected.size, window.hasOlderMessages)
+                }
+            }
+        }
+    }
+
     @Test fun currentReaderIsSharedByProcessDetailsAndStablePrefixAggregation() {
         val s = Sources()
         val before = s.read()

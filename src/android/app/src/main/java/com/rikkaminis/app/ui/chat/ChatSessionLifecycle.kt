@@ -781,6 +781,11 @@ internal fun ChatViewModel.loadSession() {
             // allocations that were the second contributor to the GC storm
             // (see T-android-gc-storm-hang-crash).
             val parsed = parseRows(rows)
+            com.rikkaminis.app.diagnostics.PerfLongCtx.step(
+                sessionId,
+                "parseRows.end",
+                "count=${parsed.size}",
+            )
             val chatUi = buildChatMessages(parsed)
             val tIoAfterTransform = System.currentTimeMillis()
             com.rikkaminis.app.diagnostics.PerfLongCtx.step(

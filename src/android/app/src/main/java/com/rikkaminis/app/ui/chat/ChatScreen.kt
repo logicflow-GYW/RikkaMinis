@@ -255,16 +255,10 @@ fun ChatScreen(
     // grows in steps when the user reaches the top via [viewModel.loadOlderMessages].
     // Callers needing the full history (compact / fork / regenerate / send)
     // continue to read viewModel.messages directly inside the VM.
-    val messages by viewModel.uiMessages.collectAsState()
-    val hasOlderMessages by viewModel.hasOlderMessages.collectAsState()
+    val window by viewModel.messageWindow.collectAsState()
+    val messages = window.messages
+    val hasOlderMessages = window.hasOlderMessages
     val isStreaming by viewModel.isStreaming.collectAsState()
-    // [feat/provider-exec-concurrency] Queue position for the active stream
-    // (-1 = not queued). Rendered by TypingIndicator as "queued behind N".
-    val queueWaitingAhead by viewModel.queueWaitingAhead.collectAsState()
-    // [fix/zero-chunk-cancel] Non-zero while the in-flight request is out but
-    // has produced no content yet. Rendered by TypingIndicator as an elapsed
-    // counter so a stalled link is distinguishable from a long think.
-    val awaitingResponseSinceMs by viewModel.awaitingResponseSinceMs.collectAsState()
     val canResume by viewModel.canResume.collectAsState()
     val fallbackContinue by viewModel.fallbackContinue.collectAsState()
     val error by viewModel.error.collectAsState()
@@ -275,7 +269,6 @@ fun ChatScreen(
     val selectedGroupId by viewModel.selectedGroupId.collectAsState()
     val showBrowserSheet by viewModel.showBrowserSheet.collectAsState()
     val showMemorySheet by viewModel.showMemorySheet.collectAsState()
-    val memoryToolRecords by viewModel.memoryToolRecords.collectAsState()
     val selectedGroupName by viewModel.selectedGroupName.collectAsState()
     val providerName by viewModel.providerName.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -3237,11 +3230,9 @@ fun ChatScreen(
                 val mergedMessages = remember(messages, streamingById) {
                     viewModel.currentChatRenderSnapshot().messages
                 }
-                val legacyToolBlocks = remember(mergedMessages) {
-                    mergedMessages.asSequence().filter { it.role == "assistant" }
-                        .flatMap { it.toolBlocks.asSequence() }
-                        .filter { it.toolStatus != null && it.kind != "thinking" && it.kind != "info" }
-                        .toList()
+                val needsTools = toolStatusBarEnabled || selectedToolDetailId != null
+                val legacyToolBlocks = remember(mergedMessages, needsTools) {
+                    if (needsTools) visibleToolBlocks(mergedMessages) else emptyList()
                 }
                 val hasFloatingTools = toolStatusBarEnabled && legacyToolBlocks.isNotEmpty()
                 val bottomReserve = if (hasFloatingTools) 79.dp else 20.dp
@@ -4292,26 +4283,7 @@ fun ChatScreen(
                     // The transcript's fixed band owns the normal typing/waiting
                     // indicator; tool progress is independently shown by the toolbar.
                     item(key = "__typing_band__", contentType = "typing_band") {
-                        val lastAssistant = mergedMessages.lastOrNull {
-                            it.role == "assistant" || (it.role == "user" && !it.isQueued)
-                        }?.takeIf { it.role == "assistant" }
-                        // Avoid duplicating tool progress in this band: it has its
-                        // own floating status bar when that setting is enabled.
-                        val typingActive = lastAssistant != null &&
-                            lastAssistant.isStreaming &&
-                            lastAssistant.content.isEmpty() && lastAssistant.toolBlocks.none {
-                                it.kind != "info"
-                            }
-                        if (typingActive) {
-                            TypingIndicator(
-                                queueWaitingAhead = queueWaitingAhead,
-                                awaitingNetworkSinceMs = if (lastAssistant?.isAwaitingModelResponse == true) {
-                                    awaitingResponseSinceMs
-                                } else 0L,
-                            )
-                        } else {
-                            Spacer(Modifier.height(TYPING_BAND_HEIGHT))
-                        }
+                        TranscriptTypingBand(typingAssistant(mergedMessages), viewModel)
                     }
                     if (canResume && !isStreaming && error == null && !lastAssistantHasError) {
                         item(key = "__resume_banner__", contentType = "resume_banner") {
@@ -4917,6 +4889,7 @@ fun ChatScreen(
 
     // Memory bottom sheet
     if (showMemorySheet && memoryRepository != null) {
+        val memoryToolRecords by viewModel.memoryToolRecords.collectAsState()
         SessionMemorySheet(
             memoryRepository = memoryRepository,
             toolRecords = memoryToolRecords,

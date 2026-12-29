@@ -36,6 +36,7 @@ import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -122,7 +123,7 @@ fun ChatHistoryDrawer(
     // is only shown on the current session's row).
     onRegenerateTitle: (String) -> Unit = {},
 ) {
-    val sessions by chatRepository.observeSessions()
+    val sessions by remember(chatRepository) { chatRepository.observeSessions() }
         .collectAsState(initial = emptyList())
 
     // [P0-1-drawer-title-visibility] Visibility must not depend on the
@@ -138,13 +139,13 @@ fun ChatHistoryDrawer(
     // content the user typed and must be reachable. The ghost-row guard stays
     // exact: those rows are created by a settings toggle, carry no preview and
     // no message, so they fail all three terms.
-    val messageCounts by chatRepository.observeMessageCountsPerSession()
-        .collectAsState(initial = emptyMap())
-    val visibleSessions = remember(sessions, messageCounts) {
+    val nonEmptyIds by remember(chatRepository) { chatRepository.observeSessionIdsWithMessages() }
+        .collectAsState(initial = emptySet())
+    val visibleSessions = remember(sessions, nonEmptyIds) {
         sessions.filter { session ->
             isDrawerRowVisible(
                 pinnedAt = session.pinnedAt,
-                messageCount = messageCounts[session.id] ?: 0,
+                hasMessages = session.id in nonEmptyIds,
                 lastMessage = session.lastMessage,
             )
         }
@@ -244,6 +245,10 @@ fun ChatHistoryDrawer(
                     )
                 }
             } else {
+                // Share the two collectors across the list. Each row observes only
+                // its indicator, with live activity winning over a stale pause.
+                val activeSessions = SessionActivityTracker.activeSessions.collectAsState()
+                val badges = SessionBadgeStore.byId.collectAsState()
                 // weight(1f) is required: a bare LazyColumn inside the Column
                 // would measure against the sheet's full maxHeight and push
                 // the footer off-screen.
@@ -271,9 +276,20 @@ fun ChatHistoryDrawer(
                             // row: the ChatViewModel regenerates the CURRENT
                             // session's title, so wiring it for other rows
                             // would rewrite the wrong session.
+                            val id = session.id
+                            val indicator by remember(id, activeSessions, badges) {
+                                derivedStateOf {
+                                    sessionStatusIndicator(
+                                        isRunning = id in activeSessions.value,
+                                        isPaused = badges.value[id]?.firstOrNull() ==
+                                            SessionBadgeStore.SessionBadgeState.PAUSED,
+                                    )
+                                }
+                            }
                             var menuOpen by remember { mutableStateOf(false) }
                             Box {
                                 DrawerSessionRow(
+                                    indicator = indicator,
                                     session = session,
                                     selected = session.id == currentSessionId,
                                     onClick = { onSessionClick(session.id) },
@@ -541,6 +557,7 @@ private fun DrawerSectionHeader(period: DatePeriod) {
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DrawerSessionRow(
+    indicator: SessionStatusIndicator,
     session: ChatSessionEntity,
     selected: Boolean,
     onClick: () -> Unit,
@@ -552,22 +569,6 @@ private fun DrawerSessionRow(
     val style = remember(session.category) { categoryStyle(session.category) }
     val ctx = LocalContext.current
     val timeText = remember(session.updatedAt, ctx) { relativeDate(ctx, session.updatedAt) }
-    val activeSessions by SessionActivityTracker.activeSessions.collectAsState()
-    val isActive = session.id in activeSessions
-    val badges by SessionBadgeStore.byId.collectAsState()
-    // [gpt62-chat-state S1] Running > Paused > None.
-    //
-    // The old shape was `if (badgePaused) Pause else if (isActive) dot`, with a
-    // comment claiming the two states are "logically exclusive". They are not:
-    // `isActive` comes from the live tracker and `badgePaused` from a persisted
-    // map that `reconcileInterruptedSessions` writes from a DB tail scan. A
-    // stale PAUSED therefore covered a session that was demonstrably streaming
-    // — and a task that finished still showed paused until the badge was
-    // cleared. Liveness wins because it is measured, not inferred.
-    val indicator = sessionStatusIndicator(
-        isRunning = isActive,
-        isPaused = badges[session.id]?.firstOrNull() == SessionBadgeStore.SessionBadgeState.PAUSED,
-    )
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -699,6 +700,6 @@ private fun DrawerSessionRow(
  */
 internal fun isDrawerRowVisible(
     pinnedAt: Long?,
-    messageCount: Int,
+    hasMessages: Boolean,
     lastMessage: String?,
-): Boolean = pinnedAt != null || messageCount > 0 || !lastMessage.isNullOrBlank()
+): Boolean = pinnedAt != null || hasMessages || !lastMessage.isNullOrBlank()

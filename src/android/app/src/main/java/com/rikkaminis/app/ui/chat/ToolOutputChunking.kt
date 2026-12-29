@@ -110,3 +110,24 @@ internal fun initialRevealChunks(chunks: List<String>): Int {
     }
     return count.coerceAtLeast(1)
 }
+
+/** Equivalent to lines().takeLast(80).joinToString("\n"), including a
+ * trailing empty line. Only split/normalize the retained suffix for CRs. */
+internal fun toolOutputTail(output: String): String {
+    var remaining = 80
+    var start = 0
+    var i = output.lastIndex
+    while (i >= 0) {
+        val c = output[i]
+        if (c == '\n' || c == '\r') {
+            if (--remaining == 0) {
+                start = i + 1
+                break
+            }
+            if (c == '\n' && i > 0 && output[i - 1] == '\r') i--
+        }
+        i--
+    }
+    val tail = output.substring(start)
+    return if ('\r' in tail) tail.lineSequence().joinToString("\n") else tail
+}

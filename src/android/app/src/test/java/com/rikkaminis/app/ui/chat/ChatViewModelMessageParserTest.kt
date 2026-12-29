@@ -183,6 +183,15 @@ class ChatViewModelMessageParserTest {
         assertNull(tryParsePartsJson(json.toString()))
     }
 
+    @Test fun `public projection retains large ordinary arrays and strips private metadata`() {
+        val text = "x".repeat(1_000_001)
+        assertEquals(listOf(ParsedPart.Text(text)), tryParsePartsJson(JSONArray().put(textPart(text)).toString()))
+        val mixed = """[{"type":"text","value":"shown"},{"type":"anthropicReplayV1","value":"private"}]"""
+        assertEquals(listOf(ParsedPart.Text("shown")), tryParsePartsJson(mixed))
+        assertEquals(emptyList<ParsedPart>(), tryParsePartsJson("""[{"type":"anthropicReplayV1"}]"""))
+        assertNull(tryParsePartsJson("""[{"type":"text","value":"""))
+    }
+
     @Test fun `malformed json returns null from try variant`() {
         assertNull(tryParsePartsJson("not json at all"))
     }

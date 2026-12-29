@@ -114,7 +114,7 @@ internal fun buildChatMessagesTranscript(
     // Filter out user messages that only contain toolResult parts (no visible text).
     return parsed.mapNotNull { row ->
         val entity = row.entity
-        var text = ""
+        val body = RestoredText()
         val blocks = mutableListOf<AssistantBlock>()
         val restoredImageUris = mutableListOf<Uri>()
         val restoredAttachmentNames = mutableListOf<String>()
@@ -141,7 +141,7 @@ internal fun buildChatMessagesTranscript(
                 "buildChatMessages: failed to parse partsJson for id=${entity.id} " +
                     "len=${row.sourceChars} role=${entity.role}",
             )
-            text = "(message could not be parsed: ${row.sourceChars} bytes)"
+            body.append("(message could not be parsed: ${row.sourceChars} bytes)")
         } else {
             var textBlockCounter = 0
             for (part in row.parts) {
@@ -165,11 +165,11 @@ internal fun buildChatMessagesTranscript(
                         // before).
                         val pasteStart = part.pasteStart
                         if (pasteStart != null && pasteStart in 1 until t.length &&
-                            t.startsWith(raw.take(pasteStart))
+                            t.regionMatches(0, raw, 0, pasteStart)
                         ) {
-                            restoredPasteStart = text.length + pasteStart
+                            restoredPasteStart = body.length + pasteStart
                         }
-                        text += t
+                        body.append(t)
                         if (entity.role == "assistant") {
                             blocks.add(AssistantBlock(
                                 id = "text_restored_${entity.id}_${textBlockCounter++}",
@@ -188,7 +188,7 @@ internal fun buildChatMessagesTranscript(
                             toolName = part.name,
                             toolTitle = part.description,
                             toolArgs = part.input,
-                            content = result?.output?.lines()?.takeLast(80)?.joinToString("\n") ?: "",
+                            content = result?.let { toolOutputTail(it.output) }.orEmpty(),
                             toolStatus = when {
                                 result == null -> ToolBlockStatus.SUCCESS
                                 !result.success && (
@@ -235,6 +235,7 @@ internal fun buildChatMessagesTranscript(
             }
         }
 
+        val text = body.toString()
         // Skip user messages with no visible content.
         // [B-05 deep-audit-1037] The old guard only checked images — a pure
         // non-image attachment user message (restoredAttachmentUris filled,
@@ -259,33 +260,5 @@ internal fun buildChatMessagesTranscript(
             // rewritten enough that the offset cannot be trusted.
             pasteStartIndex = restoredPasteStart.takeIf { entity.role == "user" },
         )
-    }.let { messages ->
-        // Merge consecutive assistant messages into one:
-        val merged = mutableListOf<ChatMessage>()
-        for (msg in messages) {
-            val prev = merged.lastOrNull()
-            if (msg.role == "assistant" && prev?.role == "assistant") {
-                val seen = mutableSetOf<String>()
-                val combinedBlocks = (prev.toolBlocks + msg.toolBlocks)
-                    .asReversed()
-                    .filter { seen.add(it.id) }
-                    .asReversed()
-                val combinedText = when {
-                    prev.content.isBlank() -> msg.content
-                    msg.content.isBlank() -> prev.content
-                    else -> prev.content + "\n\n" + msg.content
-                }
-                merged[merged.lastIndex] = prev.copy(
-                    id = msg.id,
-                    content = combinedText,
-                    toolBlocks = combinedBlocks,
-                    sourceDbIds = prev.sourceDbIds + msg.sourceDbIds,
-                    error = msg.error ?: prev.error,
-                )
-            } else {
-                merged.add(msg)
-            }
-        }
-        merged
-    }
+    }.let(::mergeTranscriptRows)
 }

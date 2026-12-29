@@ -1,8 +1,8 @@
 package com.rikkaminis.app.ui.chat
 
+import com.rikkaminis.app.data.AnthropicReplayPublicProjection
 import com.rikkaminis.app.data.db.MessageEntity
 import com.rikkaminis.app.provider.openai.stripOrphanThinkClosers
-import org.json.JSONArray
 
 /**
  * Single parsed JSON part from a persisted message's `partsJson` column.
@@ -67,7 +67,9 @@ data class ParsedRow(
 fun tryParsePartsJson(partsJson: String): List<ParsedPart>? {
     if (partsJson.isBlank()) return emptyList()
     return try {
-        val array = JSONArray(com.rikkaminis.app.data.AnthropicReplayPublicProjection.partsJson(partsJson))
+        // Projection already decoded and filtered the array. A missing array
+        // is malformed, whereas a deliberately redacted array is empty.
+        val array = AnthropicReplayPublicProjection.project(partsJson).parts ?: return null
         val result = ArrayList<ParsedPart>(array.length())
         for (i in 0 until array.length()) {
             val obj = array.getJSONObject(i)

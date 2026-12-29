@@ -26,6 +26,27 @@ import java.io.File
 // in this extraction were historical duplicates from an earlier FE-4 partial
 // split. Only the composition helper + the LLM-history builders are new here.
 
+/** Share the decoded string for single-part messages. Only a second
+ * nonempty part needs a buffer, including when the first part is huge. */
+internal class RestoredText {
+    private var first = ""
+    private var joined: StringBuilder? = null
+
+    val length: Int get() = joined?.length ?: first.length
+
+    fun append(value: String) {
+        if (value.isEmpty()) return
+        if (first.isEmpty()) {
+            first = value
+        } else {
+            val buffer = joined ?: StringBuilder(first).also { joined = it }
+            buffer.append(value)
+        }
+    }
+
+    override fun toString(): String = joined?.toString() ?: first
+}
+
 /** Merge the two display strips; trim only when something was actually stripped. */
 internal fun stripDisplayOnlyArtifacts(text: String): String {
     val out = stripAttachedFilesXml(stripSystemReminders(text))
@@ -91,7 +112,7 @@ internal fun buildSingleLlmMessage(
     val r = if (entity.role == "user") LLMMessage.Role.USER else LLMMessage.Role.ASSISTANT
     val contentParts = mutableListOf<AgentContentPart>()
     val imageParts = mutableListOf<LLMMessage.ImagePart>()
-    val textContent = StringBuilder()
+    val textContent = RestoredText()
 
     if (malformed) {
         val publicFallback = com.rikkaminis.app.data.AnthropicReplayPublicProjection.partsJson(partsJson)

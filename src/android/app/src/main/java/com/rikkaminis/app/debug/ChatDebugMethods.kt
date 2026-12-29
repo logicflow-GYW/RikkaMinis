@@ -53,8 +53,8 @@ internal object ChatDebugMethods {
             // ponytail: per-session COUNT is N queries (the list is capped at
             //   `limit`, default 50) | 天花板: sessions-per-list grows past a
             //   few hundred and the N+1 plan dominates | 升级触发: list RPC
-            //   latency regresses and `ChatDao.messageCountsPerSession()` (one
-            //   Map<String, Int>, already exists) becomes the cheaper read.
+            //   latency regresses and `ChatDao.sessionIdsWithMessages()` (one
+            //   list of non-empty session IDs) becomes the cheaper read.
             if (!includeEmpty && repo.messageCount(session.id) == 0) continue
 
             arr.put(sessionCoreJson(session, provRepo))
