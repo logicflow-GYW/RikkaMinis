@@ -19,7 +19,7 @@ import java.util.concurrent.atomic.AtomicLong
  * Supports en-US and zh-CN with automatic language detection, plus an
  * explicit-language channel and spoken-text cleanup ([speak]).
  */
-class TextToSpeechManager : TextToSpeech.OnInitListener {
+open class TextToSpeechManager : TextToSpeech.OnInitListener {
 
     companion object {
         private const val TAG = "TextToSpeech"
@@ -31,8 +31,8 @@ class TextToSpeechManager : TextToSpeech.OnInitListener {
     // Offload diagnostics may list engines before the main-thread init completes.
     @Volatile private var tts: TextToSpeech? = null
     @Volatile
-    var isInitialized = false
-        private set
+    open var isInitialized = false
+        protected set
 
     internal fun installedEngineNames(): List<String> = try {
         tts?.engines.orEmpty().mapNotNull { it.name }
@@ -158,7 +158,7 @@ class TextToSpeechManager : TextToSpeech.OnInitListener {
      *   callback, so reporting it as enqueued left `isSpeaking` stuck true and
      *   told `android-speak` the text was "speaking" when nothing played.
      */
-    fun speak(text: String, explicitLanguage: String? = null): Boolean {
+    open fun speak(text: String, explicitLanguage: String? = null): Boolean {
         if (!isInitialized || text.isBlank()) return false
 
         // [T-android-voice-text-sanitizer] Empty after cleanup = nothing to
@@ -276,7 +276,7 @@ class TextToSpeechManager : TextToSpeech.OnInitListener {
     /**
      * Stops all speech immediately.
      */
-    fun stop() {
+    open fun stop() {
         tts?.stop()
         // [sweep1014-B20b] Invalidate every in-flight callback: utterances the
         // engine flushes still deliver onDone/onError asynchronously — without

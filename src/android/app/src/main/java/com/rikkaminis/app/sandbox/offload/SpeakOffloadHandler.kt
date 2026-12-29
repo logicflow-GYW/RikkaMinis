@@ -11,6 +11,7 @@ import com.rikkaminis.app.sandbox.NativeOffloadResult
 import com.rikkaminis.app.speech.TextToSpeechManager
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * android-speak — speak text aloud via Android TTS.
@@ -63,6 +64,14 @@ class SpeakOffloadHandler internal constructor(createManager: () -> TextToSpeech
     private val engine = lazy(createManager)
     private val tts by engine
 
+    // Orders "submit playback" against "stop". A speak request captures the
+    // generation before it waits for async init; stop bumps it under the same
+    // lock that guards the final playback submission. The lock is never held
+    // during the bounded init wait, so stop stays immediate while a cold first
+    // speak is still waiting for its engine.
+    private val playbackLock = Any()
+    private val stopGeneration = AtomicLong(0)
+
     override fun handle(request: NativeOffloadRequest): NativeOffloadResult {
         // [da1026-B] `--stop` / `--status` are read with hasFlag below, so they
         // must be declared boolean or the parser's greedy `--key value` branch
@@ -107,6 +116,7 @@ class SpeakOffloadHandler internal constructor(createManager: () -> TextToSpeech
     // ── Subcommands ──────────────────────────────────────────────────────────
 
     private fun cmdSpeak(args: OffloadArgs, dropFirstPositional: Boolean): NativeOffloadResult {
+        val requestGeneration = stopGeneration.get()
         val textParts = if (dropFirstPositional) args.positional.drop(1) else args.positional
         val text = (args.get("text") ?: textParts.joinToString(" ")).trim()
         if (text.isBlank()) {
@@ -148,11 +158,17 @@ class SpeakOffloadHandler internal constructor(createManager: () -> TextToSpeech
             pitch = args.getDouble("pitch"),
             volume = args.getDouble("volume"),
         )
-        tts.speechRate = tuning.rate
-        tts.speechPitch = tuning.pitch
-        tts.speechVolume = tuning.volume
-
-        val spoke = tts.speak(text, explicitLanguage = voiceTag)
+        val spoke = synchronized(playbackLock) {
+            if (stopGeneration.get() != requestGeneration) {
+                // A stop arrived while this request waited for init. Stop wins:
+                // this request must not enqueue playback after stop returned.
+                return stopped(args)
+            }
+            tts.speechRate = tuning.rate
+            tts.speechPitch = tuning.pitch
+            tts.speechVolume = tuning.volume
+            tts.speak(text, explicitLanguage = voiceTag)
+        }
         if (!spoke) {
             // [fix/da1016-tts-voice] Nothing was voiced. Distinguish an engine
             // that died mid-call from text that has nothing speakable after
@@ -191,7 +207,14 @@ class SpeakOffloadHandler internal constructor(createManager: () -> TextToSpeech
     }
 
     private fun cmdStop(args: OffloadArgs): NativeOffloadResult {
-        if (engine.isInitialized() && tts.isInitialized) tts.stop()
+        synchronized(playbackLock) {
+            stopGeneration.incrementAndGet()
+            if (engine.isInitialized() && tts.isInitialized) tts.stop()
+        }
+        return stopped(args)
+    }
+
+    private fun stopped(args: OffloadArgs): NativeOffloadResult {
         val body = JSONObject().put("status", "stopped").toString()
         return NativeOffloadResult(0, OffloadOutput.formatBody(body, args) + "\n")
     }
