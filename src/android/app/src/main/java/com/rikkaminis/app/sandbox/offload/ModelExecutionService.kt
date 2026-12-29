@@ -215,7 +215,19 @@ class ModelExecutionService : Service() {
 
     }
 
-    override fun onBind(intent: Intent?): IBinder? = null
+    // A live request binds for process importance and Binder death evidence.
+    // Model requests continue to use the existing run-dir/acceptance protocol.
+    private val livenessBinder = android.os.Binder()
+    override fun onBind(intent: Intent?): IBinder? {
+        val dir = intent?.getStringExtra(EXTRA_REQUEST_DIR)?.let(::File) ?: return null
+        val ref = ModelExecutionRunDir.readWorkerRef(dir, ModelExecutionDispatcher.runIdOf(dir)) ?: return null
+        val pid = android.os.Process.myPid()
+        val own = ModelExecutionRunDir.readProcIdentity(pid).identity ?: return null
+        // A replacement process must not certify the request its predecessor
+        // owned. Each run uses a distinct binding action so this check runs again.
+        if (ref.pid != pid || !ModelExecutionRunDir.procIdentityMatches(ref, own)) return null
+        return livenessBinder
+    }
 
     override fun onCreate() {
         super.onCreate()
