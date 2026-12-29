@@ -24,7 +24,13 @@ internal class RestoredPageLoad {
         ready.complete(false)
     }
 
-    fun finish(): Boolean = ready.complete(true)
+    // Release the owner's gate only when this completion won. WebView also
+    // calls onPageFinished for its error document after fail() has fired.
+    fun finish(onReady: () -> Unit = {}): Boolean {
+        if (!ready.complete(true)) return false
+        onReady()
+        return true
+    }
 
     suspend fun awaitReady(tabDeath: CompletableDeferred<Unit>, timeoutMs: Long): Boolean =
         withTimeoutOrNull(timeoutMs) {

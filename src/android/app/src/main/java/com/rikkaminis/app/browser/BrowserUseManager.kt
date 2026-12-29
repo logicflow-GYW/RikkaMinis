@@ -998,8 +998,7 @@ class BrowserUseManager(
                 navigationDeferred?.complete(NavigationResult(NavigationOutcome.LOADED))
                 navigationDeferred = null
                 val finishedRestore = restoredPage
-                if (finishedRestore != null) {
-                    finishedRestore.finish()
+                finishedRestore?.finish {
                     if (restoredPage === finishedRestore) restoredPage = null
                 }
                 // Record in browser history

@@ -5,6 +5,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -32,6 +33,25 @@ class RestoredPageLoadTest {
         assertTrue(load.failed)
         assertFalse(load.finish())
         assertFalse(load.awaitReady(death, 5000))
+    }
+
+    @Test fun errorDocumentCompletionCannotReleaseTheOwnersGate() = runBlocking {
+        var releases = 0
+        val reading = async(start = CoroutineStart.UNDISPATCHED) { load.awaitReady(death, 5000) }
+        load.fail()
+        assertFalse(load.finish { releases++ })
+        assertFalse(reading.await())
+        assertEquals(0, releases)
+        // A tool dispatched after the error page finishes must also see failure.
+        assertFalse(load.awaitReady(death, 5000))
+    }
+
+    @Test fun successfulDocumentReleasesTheOwnersGateExactlyOnce() = runBlocking {
+        var releases = 0
+        assertTrue(load.finish { releases++ })
+        assertFalse(load.finish { releases++ })
+        assertEquals(1, releases)
+        assertTrue(load.awaitReady(death, 5000))
     }
 
     @Test fun timeoutAndCancellationDoNotPoisonRetry() = runBlocking {

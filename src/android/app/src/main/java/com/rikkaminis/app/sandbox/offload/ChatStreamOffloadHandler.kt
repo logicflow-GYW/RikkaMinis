@@ -188,6 +188,7 @@ object ChatStreamOffloadHandler {
         // outer finally can end the ownership lease even when staging itself
         // threw after the dir was registered.
         var ownedDir: File? = null
+        var workerConnection: ModelWorkerConnection? = null
         try {
         val dir = try {
             val root = File(context.cacheDir, StreamOwnership.STAGING_ROOT)
@@ -297,6 +298,8 @@ object ChatStreamOffloadHandler {
                 putExtra(ModelExecutionService.EXTRA_REQUEST_DIR, dir.absolutePath)
                 WorkerKeyHandoff.attachKey(this, apiKey)
             }
+            val worker = ModelWorkerConnection(context, dir)
+            workerConnection = worker
             try {
                 ModelServiceAcceptance.publish(context, dir, intent, acceptBudget, recovery = false)
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
@@ -306,6 +309,7 @@ object ChatStreamOffloadHandler {
 
             val timedOut = withTimeoutOrNull(streamTimeoutMs + queueExtensionMs) {
                 var frameResampledAtExpiry = false
+                var heartbeatStallReported = false
                 while (true) {
                     ensureActive()
                     val newLen = streamFile.length()
@@ -418,6 +422,7 @@ object ChatStreamOffloadHandler {
                             catch (e: Exception) { Log.w(TAG, "accept recovery refused runId=$runId type=${e.javaClass.simpleName}") }
                         }
                         ModelServiceAcceptBudget.Action.ACCEPTED -> if (awaitingAcceptance) {
+                            worker.bind()
                             Log.i(TAG, "accepted runId=$runId elapsed=${acceptBudget.elapsedMs()}ms redispatch=${acceptBudget.redispatches()}")
                         }
                         else -> Unit
@@ -439,33 +444,12 @@ object ChatStreamOffloadHandler {
                             hadChunks = true,
                         )
                     }
-                    // [TF-F crash recovery] Detect worker death THREE-STATE:
-                    // only a CONFIRMED dead pid (probe returns DEAD for THIS
-                    // run's pid ref) after a no-growth grace is worker_died.
-                    // UNKNOWN (no valid pid ref / ambiguous / recycle-race) is
-                    // never classified as death — we keep polling. A slow first
-                    // chunk (>WORKER_DIED_GRACE_MS, worker ALIVE) is NOT death.
-                    // A terminal result/marker present means the worker finished
-                    // NORMALLY (it self-reaps right after) — NOT a crash.
-                    //
-                    // TF-J2: death probe is driven by the worker liveness BEAT
-                    // file (shared same-uid filesystem), NOT by /proc.
-                    //
-                    // The classic probes here — probeLiveness / probeDeathEvidence —
-                    // read `/proc/<worker-pid>`. On this device /proc is mounted
-                    // `hidepid=invisible` (gid=3009); an app process can ONLY see
-                    // its OWN pid, so the main process ALWAYS reads "proc_missing"
-                    // for a perfectly alive worker → TF-A…TF-J spurious
-                    // "worker died before any output" retry loops.
-                    //
-                    // New decision: the streaming worker rewrites
-                    // `run-<uuid>/liveness.beat` every ~2s for the whole stream.
-                    //  - beat fresh  (younger than LIVENESS_STALE_MS=4s) ⇒ worker
-                    //    provably alive → keep polling, even if no chunk yet.
-                    //  - beat present but STALE (and no terminal/result) ⇒ worker
-                    //    was alive then stopped beating with no output ⇒ real death.
-                    //  - no matching acceptance yet ⇒ use the local deadline above,
-                    //    not the generation hard wall or the old zero-chunk death retry.
+                    // A fresh heartbeat proves recent progress. A stale beat
+                    // can also mean GC, scheduler delay or a frozen live process;
+                    // require death of this request's Binder before cancelling.
+                    // No connection is UNKNOWN, never proof of death. Existing
+                    // idle/total generation timeouts still bound an unresponsive
+                    // worker, without relying on another process's hidden /proc.
                     if (acceptAction == ModelServiceAcceptBudget.Action.ACCEPTED &&
                         newLen == lastRead &&
                         System.currentTimeMillis() - lastGrowAtMs > WORKER_DIED_GRACE_MS
@@ -475,17 +459,18 @@ object ChatStreamOffloadHandler {
                         val beatPresent = File(dir, ModelExecutionRunDir.FILE_LIVENESS_BEAT).isFile
                         val beatExistingButStale = beatPresent &&
                             ModelExecutionRunDir.beatStale(dir)
-                        // A beat that went stale with no terminal data is decisive:
-                        // the worker was alive (it beat) and has now stopped without
-                        // ever producing output.
-                        var decisive = false
-                        if (beatExistingButStale && !terminalOrResult) decisive = true
-                        // Reset any trailing suspicion only when we see a FRESH beat
-                        // (worker manifestly alive) or no beat at all (still starting).
-                        // (mis-…grace window is no longer meaningful without /proc.)
-                        if (beatPresent && !beatExistingButStale) {
-                            // fresh beat ⇒ alive; nothing to decide.
-                            decisive = false
+                        // A four-second heartbeat gap is suspicion, not proof:
+                        // GC, scheduler stalls and ROM freezing can pause a live
+                        // process in the foreground too. Binder death is an OS
+                        // signal and does not depend on /proc visibility.
+                        val decisive = worker.confirmsDeath(beatExistingButStale, terminalOrResult)
+                        if (beatExistingButStale && !terminalOrResult && !decisive && !heartbeatStallReported) {
+                            heartbeatStallReported = true
+                            Log.w(TAG, "heartbeat stalled runId=$runId binder=${worker.liveness} " +
+                                "beatAgeMs=${System.currentTimeMillis() - File(dir, ModelExecutionRunDir.FILE_LIVENESS_BEAT).lastModified()} " +
+                                "idleMs=${System.currentTimeMillis() - lastGrowAtMs}; awaiting progress")
+                        } else if (!beatExistingButStale) {
+                            heartbeatStallReported = false
                         }
                         if (decisive &&
                             !ModelExecutionRunDir.terminalPresent(dir) &&
@@ -498,7 +483,7 @@ object ChatStreamOffloadHandler {
                             val phase = ModelExecutionRunLog.tailSummary(dir)
                             Log.w(
                                 TAG,
-                                "worker died (${reason.name}) runId=$runId emittedChunks=$emittedChunks phase=$phase beat_stale_without_terminal dir=${dir.name}",
+                                "worker died (${reason.name}) runId=$runId emittedChunks=$emittedChunks phase=$phase binder_dead exit=[${worker.exitSummary()}] beat_stale_without_terminal dir=${dir.name}",
                             )
                             // [LOOP-1030 R2 M2] Hopeless: mark the cleanup as
                             // death-driven BEFORE throwing, so the terminal
@@ -595,6 +580,7 @@ object ChatStreamOffloadHandler {
             // [surgery-1120 A-01 review] The ownership lease ends with the
             // collector. A dir kept for recovery is no longer ours — the next
             // start's scan must be able to see it.
+            workerConnection?.close()
             ownedDir?.let { runCatching { StreamOwnership.release(it) } }
             activeStreams.updateAndGet { (it - 1).coerceAtLeast(0) }
         }
