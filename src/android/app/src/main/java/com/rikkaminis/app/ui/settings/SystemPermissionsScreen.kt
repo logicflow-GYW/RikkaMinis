@@ -26,11 +26,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.rikkaminis.app.R
 import com.rikkaminis.app.accessibility.RestrictedSettingsManager
 import com.rikkaminis.app.offload.ShizukuManager
 import com.rikkaminis.app.power.PowerOptimizationManager
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import com.rikkaminis.app.ui.theme.ChatColors
 
@@ -73,8 +73,9 @@ fun SystemPermissionsScreen(onBack: () -> Unit) {
     var unrestrictFailed by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(Unit) {
-        while (true) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle, context) {
+        lifecycle.pollPermissionStatusWhileStarted {
             val status = a11yStatusOf(context)
             a11yEnabled = status == A11yStatus.READY
             a11yDegraded = status == A11yStatus.DEGRADED
@@ -88,7 +89,6 @@ fun SystemPermissionsScreen(onBack: () -> Unit) {
             // moment the user allows restricted settings in system Settings
             // and comes back.
             a11yRestricted = !a11yEnabled && RestrictedSettingsManager.isRestricted(context)
-            delay(1000)
         }
     }
 

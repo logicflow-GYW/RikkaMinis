@@ -34,6 +34,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.rikkaminis.app.R
 import com.rikkaminis.app.accessibility.RestrictedSettingsManager
 import com.rikkaminis.app.config.AutoApproveStore
@@ -45,7 +46,6 @@ import com.rikkaminis.app.power.PowerOptimizationManager
 import com.rikkaminis.app.sandbox.ZoneDeleteGuardStore
 import com.rikkaminis.app.ui.components.MinisMenu
 import com.rikkaminis.app.ui.components.MinisTextButton
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import com.rikkaminis.app.ui.theme.ChatColors
 
@@ -130,10 +130,9 @@ fun OffloadPermissionScreen(
     var unrestricting by remember { mutableStateOf(false) }
     var unrestrictFailed by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(Unit) {
-        // Re-poll once a second so coming back from system Accessibility
-        // settings flips the row without a manual refresh.
-        while (true) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle, context) {
+        lifecycle.pollPermissionStatusWhileStarted {
             // [dv15-B2 / B-08] Was `isA11yServiceEnabled(context) || getInstance() != null`,
             // which reported a listed-but-killed service as enabled (the ROM kills
             // the process while Settings.Secure keeps the entry) — that hid the
@@ -146,7 +145,6 @@ fun OffloadPermissionScreen(
             // Re-probed each tick so the section disappears by itself once the
             // user allows restricted settings and returns.
             a11yRestricted = !a11yEnabled && RestrictedSettingsManager.isRestricted(context)
-            delay(1000)
         }
     }
     val shizukuSnap by ShizukuManager.snapshot.collectAsState()
