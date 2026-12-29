@@ -42,11 +42,9 @@ import com.rikkaminis.app.ui.components.pollWhileStarted
  *   - Cache (Session Total): Cache Read / Cache Write / Cache Hit Rate
  *   - Agent Loop: Total Loops
  *
- * Data refreshes live while the sheet is open: users watch this sheet DURING
- * an agent run, where Total Loops / token totals grow every loop. Polling
- * [ChatViewModel.loadSessionTokenStats] at 1s keeps it current; the poll dies
- * with the sheet (LaunchedEffect scope), and equal data-class snapshots skip
- * recomposition so a quiescent session costs nothing.
+ * Poll [ChatViewModel.loadSessionTokenStats] every second while the sheet is
+ * open and its host is STARTED. Refresh immediately on return; dismissing
+ * the sheet cancels the effect even if the host stays visible.
  */
 @Composable
 fun TokenUsageSheet(
