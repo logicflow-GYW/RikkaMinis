@@ -207,38 +207,82 @@ internal class OffloadSocketMonitor(
 ) {
     private class Entry(val fd: java.io.FileDescriptor?, val context: OffloadCallContext)
     private val entries = java.util.concurrent.CopyOnWriteArrayList<Entry>()
-    private val lock = Any()
-    private var thread: Thread? = null
-    @Volatile private var running = false
+    private val lock = Object()
+    // Identity also fences an old worker if stop's bounded join overlaps a restart.
+    @Volatile private var thread: Thread? = null
+    // Remember an empty -> nonempty edge even if the worker is still probing an older snapshot.
+    private var firstProbePending = false // guarded by lock
+    // Reading CopyOnWriteArrayList.isEmpty() is itself a snapshot read; keep
+    // the wait decision independent of that collection so writers don't wait
+    // behind an iterating worker.
+    private var watchCount = 0 // guarded by lock
+
     fun start() {
         synchronized(lock) {
-            if (running) return
-            running = true
+            if (thread != null) return
             thread = thread(name="native-offload-monitor", isDaemon=true) {
-                while (running) {
+                val worker = Thread.currentThread()
+                while (true) {
+                    synchronized(lock) {
+                        // Only a nonempty watch set needs a timer. Both transitions
+                        // through empty signal under this lock, so a first watch
+                        // cannot race past the wait or inherit an idle poll delay.
+                        try {
+                            if (thread === worker && !firstProbePending && watchCount > 0 && pollMillis > 0) {
+                                lock.wait(pollMillis)
+                            }
+                            while (thread === worker && watchCount == 0) lock.wait()
+                        } catch (_: InterruptedException) { return@thread }
+                        if (thread !== worker) return@thread
+                        firstProbePending = false
+                    }
+                    // Keep snapshot iteration, probes and cancellation callbacks outside the lock.
                     for (entry in entries) {
-                        if (!running) break
+                        if (thread !== worker) return@thread
                         val peerAlive = entry.fd?.let(probe) ?: true
                         if (!peerAlive && entry.context.cancel()) Log.i(TAG,"socket EOF/error -> request ${entry.context.requestId} cancelled")
                     }
-                    try { Thread.sleep(pollMillis) } catch (_: InterruptedException) { return@thread }
                 }
             }
         }
     }
     fun stop() {
         val (worker, watched) = synchronized(lock) {
-            running=false; val current=thread; thread=null; val copy=entries.toList(); entries.clear(); current to copy
+            val current = thread
+            thread = null
+            val copy = entries.toList()
+            entries.clear()
+            watchCount = 0
+            lock.notifyAll()
+            current to copy
         }
         watched.forEach { it.context.cancelForShutdown() }; worker?.interrupt(); worker?.join(500)
     }
     fun watch(fd: java.io.FileDescriptor?, context: OffloadCallContext) {
         val added = synchronized(lock) {
-            if (!running) false else { entries.add(Entry(fd, context)); true }
+            if (thread == null) false else {
+                val first = watchCount == 0
+                entries.add(Entry(fd, context))
+                watchCount++
+                if (first) {
+                    firstProbePending = true
+                    lock.notifyAll()
+                }
+                true
+            }
         }
         if (!added) context.cancelForShutdown()
     }
-    fun forget(context: OffloadCallContext) { synchronized(lock) { entries.removeAll { it.context === context } } }
+    fun forget(context: OffloadCallContext) {
+        synchronized(lock) {
+            val removed = entries.count { it.context === context }
+            if (removed > 0) {
+                entries.removeAll { it.context === context }
+                watchCount -= removed
+                if (watchCount == 0) lock.notifyAll()
+            }
+        }
+    }
     internal fun watchedCount(): Int = entries.size
     companion object { private const val TAG="OffloadSocketMonitor" }
 }

@@ -386,6 +386,10 @@ class BrowserUseManager(
      */
     private val tabDeathSignal = CompletableDeferred<Unit>()
 
+    // Only restored tabs have an asynchronous initial document that a tool
+    // can inherit without having issued a navigation of its own.
+    @Volatile private var restoredPage: RestoredPageLoad? = null
+
     /**
      * [SURGERY-C02] The one-shot credential shared by the blob-download
      * SUCCESS callback and, since this wave, the FAILURE callback. The state
@@ -993,6 +997,7 @@ class BrowserUseManager(
                 // error page's own onPageFinished is a no-op here.
                 navigationDeferred?.complete(NavigationResult(NavigationOutcome.LOADED))
                 navigationDeferred = null
+                if (restoredPage?.finish() == true) restoredPage = null
                 // Record in browser history
                 val histUrl = url ?: ""
                 val histTitle = view.title ?: ""
@@ -1047,6 +1052,7 @@ class BrowserUseManager(
             ) {
                 if (request.isForMainFrame) {
                     _isLoading.value = false
+                    restoredPage?.fail()
                     Log.e(TAG, "Navigation error: ${error.description}")
                     // [audit-0916b] FAILED — completed here rather than waiting
                     // for the WebView's own error page to fire onPageFinished,
@@ -1067,6 +1073,8 @@ class BrowserUseManager(
 
             override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
                 super.onPageStarted(view, url, favicon)
+                // A manual retry after a failed restore starts a new document.
+                if (restoredPage?.failed == true) restoredPage = RestoredPageLoad()
                 // [r3-B09 F-14] One HTTP-error reading per document: the risk
                 // detector reads this after every action, and a stale 429 from
                 // the previous page would keep throttling a page that loaded
@@ -1345,6 +1353,18 @@ class BrowserUseManager(
     // -- Execute Action --
 
     suspend fun execute(input: BrowserActionInput): BrowserActionResult {
+        val restore = restoredPage
+        if (restore != null && input.action.needsRestoredDocument()) {
+            val timeoutMs = (AgentRuntimeLimitsPrefs.browserNavTimeoutSec() * 1000L).coerceAtMost(30_000L)
+            if (!restore.awaitReady(tabDeathSignal, timeoutMs)) {
+                if (webViewInert()) return webViewGoneResult()
+                // Consume a failed first load so retrying the action is not
+                // stuck on the already-completed false answer. A timeout keeps
+                // the gate so a later retry can still observe the load finish.
+                if (restore.failed && restoredPage === restore) restoredPage = null
+                return BrowserActionResult.error("Restored page not ready. Retry or navigate to the URL again.")
+            }
+        }
         val prevUrl = withContext(Dispatchers.Main) { webView.url }
         var result: BrowserActionResult = when (input.action) {
             BrowserAction.NAVIGATE -> navigate(input.url)
@@ -1481,6 +1501,8 @@ class BrowserUseManager(
         // `https://about:blank`, which Chromium refuses to load.
         val normalized = normalizeBrowserUrl(urlString)
 
+        // This navigation has its own waiter and supersedes restoration.
+        restoredPage = null
         val deferred = CompletableDeferred<NavigationResult>()
         navigationDeferred = deferred
         _isLoading.value = true
@@ -1572,6 +1594,7 @@ class BrowserUseManager(
      * navigation that never happened.
      */
     private fun completeNavigationExternally(target: String?) {
+        restoredPage?.fail()
         val deferred = navigationDeferred ?: return
         navigationDeferred = null
         _isLoading.value = false
@@ -2347,7 +2370,7 @@ class BrowserUseManager(
     fun goBack() { if (webView.canGoBack()) webView.goBack() }
     fun goForward() { if (webView.canGoForward()) webView.goForward() }
     fun reload() { webView.reload() }
-    fun stopLoading() { webView.stopLoading(); _isLoading.value = false }
+    fun stopLoading() { restoredPage?.fail(); webView.stopLoading(); _isLoading.value = false }
 
     /**
      * Reload the current page and suspend until `onPageFinished` fires (or
@@ -2453,6 +2476,11 @@ class BrowserUseManager(
         handler.postDelayed(timeoutRunnable, AgentRuntimeLimitsPrefs.browserNavTimeoutSec() * 1000L)
         try { deferred.await() } finally { handler.removeCallbacks(timeoutRunnable) }
         _isLoading.value = false
+    }
+
+    internal fun restoreURL(urlString: String) {
+        restoredPage = RestoredPageLoad()
+        loadURL(urlString)
     }
 
     fun loadURL(urlString: String) {

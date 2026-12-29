@@ -1896,13 +1896,15 @@ class ChatViewModel(
     private val loopHost: AgentLoopHost by lazy { LoopHostAdapter() }
 
 
-    /**
-     * Cached reference to the lazily-created [BrowserTabPool] so
-     * [ensureSession] can re-point it at the real session id after a rename.
-     * Read only through [browserTabPool]; the backing `by lazy` fills this in.
-     */
-    @Volatile
-    internal var _browserTabPoolRef: BrowserTabPool? = null
+    // Tool first use can run on IO while Main clears the chat or tears down
+    // the VM. Keep one owner and never publish a half-bound pool.
+    private val browserPoolLock = Any()
+    private var browserPoolClosed = false
+    private var ownedBrowserPool: BrowserTabPool? = null
+
+    /** Non-creating peek. A draft rename must not miss an in-flight bind. */
+    internal val _browserTabPoolRef: BrowserTabPool?
+        get() = synchronized(browserPoolLock) { ownedBrowserPool }
 
     /**
      * [audit-0917] Unsubscribe handle for the safe-mode-cleared listener.
@@ -1914,20 +1916,25 @@ class ChatViewModel(
     private var safeModeClearedUnsubscribe: (() -> Unit)? = null
 
     /** Browser tab pool for browser_use tool. Lazily created on first access. */
-    val browserTabPool: BrowserTabPool by lazy {
-        BrowserTabPool(context).also {
-            it.setSession(activeSessionId)
-            // Surface download start/finish/failure as system-info notices in
-            // this chat. May fire from the pool's IO scope — hop to Main since
-            // appendSystemInfo does a read-modify-write on _messages.
-            it.onDownloadEvent = { text ->
-                viewModelScope.launch(kotlinx.coroutines.Dispatchers.Main) {
-                    appendSystemInfo(text, "info")
+    val browserTabPool: BrowserTabPool
+        get() = synchronized(browserPoolLock) {
+            if (browserPoolClosed) throw CancellationException("Chat browser owner was cleared")
+            ownedBrowserPool?.let { return@synchronized it }
+            val pool = BrowserTabPool(context)
+            try {
+                pool.setSession(activeSessionId)
+                // Download events can arrive on IO; appendSystemInfo updates _messages.
+                pool.onDownloadEvent = { text ->
+                    viewModelScope.launch(Dispatchers.Main) { appendSystemInfo(text, "info") }
                 }
+                ownedBrowserPool = pool
+                pool
+            } catch (failure: Throwable) {
+                // Construction already registered callbacks and started idle eviction.
+                pool.dispose()
+                throw failure
             }
-            _browserTabPoolRef = it
         }
-    }
 
     internal val _showBrowserSheet = MutableStateFlow(false)
     val showBrowserSheet: StateFlow<Boolean> = _showBrowserSheet.asStateFlow()
@@ -3375,9 +3382,13 @@ class ChatViewModel(
         // the very next save — the pool's own trailing saveState() in release,
         // then the sheet's "+" (newTabFromUI), any browser_use action, or
         // trim/evict — and the cleared chat's tabs came back on reopen.
-        _browserTabPoolRef?.discardAllTabs()
-        runCatching {
-            java.io.File(context.filesDir, "browser_tabs/$sid.json").delete()
+        synchronized(browserPoolLock) {
+            // A first bind must see either the pre-wipe pool (then discarded)
+            // or the deleted snapshot, never the old file after the discard.
+            _browserTabPoolRef?.discardAllTabs()
+            runCatching {
+                java.io.File(context.filesDir, "browser_tabs/$sid.json").delete()
+            }
         }
         // Persist: drop messages + compact markers. Files (workspace,
         // attachments, offloads) intentionally retained.
@@ -5165,8 +5176,11 @@ class ChatViewModel(
         // [T-android-trim-memory] Permanently dispose the browser tab pool:
         // unregister ComponentCallbacks2 and destroy every WebView so renderer
         // processes are freed when the ViewModel goes away.
-        _browserTabPoolRef?.dispose()
-        _browserTabPoolRef = null
+        val detachedPool = synchronized(browserPoolLock) {
+            browserPoolClosed = true
+            ownedBrowserPool.also { ownedBrowserPool = null }
+        }
+        detachedPool?.dispose()
         // [audit-0919 F-282] Release this chat session's ASK_ONCE grants and
         // denials. OffloadPermissionManager's KDoc promises both maps are
         // "cleared when the hosting session ends" / "cleared with the session",

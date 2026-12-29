@@ -29,8 +29,8 @@ object SpeechRecognitionManager {
     private const val KEY_ENGINE_ID = "engineId"
     private const val KEY_LOCALE = "locale"
 
-    private lateinit var appContext: Context
-    private lateinit var prefs: SharedPreferences
+    private var appContext: Context? = null
+    private var prefs: SharedPreferences? = null
     private val engines = mutableListOf<SpeechRecognitionEngine>()
 
     private val _state = MutableStateFlow(RecognitionState.IDLE)
@@ -41,15 +41,18 @@ object SpeechRecognitionManager {
 
     private val _locale = MutableStateFlow(Locale.getDefault())
     val locale: StateFlow<Locale> = _locale.asStateFlow()
+        get() { ensureReady(); return field }
 
     private val _selectedEngineId = MutableStateFlow("system")
     val selectedEngineId: StateFlow<String> = _selectedEngineId.asStateFlow()
+        get() { ensureReady(); return field }
 
     private val _lastError = MutableStateFlow<RecognitionError?>(null)
     val lastError: StateFlow<RecognitionError?> = _lastError.asStateFlow()
 
     private val _isAvailable = MutableStateFlow(false)
     val isAvailable: StateFlow<Boolean> = _isAvailable.asStateFlow()
+        get() { ensureReady(); return field }
 
     /**
      * Locales the active engine reports as supported. Populated lazily after
@@ -59,6 +62,7 @@ object SpeechRecognitionManager {
      */
     private val _supportedLocales = MutableStateFlow<List<Locale>>(emptyList())
     val supportedLocales: StateFlow<List<Locale>> = _supportedLocales.asStateFlow()
+        get() { ensureReady(); return field }
 
     /**
      * Rolling window of normalized (0f..1f) audio levels for the live waveform.
@@ -94,21 +98,36 @@ object SpeechRecognitionManager {
         _audioLevels.value = List(WAVEFORM_SIZE) { 0f }
     }
 
+    // MinisApp calls this even when speech input is never used. Keep engine
+    // construction, preference I/O, package queries and the language broadcast
+    // off that path. Session state and idle teardown don't need them either.
+    @Synchronized
     fun init(context: Context) {
-        if (::appContext.isInitialized) return
+        if (appContext != null) return
         appContext = context.applicationContext
-        prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    }
 
-        engines.clear()
-        engines.add(SystemSpeechRecognitionEngine(appContext))
-        engines.add(ProviderSpeechRecognitionEngine(appContext))
-
-        _selectedEngineId.value = prefs.getString(KEY_ENGINE_ID, null) ?: pickDefaultEngineId()
-        prefs.getString(KEY_LOCALE, null)?.let { tag ->
-            runCatching { _locale.value = Locale.forLanguageTag(tag) }
+    /** First use (on the main thread, like recording). True if this call also refreshed capabilities. */
+    @Synchronized
+    private fun ensureReady(): Boolean {
+        val context = appContext ?: return false
+        if (engines.isNotEmpty()) return false
+        val settings = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val savedId = settings.getString(KEY_ENGINE_ID, null)
+        val savedLocale = settings.getString(KEY_LOCALE, null)?.let { tag ->
+            runCatching { Locale.forLanguageTag(tag) }.getOrNull()
         }
-        refreshAvailability()
-        refreshSupportedLocales()
+        engines.addAll(listOf(SystemSpeechRecognitionEngine(context), ProviderSpeechRecognitionEngine(context)))
+        prefs = settings
+
+        // Resolve only once: the default, availability and locale source must
+        // agree, but a temporarily unavailable saved selection must not be lost.
+        val engine = resolveEngine(savedId)
+        _selectedEngineId.value = savedId ?: engine?.id ?: "system"
+        _locale.value = savedLocale ?: Locale.getDefault()
+        _isAvailable.value = engine != null
+        refreshSupportedLocales(engine)
+        return true
     }
 
     /**
@@ -118,7 +137,14 @@ object SpeechRecognitionManager {
      * the system default, then en-US.
      */
     fun refreshSupportedLocales() {
-        val engine = currentEngine() ?: return
+        if (!ensureReady()) refreshSupportedLocales(currentEngine())
+    }
+
+    private fun refreshSupportedLocales(engine: SpeechRecognitionEngine?) {
+        if (engine == null) {
+            _supportedLocales.value = emptyList()
+            return
+        }
         if (engine is SystemSpeechRecognitionEngine) {
             engine.fetchSupportedLocales { locales ->
                 // [r5f-F05] The broadcast is asynchronous (up to 2500 ms), and
@@ -129,6 +155,9 @@ object SpeechRecognitionManager {
                 // move the user's `_locale` against a list that does not
                 // describe the engine now in use.
                 if (localeProbeSuperseded(engine.id, currentEngine()?.id)) return@fetchSupportedLocales
+                // A shutdown/re-init can replace the system engine with another
+                // instance carrying the same id before the old broadcast returns.
+                if (engines.none { it === engine }) return@fetchSupportedLocales
                 _supportedLocales.value = locales
                 if (locales.isNotEmpty() && locales.none { it.toLanguageTag() == _locale.value.toLanguageTag() }) {
                     val fallback = locales.firstOrNull { it.language == Locale.getDefault().language }
@@ -144,10 +173,9 @@ object SpeechRecognitionManager {
         }
     }
 
-    private fun pickDefaultEngineId(): String =
-        engines.firstOrNull { it.isAvailable }?.id ?: "system"
-
     fun selectEngine(id: String) {
+        ensureReady()
+        val settings = prefs ?: return
         if (_selectedEngineId.value == id) return
         // Mid-recording engine switch: cancel the in-flight session and reset the
         // state machine so a stale session can never keep the mic (or wedge the
@@ -161,22 +189,25 @@ object SpeechRecognitionManager {
             _state.value = RecognitionState.IDLE
         }
         _selectedEngineId.value = id
-        prefs.edit().putString(KEY_ENGINE_ID, id).apply()
-        refreshAvailability()
+        settings.edit().putString(KEY_ENGINE_ID, id).apply()
+        val engine = currentEngine()
+        _isAvailable.value = engine != null
         // [r3-B11-F06] The locale list belongs to the ENGINE, not to the app:
         // it was only ever populated from init()/selectLocale(), so switching
         // engines left _supportedLocales showing the previous engine's list
         // (and re-validating the saved locale against a list it does not
         // belong to could silently switch the user's language). The waveform
         // is cleared for the same reason — it was the cancelled session's.
-        refreshSupportedLocales()
+        refreshSupportedLocales(engine)
         resetLevels()
     }
 
     fun selectLocale(locale: Locale) {
+        ensureReady()
+        val settings = prefs ?: return
         if (_locale.value.toLanguageTag() == locale.toLanguageTag()) return
         _locale.value = locale
-        prefs.edit().putString(KEY_LOCALE, locale.toLanguageTag()).apply()
+        settings.edit().putString(KEY_LOCALE, locale.toLanguageTag()).apply()
         // If the user changed language mid-recording, iOS restarts the
         // session in the new language. Matching that behavior.
         if (_state.value == RecognitionState.RECORDING || _state.value == RecognitionState.STARTING) {
@@ -205,7 +236,10 @@ object SpeechRecognitionManager {
     @Volatile
     private var activeEngine: SpeechRecognitionEngine? = null
 
-    fun availableEngines(): List<SpeechRecognitionEngine> = engines.toList()
+    fun availableEngines(): List<SpeechRecognitionEngine> {
+        ensureReady()
+        return engines.toList()
+    }
 
     /**
      * Recompute [isAvailable]. Cheap — the UI may call this before rendering
@@ -213,13 +247,15 @@ object SpeechRecognitionManager {
      * the active engine) takes effect.
      */
     fun refreshAvailability() {
-        _isAvailable.value = engines.any { it.isAvailable }
+        if (!ensureReady()) _isAvailable.value = engines.any { it.isAvailable }
     }
 
-    private fun currentEngine(): SpeechRecognitionEngine? {
-        val byId = engines.firstOrNull { it.id == _selectedEngineId.value }
+    private fun currentEngine(): SpeechRecognitionEngine? = resolveEngine(_selectedEngineId.value)
+
+    private fun resolveEngine(selectedId: String?): SpeechRecognitionEngine? {
+        val byId = engines.firstOrNull { it.id == selectedId }
         if (byId != null && byId.isAvailable) return byId
-        return engines.firstOrNull { it.isAvailable }
+        return engines.firstOrNull { it !== byId && it.isAvailable }
     }
 
     /**
@@ -237,6 +273,7 @@ object SpeechRecognitionManager {
             Log.d(TAG, "startRecording ignored; state=${_state.value}")
             return
         }
+        ensureReady()
         val engine = currentEngine()
         if (engine == null) {
             _lastError.value = RecognitionError.OEM_NO_SERVICE
@@ -304,7 +341,7 @@ object SpeechRecognitionManager {
     }
 
     fun cancelRecording() {
-        (activeEngine ?: currentEngine())?.cancel()
+        activeEngine?.cancel()
         activeEngine = null
         _state.value = RecognitionState.IDLE
         _recognizedText.value = ""
@@ -317,8 +354,18 @@ object SpeechRecognitionManager {
      * future teardown hook can release provider-engine resources (coroutine
      * scope / job handles) in one place. Safe to call regardless.
      */
+    @Synchronized
     fun shutdown() {
+        cancelRecording()
+        activeCallbacks = null
         engines.forEach { it.shutdown() }
+        engines.clear()
+        appContext = null
+        prefs = null
+        _lastError.value = null
+        _isAvailable.value = false
+        _supportedLocales.value = emptyList()
+        resetLevels()
     }
 }
 

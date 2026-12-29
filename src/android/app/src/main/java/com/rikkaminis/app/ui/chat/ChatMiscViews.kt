@@ -266,7 +266,7 @@ private fun CompactSummarySheet(
 
 // [T-android-split-chat] internal (was private) — referenced from ChatScreen.kt
 // after the move.
-internal val LocalBrowserTabPool = compositionLocalOf<com.rikkaminis.app.browser.BrowserTabPool?> { null }
+internal val LocalBrowserPoolLookup = compositionLocalOf<(() -> com.rikkaminis.app.browser.BrowserTabPool?)?> { null }
 internal val LocalToolPreviewEnabled = compositionLocalOf { false }
 
 @Composable
@@ -284,12 +284,12 @@ internal fun rememberBrowserLiveSnapshot(
     // earlier completed blocks (iOS parity: ToolLiveSheet resets
     // browserSnapshot on imageFilePath change, achieving the same result).
     if (!isLive) return null
-    val tabPool = LocalBrowserTabPool.current ?: return null
+    val lookup = LocalBrowserPoolLookup.current ?: return null
     val lifecycleOwner = LocalLifecycleOwner.current
     val snapshot by produceState<android.graphics.Bitmap?>(
         initialValue = null,
         block.id,
-        tabPool,
+        lookup,
         lifecycleOwner,
     ) {
         // [T-ui-lifecycle-polling] Gate the 3s WebView capture loop behind
@@ -299,11 +299,13 @@ internal fun rememberBrowserLiveSnapshot(
         // coroutine alive across backgrounding — only the inner polling loop
         // suspends/cancels.
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            val first = tabPool.activeManager?.captureLiveSnapshot()
+            // The block may be PENDING before the tool creates its pool. Re-read
+            // the volatile reference each tick rather than capturing a null pool.
+            val first = lookup()?.activeManager?.captureLiveSnapshot()
             if (first != null) value = first
             while (true) {
                 kotlinx.coroutines.delay(intervalMs)
-                val next = tabPool.activeManager?.captureLiveSnapshot() ?: continue
+                val next = lookup()?.activeManager?.captureLiveSnapshot() ?: continue
                 value = next
             }
         }

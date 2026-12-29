@@ -867,7 +867,8 @@ internal suspend fun ChatViewModel.executeShellCommand(
 internal suspend fun ChatViewModel.executeBrowserUseTool(argsJson: String): ToolExecutionResult =
     com.rikkaminis.app.ui.chat.executeBrowserUseTool(
         argsJson = argsJson,
-        tabPool = browserTabPool,
+        // First bind reads saved tabs. Only the pool's WebView work needs Main.
+        tabPool = withContext(Dispatchers.IO) { browserTabPool },
         // [fix/browser-trio-audit] T178 pattern — same as ReadImageTool above:
         // without the session id, file_upload would resolve
         // /var/minis/{workspace,attachments,...} through the global

@@ -2077,7 +2077,8 @@ fun ChatScreen(
     }
 
     CompositionLocalProvider(
-        LocalBrowserTabPool provides viewModel.browserTabPool,
+        // Previews may observe an existing pool, never start one just to render chat.
+        LocalBrowserPoolLookup provides remember(viewModel) { { viewModel._browserTabPoolRef } },
         LocalMarkdownFontScale provides markdownFontScale,
         LocalCodePreviewLines provides tuning.codePreviewLines,
         LocalTablePreviewRows provides tuning.tablePreviewRows,
@@ -5385,4 +5386,3 @@ private fun dispatchFollow(
     )
     return next
 }
-

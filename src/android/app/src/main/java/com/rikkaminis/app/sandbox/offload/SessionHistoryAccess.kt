@@ -78,7 +78,7 @@ internal class SessionHistoryAccess(private val context: Context, private val re
         if (id in com.rikkaminis.app.data.ComposerDraftStore.activeDraftIds(context)) return "draft"
         if (ExecutionCoordinator.hasLiveShell(id)) return "live_shell"
         if (TerminalSession.hasLiveTerminal(id)) return "live_terminal"
-        if (app.sharedBrowserTabPool.hasActiveWorkFor(id)) return "browser_download_in_flight"
+        if (app.existingSharedBrowserPool?.hasActiveWorkFor(id) == true) return "browser_download_in_flight"
         if (id in workers.pending || "*" in workers.pending) return "pending_stream_or_recovery"
         return null
     }

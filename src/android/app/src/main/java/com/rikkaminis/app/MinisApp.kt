@@ -161,9 +161,15 @@ class MinisApp : Application(), ImageLoaderFactory {
      * Separate from the per-ChatViewModel pool so browser state driven from
      * within an ish shell doesn't collide with the agent's own tabs.
      */
-    val sharedBrowserTabPool: BrowserTabPool by lazy {
+    private val sharedBrowserPool = lazy {
         BrowserTabPool(this).also { it.setSession("minis-browser-use") }
     }
+    val sharedBrowserTabPool: BrowserTabPool by sharedBrowserPool
+
+    // History checks and memory pressure must not start a WebView pool to
+    // discover that there is no download or idle tab to reclaim.
+    internal val existingSharedBrowserPool: BrowserTabPool?
+        get() = if (sharedBrowserPool.isInitialized()) sharedBrowserPool.value else null
 
     override fun attachBaseContext(base: Context) {
         super.attachBaseContext(base)
@@ -837,7 +843,7 @@ class MinisApp : Application(), ImageLoaderFactory {
         // memory check would have nothing to reclaim and no signal.
         MemoryPressureGate.reclaimHook = {
             runCatching { ExecutionCoordinator.recycleIdleShells() }
-            runCatching { sharedBrowserTabPool.evictIdleTabs() }
+            runCatching { existingSharedBrowserPool?.evictIdleTabs() }
         }
         MemoryPressureGate.pressureListener = { level, anonMB, src, crossed ->
             // [LOOP-1030 R1-b] 1s tick 与准入路径分开记账：旧实现把每一行都标成
@@ -885,7 +891,7 @@ class MinisApp : Application(), ImageLoaderFactory {
         // 映射），而非 PRoot child，之前的 child-RSS 高水位读不到它。
         com.rikkaminis.app.sandbox.OffloadRssProbe.governanceHook = {
             runCatching { ExecutionCoordinator.recycleIdleShells() }
-            runCatching { sharedBrowserTabPool.evictIdleTabs() }
+            runCatching { existingSharedBrowserPool?.evictIdleTabs() }
             // [fix/memory-hardening-governor] 治理动作对齐治理器：offload 泄漏
             // 涨在 app 自身（缓存/映射），只回收 idle shell 治不了「正在跑的
             // 那个 handler」。丢可重建缓存是安全的（handler 不读 markdown/
@@ -905,7 +911,7 @@ class MinisApp : Application(), ImageLoaderFactory {
             runCatching { clearMarkdownParseCachesForMemoryPressure() }
             runCatching { KatexWebViewPool.clearRenderCacheForMemoryPressure() }
             runCatching { KaTeXRendererCache.clearForMemoryPressure() } // [ARCH-03] 同上，两个缓存都要丢
-            runCatching { sharedBrowserTabPool.evictIdleTabs() }
+            runCatching { existingSharedBrowserPool?.evictIdleTabs() }
             runCatching { ExecutionCoordinator.recycleIdleShells() }
         }
         com.rikkaminis.app.service.AppMemoryGovernor.gcHook = {

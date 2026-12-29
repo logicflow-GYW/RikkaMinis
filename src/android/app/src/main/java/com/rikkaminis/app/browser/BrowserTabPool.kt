@@ -139,7 +139,12 @@ class BrowserTabPool(private val context: Context) : ComponentCallbacks2 {
             val slots = (maxTabs - liveIds.size).coerceAtLeast(0)
             val restore = mutableListOf<Int>()
             val dropped = mutableListOf<Int>()
-            for (id in savedIds) {
+            // A trimmed session may have more saved URLs than available slots.
+            // Keep the selected page in the live set, even when it was saved last.
+            val orderedIds = if (selectedTabId in savedIds && selectedTabId !in liveIds &&
+                savedIds.count { it !in liveIds } > slots
+            ) listOf(selectedTabId) + (savedIds - selectedTabId) else savedIds
+            for (id in orderedIds) {
                 if (id in liveIds) {
                     dropped.add(id)
                 } else if (restore.size < slots) {
@@ -288,7 +293,13 @@ class BrowserTabPool(private val context: Context) : ComponentCallbacks2 {
          * arming/releasing publishes through the tab list, which is the point.
          */
         var graceHeld: Boolean = false,
+        // WebView reports currentURL only after onPageFinished. Never persist
+        // an empty URL over a restored page while its first load is pending.
+        val initialUrl: String? = null,
     ) {
+        internal val restorableUrl: String
+            get() = tabUrlForRestore(manager.currentURL.value, initialUrl)
+
         /** [r3-B09 F-04] Reserved for the agent — executing or grace-held. */
         val isHeld: Boolean get() = tabHeld(inUse = inUse, graceHeld = graceHeld)
     }
@@ -395,6 +406,10 @@ class BrowserTabPool(private val context: Context) : ComponentCallbacks2 {
      * `mergedTabUrls` copies whatever order it is handed).
      */
     private val savedURLs = java.util.concurrent.ConcurrentHashMap<Int, String>()
+
+    // Consumed on Main by whichever comes first: the browser sheet, a tool
+    // action, or the scheduled restore. Later idle evictions are not a new bind.
+    @Volatile private var restorePending = false
 
     /**
      * Global custom viewport. `0` means "use the UA profile default".
@@ -1068,6 +1083,9 @@ class BrowserTabPool(private val context: Context) : ComponentCallbacks2 {
         // 不经 offload socket，之前没有任何 RSS 归因——这是「泄漏涨在哪个
         // handler」的最后一块盲区。零副作用，不影响 action 结果。
         val rssBeforeKb = BrowserRssProbe.rssKb()
+        // Main also owns the queued restore. Don't route against the partial
+        // list it publishes while rebuilding the saved WebViews one by one.
+        withContext(Dispatchers.Main.immediate) { restoreSavedTabs() }
         val result = when (input.action) {
             BrowserAction.NEW_TAB -> newTab(input.url)
             BrowserAction.CLOSE_TAB -> closeTab(input.tabId)
@@ -1536,7 +1554,8 @@ class BrowserTabPool(private val context: Context) : ComponentCallbacks2 {
         manager.onCloseWindow = { handleCloseWindow(manager) }
         wireDownloadHandlers(manager)
 
-        val tab = Tab(id = id, manager = manager)
+        val loadUrl = url ?: savedURLs.remove(id)
+        val tab = Tab(id = id, manager = manager, initialUrl = loadUrl)
         tabs.add(tab)
         _tabs.value = tabs.toList()
 
@@ -1546,8 +1565,9 @@ class BrowserTabPool(private val context: Context) : ComponentCallbacks2 {
         // back in a suspend context — a fresh tab with no page loaded
         // reports WebView's hardcoded 980px fallback, hiding the session
         // viewport override until the first real navigation.
-        val loadUrl = url ?: savedURLs.remove(id)
-        if (loadUrl != null) {
+        if (loadUrl != null && explicitId != null) {
+            manager.restoreURL(loadUrl)
+        } else if (loadUrl != null) {
             manager.loadURL(loadUrl)
         } else {
             tab.needsInitialBlankPage = true
@@ -1608,7 +1628,7 @@ class BrowserTabPool(private val context: Context) : ComponentCallbacks2 {
         val lines = _tabs.value.map { tab ->
             val marker = if (tab.id == _selectedTabId.value) "*" else " "
             val title = tab.manager.pageTitle.value.ifEmpty { "(blank)" }
-            val url = tab.manager.currentURL.value.ifEmpty { "about:blank" }
+            val url = tab.restorableUrl.ifEmpty { "about:blank" }
             "$marker Tab ${tab.id}: $title — $url"
         }
         return if (lines.isEmpty()) {
@@ -1735,10 +1755,11 @@ class BrowserTabPool(private val context: Context) : ComponentCallbacks2 {
      * rather than clobber an unrelated tab.
      */
     fun selectOrCreateTabForURL(url: String): Tab? {
-        if (url.isBlank()) return _tabs.value.firstOrNull()
+        if (url.isBlank()) return ensureTabForUI()
         val target = normalizeUrlForMatch(url)
+        if (restorePending) restoreSavedTabs(target)
         val currentTabs = _tabs.value.toMutableList()
-        val match = currentTabs.firstOrNull { normalizeUrlForMatch(it.manager.currentURL.value) == target }
+        val match = currentTabs.firstOrNull { normalizeUrlForMatch(it.restorableUrl) == target }
         if (match != null) {
             _selectedTabId.value = match.id
             match.lastActivityDate = Date()
@@ -1772,6 +1793,7 @@ class BrowserTabPool(private val context: Context) : ComponentCallbacks2 {
      * resolves on first composition, and persists state.
      */
     fun ensureTabForUI(): Tab? {
+        if (restorePending) restoreSavedTabs()
         val currentTabs = _tabs.value.toMutableList()
         val existing = currentTabs.firstOrNull()
         if (existing != null) {
@@ -1896,7 +1918,9 @@ class BrowserTabPool(private val context: Context) : ComponentCallbacks2 {
      * file, and the two state halves below are emptied so a save that lands
      * afterwards can only write an honest empty document.
      */
+    @Synchronized
     fun discardAllTabs() {
+        restorePending = false
         val live = _tabs.value
         // The whole wipe runs inside the suppression window: destroyTab drives
         // the WebView teardown, whose close-window callback and action-release
@@ -2027,9 +2051,11 @@ class BrowserTabPool(private val context: Context) : ComponentCallbacks2 {
      *    progress through [onDownloadEvent] into the cleared ViewModel.
      * Idempotent: the release half runs exactly once per instance.
      */
+    @Synchronized
     fun dispose() {
         if (isDisposed) return
         isDisposed = true
+        restorePending = false
         // Scope-level cancel first: it stops anything not yet started AND
         // detaches the children, so the per-job sweep below is belt-and-braces
         // for jobs registered through `downloadJobs` (the map is the pool's own
@@ -2125,7 +2151,7 @@ class BrowserTabPool(private val context: Context) : ComponentCallbacks2 {
         Log.i(TAG, "onTrimMemory($level): destroying ${victims.size} tab(s)")
         val currentTabs = _tabs.value.toMutableList()
         for (tab in victims) {
-            val url = tab.manager.currentURL.value
+            val url = tab.restorableUrl
             destroyTab(currentTabs, tab)
             // [dv14-B2] Assign AFTER destroyTab: destroyTab removes the tab's
             // savedURLs entry, so an assignment made before it was silently
@@ -2179,7 +2205,7 @@ class BrowserTabPool(private val context: Context) : ComponentCallbacks2 {
             isIdleEvictionCandidate(it.isHeld, now - it.lastActivityDate.time, timeoutMs)
         }
         for (tab in toRemove) {
-            val url = tab.manager.currentURL.value
+            val url = tab.restorableUrl
             destroyTab(currentTabs, tab)
             // [dv14-B2] Same ordering fix as onTrimMemory: the URL must be
             // stored after destroyTab, which removes the savedURLs entry.
@@ -2420,7 +2446,7 @@ class BrowserTabPool(private val context: Context) : ComponentCallbacks2 {
             val json = JSONObject()
             val urlsJson = JSONObject()
             for ((id, url) in mergedTabUrls(
-                _tabs.value.map { Pair(it.id, it.manager.currentURL.value) },
+                _tabs.value.map { Pair(it.id, it.restorableUrl) },
                 savedURLs,
             )) {
                 urlsJson.put(id.toString(), url)
@@ -2440,6 +2466,7 @@ class BrowserTabPool(private val context: Context) : ComponentCallbacks2 {
     }
 
     private fun loadSavedState() {
+        restorePending = false
         val sid = sessionId ?: return
         try {
             val file = File(context.filesDir, "browser_tabs/$sid.json")
@@ -2484,13 +2511,6 @@ class BrowserTabPool(private val context: Context) : ComponentCallbacks2 {
             val plan = planTabRestore(savedURLs.keys.toList(), _tabs.value.map { it.id }, _selectedTabId.value)
             nextTabId = plan.nextTabId
             _selectedTabId.value = plan.selectedTabId
-            // Rebuild the saved tabs so restoration no longer depends on new
-            // tabs happening to walk over the persisted ids. Async on Main —
-            // loadSavedState may run off-main (lazy pool access from tool
-            // execution) and WebView APIs are main-thread only.
-            if (savedURLs.isNotEmpty()) {
-                evictionScope.launch { withContext(Dispatchers.Main) { restoreSavedTabs() } }
-            }
             // Restore session viewport override. 0/missing = no override; fall
             // back to the global custom viewport / UA profile default.
             val w = json.optInt("sessionViewportWidth", 0)
@@ -2519,6 +2539,12 @@ class BrowserTabPool(private val context: Context) : ComponentCallbacks2 {
             // already stored, so tabs created later pick it up through
             // `resolvedViewportSize()`.
             replayViewportToLiveTabs()
+            if (savedURLs.isNotEmpty()) {
+                restorePending = true
+                // Keep the shared shell/debug pool's asynchronous restore. UI
+                // and tool callers can claim the same pass before it runs.
+                evictionScope.launch { withContext(Dispatchers.Main) { restoreSavedTabs() } }
+            }
         } catch (e: Exception) {
             Log.w(TAG, "Failed to load tab state: ${e.message}")
         }
@@ -2533,15 +2559,27 @@ class BrowserTabPool(private val context: Context) : ComponentCallbacks2 {
      * [loadSavedState], so tabs created in the meantime never collide with
      * the restored ones.
      */
-    private fun restoreSavedTabs() {
+    // A discard/dispose on a worker must not split creation and publication.
+    @Synchronized
+    private fun restoreSavedTabs(target: String? = null) {
         // [dv24-B4 B-07] Cancelling evictionScope stops a *pending* launch, but
         // a restore already dispatched to Main survives it — and rebuilding
         // tabs on a disposed pool creates WebViews nobody will ever destroy
         // (up to 50-100 MB each, plus the Context they hold). Bail before the
         // first createTab.
         if (isDisposed) return
+        if (!restorePending) return
+        restorePending = false
         val currentTabs = _tabs.value.toMutableList()
-        val plan = planTabRestore(savedURLs.keys.toList(), currentTabs.map { it.id }, _selectedTabId.value)
+        val liveIds = currentTabs.map { it.id }
+        val desiredId = target?.let { key ->
+            currentTabs.firstOrNull { normalizeUrlForMatch(it.restorableUrl) == key }?.id
+                ?: savedURLs.entries.firstOrNull { it.key !in liveIds && normalizeUrlForMatch(it.value) == key }?.key
+        }
+        // Reserve a slot for a new deep link. Overflow stays in savedURLs
+        // (and therefore on disk), rather than clobbering a historical tab.
+        val cap = if (target != null && desiredId == null) MAX_TABS - 1 else MAX_TABS
+        val plan = planTabRestore(savedURLs.keys.toList(), liveIds, desiredId ?: _selectedTabId.value, cap)
         var restored = 0
         for (id in plan.restoreIds) {
             val url = savedURLs[id] ?: continue
@@ -2555,6 +2593,7 @@ class BrowserTabPool(private val context: Context) : ComponentCallbacks2 {
             savedURLs.remove(id)
         }
         if (restored > 0) {
+            _selectedTabId.value = plan.selectedTabId
             saveState()
         }
         Log.i(TAG, "Restored $restored tab(s) from saved state")
@@ -2650,6 +2689,9 @@ internal fun mergedTabUrls(
  * trim / idle-evict paths (stored AFTER destroyTab, see the call sites).
  */
 internal fun rememberEvictedUrl(url: String): String? = url.takeIf { it.isNotEmpty() }
+
+internal fun tabUrlForRestore(current: String, initial: String?): String =
+    current.ifEmpty { initial.orEmpty() }
 
 /**
  * [r3-B09 F-04] "This tab is reserved for the agent" — executing *or* inside
