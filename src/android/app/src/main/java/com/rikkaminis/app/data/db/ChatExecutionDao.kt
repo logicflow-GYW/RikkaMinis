@@ -11,6 +11,9 @@ import kotlinx.coroutines.flow.Flow
 // keep each payload projection below 500 KB, safely inside a CursorWindow.
 private const val QUEUED_INPUT_CHUNK_CHARS = 120_000
 
+/** The drawer never needs the working transcript or continuation tail. */
+data class TaskPause(val sessionId: String, val runId: String, val reason: String, val createdAt: Long)
+
 data class ChatExecutionExportSnapshot(
     val dispatches: List<ModelDispatchEntity>,
     val coverage: SessionExecutionCoverageEntity?,
@@ -31,6 +34,10 @@ interface ChatExecutionDao {
     @Query("SELECT COUNT(DISTINCT logical_round_id) FROM model_dispatches WHERE session_id = :sessionId AND purpose = 'main_chat'")
     fun observeRoundCount(sessionId: String): Flow<Long>
 
+    // Only this stream observes messages. A new dispatch alone must not re-read token JSON.
+    @Query("SELECT token_usage FROM messages WHERE session_id = :sessionId AND token_usage IS NOT NULL ORDER BY sort_order ASC")
+    fun observeTokenUsages(sessionId: String): Flow<List<String>>
+
     @Query("SELECT * FROM model_dispatches WHERE session_id = :sessionId ORDER BY dispatched_at DESC, attempt_id LIMIT :limit")
     suspend fun dispatches(sessionId: String, limit: Int): List<ModelDispatchEntity>
 
@@ -42,6 +49,11 @@ interface ChatExecutionDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun putCoverage(coverage: SessionExecutionCoverageEntity)
+
+    /** Read membership, count and coverage together even during import or a whole-chat clear. */
+    @Transaction
+    suspend fun sessionRounds(sessionId: String): Pair<Long, SessionExecutionCoverageEntity?>? =
+        if (sessionExists(sessionId)) roundCount(sessionId) to coverage(sessionId) else null
 
     @Transaction
     suspend fun exportSnapshot(sessionId: String, limit: Int): ChatExecutionExportSnapshot =
@@ -84,6 +96,19 @@ interface ChatExecutionDao {
 
     @Query("SELECT * FROM context_pauses WHERE session_id = :sessionId")
     fun observePause(sessionId: String): Flow<ContextPauseEntity?>
+
+    /** Stop and replacement pauses win over a stale timer or snapshot repair. */
+    @Transaction
+    suspend fun replacePauseIfCurrent(expected: ContextPauseEntity, updated: ContextPauseEntity): Boolean {
+        require(expected.sessionId == updated.sessionId && expected.runId == updated.runId &&
+            expected.logicalRoundId == updated.logicalRoundId)
+        if (pause(expected.sessionId) != expected) return false
+        putPause(updated)
+        return true
+    }
+
+    @Query("SELECT session_id AS sessionId, run_id AS runId, reason, created_at AS createdAt FROM context_pauses ORDER BY created_at DESC")
+    fun observeTaskPauses(): Flow<List<TaskPause>>
 
     @Query("SELECT session_id FROM context_pauses")
     suspend fun pausedSessionIds(): List<String>

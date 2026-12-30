@@ -578,6 +578,7 @@ internal fun partsJsonHasAttachmentParts(partsJson: String): Boolean =
         partsJson.contains("\"attachment\"")
 
 internal fun ChatViewModel.loadSession() {
+    rateRestoreReady.value = false
     // T-android-crash-detected-halt: when CrashFrequencyDetector
     // tripped (#459, ≥3 crashes in last hour), skip the heavy
     // session-restore path entirely. Re-running the same persisted
@@ -645,6 +646,7 @@ internal fun ChatViewModel.loadSession() {
                 // newest-provider/newest-text-model. Was firstOrNull().
                 applyNewChatDefaultModel()
             }
+            rateRestoreReady.value = true
             return@launch
         }
 
@@ -990,8 +992,9 @@ internal fun ChatViewModel.loadSession() {
         // Durable pause state is authoritative even for a pure-text tail.
         _contextPause.value = chatRepository.execution?.pause(activeSessionId)
         _contextPause.value?.let { restoreContextWorkingHistory(it, messages) }
-        if (_contextPause.value != null) _canResume.value = true
         restoreContextQueuedInputs()
+        // A fast Resume tap must also see the entire saved queue.
+        if (_contextPause.value != null) _canResume.value = true
 
         // [fix/same-class-cleanup] The rebuild above is the ROOT of the
         // queued-bubble drop (queued prompts are UI-only — they never
@@ -1083,6 +1086,8 @@ internal fun ChatViewModel.loadSession() {
             // to be able to tell it from A/B/C.
             Log.i(ChatViewModel.TAG, "loadSession: detected interrupted agent loop, canResume=true (lastRole=${lastEntry?.role} shape=$tailShape)")
         }
+        // Only a complete transcript and queue restore can schedule a wakeup.
+        rateRestoreReady.value = true
         } finally {
             // T201: open the gate even on early `return@launch` (draft path,
             // missing-session path) and on exception, so the init-time

@@ -10,13 +10,16 @@ import com.rikkaminis.app.data.AnthropicReplayPublicProjection
 import com.rikkaminis.app.data.model.ModelEntry
 import com.rikkaminis.app.data.model.ProviderInstance
 import com.rikkaminis.app.data.model.ThinkingLevel
+import com.rikkaminis.app.data.repository.ChatRepository.DispatchAnswer
 import com.rikkaminis.app.logging.AppLogger
 import com.rikkaminis.app.ui.chat.ChatViewModel
 import com.rikkaminis.app.ui.chat.ChatViewModelStore
 import com.rikkaminis.app.ui.chat.InputAttachment
 import com.rikkaminis.app.ui.chat.SendAdmission
 import com.rikkaminis.app.ui.chat.SessionModelResolution
-import com.rikkaminis.app.ui.chat.addAttachment
+import com.rikkaminis.app.ui.chat.BackgroundDispatch
+import com.rikkaminis.app.ui.chat.RATE_WAIT
+import com.rikkaminis.app.ui.chat.rateDeadline
 import com.rikkaminis.app.ui.chat.applyDefaultModelFallback
 import com.rikkaminis.app.ui.chat.decideSessionModelResolution
 import com.rikkaminis.app.ui.chat.restoreFromBinding
@@ -25,7 +28,6 @@ import com.rikkaminis.app.ui.chat.setThinkingLevel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -34,17 +36,9 @@ import kotlinx.coroutines.withTimeoutOrNull
 /**
  * Headless wrapper around [ChatViewModel] for the debug RPC layer.
  *
- * Issues:
- *  - [ChatViewModel] is bound to a [ViewModelStore] (so `viewModelScope` works
- *    and the streaming Job survives across collectors). The UI binds it to a
- *    NavBackStackEntry; we bind it to a process-scoped store so RPC-driven
- *    sessions survive across calls.
- *  - The runner caches one VM per sessionId so a follow-up `chat.prompt` on
- *    the same id reuses the same `viewModelScope` (no double-starts).
- *
- * Concurrency: [ChatViewModel.sendMessage] auto-enqueues if `_isStreaming` is
- * true, but we still serialize per-session via the cache: a second `wait=true`
- * on the same session can collect the same `isStreaming` Flow.
+ * A session has one process-scoped ViewModel shared with the UI. Headless
+ * prompts never use its composer or preempt live work. Their receipts follow
+ * only the admitted coroutine and its actual user and final assistant rows.
  */
 internal object HeadlessChatRunner {
 
@@ -185,6 +179,7 @@ internal object HeadlessChatRunner {
         // so a title provided at creation suppresses it cleanly — writing the
         // title AFTER the first turn instead races that generator and loses.
         title: String? = null,
+        newSessionId: java.util.UUID = java.util.UUID.randomUUID(),
     ): String =
         withContext(Dispatchers.IO) {
             val app = app(context)
@@ -206,6 +201,7 @@ internal object HeadlessChatRunner {
                 modelId = resolvedModel,
                 title = title,
                 thinkingLevel = defaultThinking?.name,
+                newSessionId = newSessionId,
             )
             // Mark source so the UI session list shows it came from RPC.
             app.chatRepository.dao.updateSource(s.id, "debug")
@@ -400,18 +396,8 @@ internal object HeadlessChatRunner {
     }
 
     /**
-     * Send a prompt into [sessionId]. When `wait` is true, suspend until
-     * `isStreaming` flips back to false (or `timeoutMs` elapses) and return
-     * the concatenated text of the last assistant message; otherwise return
-     * immediately with `responseText=null`.
-     *
-     * [INCR-1117 A-F04] CANCELLATION OF THE CALLER ENDS THIS TURN. The turn
-     * streams on the session's own `viewModelScope`, so dropping the wait alone
-     * used to leave it running tools and burning tokens after the user pressed
-     * stop on the dispatching turn (sub-agent: the child; RPC: the session this
-     * request opened). A timeout is deliberately NOT a cancellation: the turn
-     * may still be running and the caller gets the ordinary timeout envelope
-     * (`timedOut = true`, "may still be running").
+     * A timeout ends the wait. A cancelled caller stops only its own live
+     * dispatch. A subsequent foreground send may already own the same VM.
      */
     suspend fun prompt(
         context: Context,
@@ -421,190 +407,58 @@ internal object HeadlessChatRunner {
         thinkingLevel: ThinkingLevel? = null,
         wait: Boolean,
         timeoutMs: Long,
+        dispatch: BackgroundDispatch,
     ): PromptResult = withContext(Dispatchers.Main) {
         val app = app(context)
-        // [dv29-A2] Before `viewModel(…)` materialises a VM for any id: a send
-        // into a session that does not exist appends into a missing FK parent
-        // (that is the 2026-10-24 process kill). Structured refusal instead.
         requireSendableSession(app, sessionId)
         val vm = viewModel(context, sessionId)
-        // Apply per-call thinking override BEFORE sendMessage so streamMessage
-        // picks up the new level. Caller passes null to keep the VM's existing
-        // setting (default OFF for a fresh VM, last user-set value otherwise).
-        //
-        // ChatViewModel.setThinkingLevel silently no-ops when the active model
-        // hasn't resolved yet (currentModelSupportsReasoning checks
-        // `currentModel?.supportsReasoning == true`, and `currentModel` is
-        // populated on a viewModelScope coroutine). For a freshly-created VM
-        // bound to a new session, the resolver may not have run by the time we
-        // reach this line — wait until activeEntryId flips non-null so the
-        // override actually applies.
-        if (thinkingLevel != null) {
-            // Wait off Main: ChatViewModel's init coroutine runs on viewModelScope
-            // (Main.immediate), and Flow.first() suspends the calling dispatcher
-            // until the value arrives. If we wait on Main here we deadlock — the
-            // VM's loadSession() never gets to populate _activeEntryId. Hop to
-            // Default for the wait, then come back to Main for setThinkingLevel.
-            // setThinkingLevel itself silently no-ops on a model that doesn't
-            // support reasoning — that gating is intentional UI parity, the
-            // 3 s ceiling here just keeps us from blocking forever if the VM
-            // never resolves a model (no provider configured, etc.).
-            withContext(Dispatchers.Default) {
-                withTimeoutOrNull(3000L) {
-                    vm.activeEntryId.first { it != null }
-                }
-            }
-            vm.setThinkingLevel(thinkingLevel)
-        }
-        // Wait for ChatViewModel.currentProvider to resolve before sendMessage.
-        // The VM populates currentProvider on a viewModelScope (Main.immediate)
-        // coroutine driven by providerRepository.config + the session's bound
-        // entry. activeEntryId flips non-null in the SAME block that assigns
-        // currentProvider (see ChatViewModel.kt ~L2030/2230/2265/2558), so we
-        // use it as the readiness signal. Without this wait, sendMessage hits
-        // its `currentProvider == null` early-return and the RPC returns
-        // status:Completed responseText:null — the bug that blocked Step 2 e2e.
-        //
-        // Hop off Main for the wait: the VM's resolver runs on Main.immediate,
-        // so suspending Main here would deadlock the resolver (same pattern as
-        // the thinkingLevel wait above).
         val ready = withContext(Dispatchers.Default) {
-            withTimeoutOrNull(5000L) {
-                vm.activeEntryId.first { it != null }
-            }
+            withTimeoutOrNull(5000L) { vm.activeEntryId.first { it != null } }
         }
         if (ready == null) {
-            return@withContext PromptResult(
-                status = "Error",
-                responseText = "no_provider_resolved_in_5s",
-                timedOut = false,
-            )
+            return@withContext PromptResult("Error", "no_provider_resolved_in_5s", false)
         }
-        // [fix/send-dispatch-race] Await the _sessionLoaded latch (set in
-        // ChatSessionLifecycle.loadSession's finally) BEFORE appending the
-        // dispatch instruction. Pre-fix we only awaited activeEntryId, which
-        // flips mid-loadSession — a dispatch that beat the agentHistory
-        // rebuild had its just-appended user message WIPED by the rebuild's
-        // clear()+addAll (snapshotted from a DB read taken BEFORE this
-        // append committed), and the run started with historySize=0: the
-        // agent only did the startup ritual, never saw the task (backlog
-        // §76, user-reported 3×, 6-dispatch burst lost 1). Awaiting the
-        // latch structurally orders append AFTER the DB read. Draft
-        // sessions early-return in loadSession with the latch already set,
-        // so this never blocks them. Timeout is non-fatal (proceed) — the
-        // pre-fix behavior is the floor, not a new failure mode.
+        // Provider resolution can precede the asynchronous transcript rebuild.
+        // A send in that window can be erased by loadSession.
         val sessionReady = withContext(Dispatchers.Default) {
-            withTimeoutOrNull(5000L) {
-                vm.sessionLoaded.first { it }
-            }
+            withTimeoutOrNull(5000L) { vm.sessionLoaded.first { it } }
         }
         if (sessionReady == null) {
-            android.util.Log.w(
-                "HeadlessChatRunner",
-                "sessionLoaded not observed in 5s for $sessionId — proceeding with dispatch (pre-fix behavior)",
-            )
+            return@withContext PromptResult("Error", "session_not_loaded_in_5s", false)
         }
-        // [deep-audit-1048 A-07] Identity of "before this turn". `isStreaming`
-        // flipping back to false below says "no stream is running", NOT "this
-        // turn wrote an assistant message": a turn that ends without one
-        // (provider error / cancel / empty completion) left the drain scanning
-        // for the LAST assistant row in the whole transcript and reporting the
-        // PREVIOUS turn as `Completed`. Snapshot the rows that already exist
-        // BEFORE the send goes out; the drain accepts only a row that appeared
-        // after that snapshot. Set-of-ids, not a position: it must survive the
-        // transcript truncation retry/rerun perform.
-        val priorAnswerIds = turnAnswerSnapshot(app, sessionId)
-        val priorAssistantUiIds = vm.messages.value
-            .asSequence()
-            .filter { it.role == "assistant" }
-            .mapTo(mutableSetOf()) { it.id }
-        for (att in attachments) vm.addAttachment(att)
-        // `sendMessage` returns the admission decision. Sampling only
-        // `isStreaming` here is racy: a prompt sent to a busy session is
-        // accepted into the queue, then cancelStream() briefly clears the old
-        // stream before resumeQueueAfterCancel claims the replacement. That
-        // used to report SEND_FAILED even though the queued message was later
-        // delivered and answered.
-        val admission = vm.sendMessage(text)
-        if (admission == SendAdmission.CONTEXT_PAUSED || vm.contextPause.value != null) {
-            return@withContext pausedPromptResult(vm.contextPause.value?.reason ?: "context_limit")
-        }
-        // Keep the `started` guard required by the session-id binding gate;
-        // it now means accepted, including a prompt accepted into the queue.
-        val started = admission != SendAdmission.REJECTED
-        val accepted = started
-        // A queued prompt is accepted before the replacement stream claims its
-        // slot. The wait branch below handles that bounded hand-off window.
-        if (!wait) {
-            return@withContext if (accepted) {
-                PromptResult(status = "Running", responseText = null, timedOut = false)
-            } else {
-                // Status strings are a contract: ScheduledTaskRunner settles
-                // any status != "Running" as RESULT_ERROR (and no longer sits
-                // on the lock), while the offload/CLI and debug-RPC layers pass
-                // the string through verbatim. Reuse the existing "Error"
-                // value — plus a reason in responseText, the same shape as
-                // "no_provider_resolved_in_5s" — instead of minting a new word.
-                // [deep-audit-1044 A-03] ONE envelope for every dropped send:
-                // this branch and the `wait=true` guard below both return it.
-                droppedSendResult()
-            }
-        }
-
-        // A rejected send is the only condition that should produce the
-        // dropped-send envelope. QUEUED is accepted even though the preempt
-        // path briefly leaves `isStreaming` false before the drain claims it.
+        // There must be no suspension between the Main check and admission.
+        vm.backgroundRefusal()?.let { return@withContext PromptResult("Error", it, false) }
+        if (thinkingLevel != null) vm.setThinkingLevel(thinkingLevel)
+        val admission = vm.sendMessage(text, background = dispatch, backgroundAttachments = attachments)
+        val started = admission == SendAdmission.STARTED
         if (!started) {
             return@withContext droppedSendResult()
         }
+        if (!wait) return@withContext PromptResult("Running", null, false)
 
-        // [INCR-1117 A-F04] Stop means stop for the CHILD too. The turn below
-        // streams on its own viewModelScope, so a cancelled caller (user pressed
-        // stop on the dispatching turn; RPC connection went away) used to sail
-        // on — running tools and spending tokens for an answer nobody waits for.
-        // NonCancellable so the cancel itself is not cut short; then rethrow, so
-        // the caller still learns it was a stop (never reported as a failure).
-        // Timeout keeps the OLD semantics on purpose: a timed-out dispatch
-        // leaves the child running and says so in the envelope, because a
-        // timeout is "the answer is late", not "abandon the work".
-        // [WAVE-1118 D9-F01] Kept hand-written here on purpose: this is the
-        // reference implementation and SubagentBudgetGateTest pins its shape.
-        // The three entries below (retry / rerunFromToolBlock / compact) share
-        // the same rule through `abandoningWaitStopsRun`.
         val finished = try {
-            withTimeoutOrNull(timeoutMs) {
-                // The queued hand-off may still be between the synchronous
-                // admission and the stream claim. Wait until a stream starts,
-                // or until a newly-created assistant row proves it started and
-                // already failed/completed quickly; then wait for its end.
-                if (admission == SendAdmission.QUEUED && !vm.isStreaming.value) {
-                    combine(vm.isStreaming, vm.messages, vm.contextPause) { streaming, messages, pause ->
-                        pause != null || streaming || messages.any { it.role == "assistant" && it.id !in priorAssistantUiIds }
-                    }.first { it }
-                }
-                if (vm.isStreaming.value) vm.isStreaming.first { !it }
-                true
-            } ?: false
+            withTimeoutOrNull(timeoutMs) { dispatch.await() }
         } catch (ce: CancellationException) {
-            withContext(NonCancellable) { runCatching { vm.cancelStream() } }
+            withContext(NonCancellable) { vm.cancelDispatchIfOwned(dispatch.id) }
             throw ce
         }
-
-        // Best-effort: read this turn's assistant text from the DB so we don't
-        // depend on the in-memory UI list (which may not have flushed yet).
-        // [deep-audit-1048 A-07] `answerIdx` is -1 when the turn wrote no
-        // assistant row of its own — settleTurn turns that into a structured
-        // error instead of replaying an earlier turn.
-        vm.contextPause.value?.let { return@withContext pausedPromptResult(it.reason) }
-        val msgs = app.chatRepository.loadMessages(sessionId)
-        val answerIdx = turnAnswerIndex(msgs.map { TurnAnswerRow(it.id, it.role) }, priorAnswerIds)
-        val answer = if (answerIdx >= 0) msgs[answerIdx] else null
-        val settled = settleTurn(finished, answer != null)
-        PromptResult(
-            status = settled.status,
-            responseText = settled.reason ?: answer?.let { extractText(it.partsJson) },
-            timedOut = !finished,
-        )
+        when (finished) {
+            null -> return@withContext PromptResult("Timeout", null, true)
+            "Paused" -> return@withContext pausedPromptResult(dispatch.pauseReason ?: "context_limit")
+            "Cancelled" -> return@withContext PromptResult("Cancelled", "dispatch_cancelled", false)
+            "Completed" -> Unit
+            else -> return@withContext PromptResult("Error", NO_TURN_ANSWER_REASON, false)
+        }
+        val userId = dispatch.userMessageId ?: return@withContext PromptResult("Error", NO_TURN_ANSWER_REASON, false)
+        val answerId = dispatch.assistantMessageId ?: return@withContext PromptResult("Error", NO_TURN_ANSWER_REASON, false)
+        // A committed answer may be inaccessible. Return an ordinary envelope
+        // so the caller retains its dispatch ID instead of reissuing the prompt.
+        when (val answer = app.chatRepository.readDispatchAnswer(sessionId, userId, answerId)) {
+            is DispatchAnswer.Found -> PromptResult("Completed", extractText(answer.partsJson), false)
+            DispatchAnswer.Missing -> PromptResult("Error", NO_TURN_ANSWER_REASON, false)
+            DispatchAnswer.Oversized -> PromptResult("Error", "dispatch_answer_too_large", false)
+            DispatchAnswer.Unavailable -> PromptResult("Error", "dispatch_answer_unavailable", false)
+        }
     }
 
     suspend fun retry(
@@ -1335,9 +1189,13 @@ internal fun droppedSendResult(): HeadlessChatRunner.PromptResult =
         timedOut = false,
     )
 
-/** A frozen queue is a settled user-action state, never an indefinitely running RPC. */
+/** A pending automatic wake needs no tap. A consumed or invalid wake stays manual. */
+internal fun pauseRequiresAction(reason: String): Boolean =
+    !reason.startsWith(RATE_WAIT) || reason.rateDeadline() == null
+
+/** Settle the observer immediately, even when the chat can resume later. */
 internal fun pausedPromptResult(reason: String): HeadlessChatRunner.PromptResult =
     HeadlessChatRunner.PromptResult(
         status = "Paused", responseText = reason, timedOut = false,
-        pauseReason = reason, requiresUserAction = true,
+        pauseReason = reason, requiresUserAction = pauseRequiresAction(reason),
     )

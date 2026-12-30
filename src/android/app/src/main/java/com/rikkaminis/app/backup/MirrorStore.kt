@@ -389,6 +389,7 @@ object MirrorStore {
             park = null
         } else {
             val dest = uniqueParkDir(base)
+            if (!isEnabled(app)) return false
             if (!legacy.renameTo(dest)) {
                 // Leave the rows alone too: this run changes nothing, and the
                 // next sync retries. Racing it would trade a retry for data.
@@ -402,6 +403,8 @@ object MirrorStore {
         //    exist; leaving them would put ghost rows back on the exact paths the
         //    plain-file writer is about to reuse — a UNIQUE-constraint fight with
         //    MediaProvider, which is what the 2026-11-14 incident actually was.
+        // A parked tree and an unset layout marker are safe to resume later.
+        if (!isEnabled(app)) return false
         val rows = deleteLegacyRows(app)
         if (rows == null) {
             // [incr1116-A F-05] MediaProvider refused the delete. Marking the
@@ -486,10 +489,12 @@ object MirrorStore {
             // run's park would move our own fresh files into the "legacy"
             // pile. Refuse this round; the next sync retries the move.
             if (!migrateLegacyLayout(app, targetIsPublic = kind == MirrorPlan.TargetKind.PUBLIC_DOWNLOADS)) {
+                if (!isEnabled(app)) return@withContext Outcome.Disabled
                 val blocked = Outcome.Failed("legacy mirror migration incomplete")
                 record(app, outcomeText(blocked))
                 return@withContext blocked
             }
+            if (!isEnabled(app)) return@withContext Outcome.Disabled
             val outcome = runLocked(app, target, force)
             record(app, outcomeText(outcome))
             outcome
@@ -535,12 +540,15 @@ object MirrorStore {
             BackupRotation.stamp(now)
         } else null
 
+        // A switch change cannot undo an operation in progress. Check before
+        // every mutation and leave the old manifest for the next enabled sync.
         // 1. Archive OLD bytes before touching `current`.
         var archived = 0
         if (point != null) {
             val olds = diff.changed.map { it.relPath } + diff.removed
             for (rel in olds) {
                 val bytes = target.read(currentPath(rel)) ?: continue
+                if (!isEnabled(app)) return Outcome.Disabled
                 val ok = target.write(previousPath(point, rel), bytes)
                 if (!ok) throw IOException("archive failed: $rel")
                 archived++
@@ -570,6 +578,7 @@ object MirrorStore {
                 continue
             }
             val rel = currentPath(e.relPath)
+            if (!isEnabled(app)) return Outcome.Disabled
             if (!target.write(rel, bytes)) {
                 throw IOException("write failed: ${e.relPath}")
             }
@@ -592,6 +601,7 @@ object MirrorStore {
         //    landed in `previous` above).
         var deleted = 0
         for (rel in diff.removed) {
+            if (!isEnabled(app)) return Outcome.Disabled
             if (!target.delete(currentPath(rel))) throw IOException("delete failed: $rel")
             deleted++
         }
@@ -602,6 +612,7 @@ object MirrorStore {
         //    never come from two different arithmetics.
         val rotation = MirrorPlan.rotatePoints(manifest?.previousPoints ?: emptyList(), point)
         for (v in rotation.victims) {
+            if (!isEnabled(app)) return Outcome.Disabled
             target.deleteTree("$PREVIOUS_REL/$v/")
         }
 
@@ -614,7 +625,9 @@ object MirrorStore {
             skipped = skipped,
         )
         val next = MirrorPlan.Manifest(now, nextEntries, rotation.kept)
-        if (!target.write(manifestRel, MirrorPlan.encodeManifest(next).toByteArray(Charsets.UTF_8))) {
+        val bytes = MirrorPlan.encodeManifest(next).toByteArray(Charsets.UTF_8)
+        if (!isEnabled(app)) return Outcome.Disabled
+        if (!target.write(manifestRel, bytes)) {
             throw IOException("manifest write failed")
         }
 
@@ -700,6 +713,9 @@ object MirrorStore {
      * a failed external copy only means the offsite layer lags a day.
      */
     fun mirrorAutoSnapshot(context: Context, local: File): Boolean {
+        // A disabled destination is a successful no-op. Recheck at the write
+        // and each removal in case the switch changed during a large copy.
+        if (!isEnabled(context)) return true
         if (!local.isFile) return false
         return try {
             val target = openTarget(context) ?: return false
@@ -708,6 +724,7 @@ object MirrorStore {
                 ?: local.lastModified()
             val bytes = local.readBytes()
             val rel = "$AUTO_REL/$name"
+            if (!isEnabled(context)) return true
             if (!target.write(rel, bytes)) return false
             // Same contract as the mirror loop: a write that cannot be read back
             // is not a write. This one matters more, not less — `auto/` holds the
@@ -735,7 +752,10 @@ object MirrorStore {
                     BackupRotation.stampMillis(n, AutoBackupManager.LOCAL_FILE_PREFIX)?.let { n to it }
                 }
             val victims = MirrorPlan.autoSnapshotVictims(all, name, KEEP_AUTO)
-            for (v in victims) target.delete("$AUTO_REL/$v")
+            for (v in victims) {
+                if (!isEnabled(context)) return true
+                target.delete("$AUTO_REL/$v")
+            }
             Log.i(TAG, "auto snapshot mirrored: $name (keep $KEEP_AUTO, removed ${victims.size})")
             true
         } catch (t: Throwable) {

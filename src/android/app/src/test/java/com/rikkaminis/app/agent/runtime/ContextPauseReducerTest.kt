@@ -5,6 +5,7 @@ import org.junit.Test
 
 class ContextPauseReducerTest {
     private val reasons = listOf(AgentTerminalReason.CONTEXT_LIMIT_REACHED,
+        AgentTerminalReason.RUN_BUDGET_EXHAUSTED, AgentTerminalReason.PROVIDER_RATE_LIMITED,
         AgentTerminalReason.IMAGE_BUDGET_EXCEEDED, AgentTerminalReason.CONTEXT_COMPACTION_PENDING)
 
     @Test fun `each capacity reason interrupts every active phase and preserves counters`() {

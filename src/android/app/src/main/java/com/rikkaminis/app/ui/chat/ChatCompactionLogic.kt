@@ -527,22 +527,7 @@ internal fun injectSummaryIntoPostAnchor(
  * When true, the splitter halves the input and retries.
  */
 fun isContextTooLargeError(error: Throwable): Boolean {
-    val desc = (error.message ?: error.toString()).lowercase()
-    // [fix/audit-0917-b9] "max_tokens" was dropped: it appears in OUTPUT
-    // parameter errors ("max_tokens must be at most N") which halving the
-    // input does NOT fix — classifying them here sent the retry loop into
-    // repeated non-converging halvings. True input-overflow texts are all
-    // covered by the remaining substrings (context window / context length /
-    // too many tokens / prompt is too long / …). Deliberate deviation from
-    // the iOS implementation this was mirrored from.
-    return desc.contains("too many tokens") ||
-        desc.contains("context length") ||
-        desc.contains("content is too long") ||
-        desc.contains("exceeds the model") ||
-        desc.contains("request too large") ||
-        desc.contains("prompt is too long") ||
-        desc.contains("token limit") ||
-        desc.contains("context window")
+    return com.rikkaminis.app.data.model.isContextCapacityError(error.message ?: error.toString())
 }
 
 /** Result of [walkBackUserTurnsBounded]. */

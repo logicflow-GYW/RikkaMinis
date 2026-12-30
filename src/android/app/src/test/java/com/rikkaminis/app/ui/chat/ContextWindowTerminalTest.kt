@@ -77,7 +77,7 @@ class ContextWindowTerminalTest {
         assertEquals(1, h.contextPauses.size)
         assertTrue("no EOF/empty/provider retry", h.autoRetryCalls.isEmpty())
         assertTrue("context is not a fallback attempt", h.fallbackTriggers.isEmpty())
-        assertTrue(h.calls.none { it.startsWith("finalizeAtTurnLimit") || it.startsWith("finalizeBudgetStop") })
+        assertEquals(ContextPauseDescriptor.CONTEXT_LIMIT, h.contextPauses.single().reason)
         val end = trace.single { it.optString("type") == "trace_end" }
         // Production errorLabel returns this only when terminalErrorSurfaced=true;
         // Failed/ExecutionFailed (with no budget) proves loopExitedNormally=false.

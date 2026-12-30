@@ -27,7 +27,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import com.rikkaminis.app.service.SessionConcurrencyManager
 import com.rikkaminis.app.R
 import com.rikkaminis.app.data.AgentRuntimeLimitsPrefs
 import com.rikkaminis.app.data.model.LLMModel
@@ -42,14 +45,14 @@ import com.rikkaminis.app.ui.components.pollWhileStarted
  *
  * Sections (top to bottom):
  *   - Context: Context Used / Context Window / Max Output
+ *   - Run budget and application-wide session occupancy
  *   - Thinking (only when the model supports reasoning): On/Off / Level / Supported
  *   - Tokens (Session Total): Input (incl. cache) / Output
  *   - Cache (Session Total): Cache Read / Cache Write / Cache Hit Rate
  *   - Agent execution: persisted logical model-interaction rounds
  *
- * Poll [ChatViewModel.loadSessionTokenStats] every second while the sheet is
- * open and its host is STARTED. Refresh immediately on return; dismissing
- * the sheet cancels the effect even if the host stays visible.
+ * Room drives token history and the execution ledger. Only cheap in-memory
+ * runtime values are sampled once a second while the host is STARTED.
  */
 @Composable
 fun TokenUsageSheet(
@@ -69,7 +72,12 @@ fun TokenUsageSheet(
         }
         return
     }
-    var stats by remember { mutableStateOf<SessionTokenStats?>(null) }
+    var persistentId by remember(viewModel) { mutableStateOf(viewModel.realSessionId) }
+    var stats by remember(viewModel, persistentId) { mutableStateOf<SessionTokenStats?>(null) }
+    var budget by remember(viewModel) { mutableStateOf(viewModel.traceObserver.activeRunBudget?.displayBudget()) }
+    var occupancy by remember { mutableStateOf(SessionConcurrencyManager.occupancy()) }
+    var pauseReason by remember(viewModel) { mutableStateOf(viewModel.contextPause.value?.reason) }
+    var waitRemaining by remember(viewModel) { mutableStateOf<String?>(null) }
     var contextPolicy by remember {
         mutableStateOf(Triple(
             AgentRuntimeLimitsPrefs.autoContextOffloadEnabled(),
@@ -77,12 +85,7 @@ fun TokenUsageSheet(
             AgentRuntimeLimitsPrefs.autoContextTrimEnabled(),
         ))
     }
-    // [audit-0917] These were remember{} with no keys, so they were captured
-    // once at composition while `stats` refreshes every second. Switching
-    // model/group while the sheet is open left the context-window, group
-    // limit, max-output and thinking rows showing the PREVIOUS model's
-    // numbers — the sheet's whole purpose is to explain the current model's
-    // budget. Refreshed alongside stats now.
+    // Model and group settings can change even when the message table is idle.
     var contextWindow by remember { mutableStateOf(viewModel.currentModelContextWindow) }
     var contextWindowSource by remember { mutableStateOf(viewModel.currentModelContextWindowSource) }
     var groupLimit by remember { mutableStateOf(viewModel.currentGroupContextLimit) }
@@ -90,9 +93,23 @@ fun TokenUsageSheet(
     var thinking by remember { mutableStateOf(viewModel.thinkingInfo()) }
 
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(viewModel, lifecycle, persistentId) {
+        val id = persistentId
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            viewModel.observeSessionTokenStats(id).collect { stats = it }
+        }
+    }
     LaunchedEffect(viewModel, lifecycle) {
         lifecycle.pollWhileStarted {
-            stats = viewModel.loadSessionTokenStats()
+            persistentId = viewModel.realSessionId
+            budget = viewModel.traceObserver.activeRunBudget?.displayBudget()
+            occupancy = SessionConcurrencyManager.occupancy()
+            pauseReason = viewModel.contextPause.value?.reason
+            waitRemaining = pauseReason?.rateDeadline()?.let { deadline ->
+                val cooldown = viewModel.activeRateCooldown()
+                if (cooldown?.quotaExhausted == true) null
+                else usageClock(maxOf(deadline, cooldown?.untilMs ?: 0L) - System.currentTimeMillis())
+            }
             contextWindow = viewModel.currentModelContextWindow
             contextWindowSource = viewModel.currentModelContextWindowSource
             groupLimit = viewModel.currentGroupContextLimit
@@ -187,6 +204,54 @@ fun TokenUsageSheet(
                 }
             }
 
+            StatSection(title = stringResource(R.string.usage_run_budget)) {
+                val current = budget
+                when {
+                    current != null -> {
+                        val left = current.remaining
+                        StatRow(stringResource(R.string.usage_run_turns), "${left.turnsRemaining} / ${current.maxTurns}", current.lowTurns)
+                        StatRow(stringResource(R.string.usage_run_attempts), "${left.providerAttemptsRemaining} / ${current.maxAttempts}", current.lowAttempts)
+                        StatRow(stringResource(R.string.runtime_limits_tool_calls), "${left.toolCallsRemaining} / ${current.maxTools}", current.lowTools)
+                        StatRow(stringResource(R.string.usage_run_time), usageClock(left.millisRemaining), current.lowTime)
+                        if (current.warning) {
+                            Text(
+                                text = stringResource(R.string.usage_run_warning),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
+                    waitRemaining != null -> StatRow(stringResource(R.string.usage_run_wait), waitRemaining.orEmpty())
+                    pauseReason?.isRatePause() == true -> Text(
+                        text = stringResource(if (viewModel.activeRateCooldown()?.quotaExhausted == true) R.string.provider_quota_exhausted else R.string.provider_rate_limited),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    pauseReason?.startsWith(RUN_BUDGET) == true -> Text(
+                        text = stringResource(R.string.usage_run_paused),
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    else -> Text(
+                        text = stringResource(R.string.usage_run_idle),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Text(
+                    text = stringResource(
+                        R.string.usage_run_sessions,
+                        SessionConcurrencyManager.effectiveMax, occupancy.active, occupancy.waiting,
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+                Text(
+                    text = stringResource(R.string.usage_run_local_only),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
             thinking?.let { t ->
                 StatSection(title = stringResource(R.string.token_usage_section_thinking)) {
                     StatRow(stringResource(R.string.token_usage_thinking_label), if (t.enabled) onText else offText)
@@ -249,7 +314,7 @@ private fun StatSection(title: String, content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun StatRow(label: String, value: String) {
+private fun StatRow(label: String, value: String, warning: Boolean = false) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -268,7 +333,7 @@ private fun StatRow(label: String, value: String) {
             modifier = Modifier.widthIn(max = 180.dp),
             fontSize = 14.sp,
             fontFamily = FontFamily.Monospace,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = if (warning) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.End,
         )
     }

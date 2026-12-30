@@ -2,6 +2,10 @@ package com.rikkaminis.app.ui.chat
 
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Psychology
@@ -57,41 +61,19 @@ fun ChatViewModel.thinkingInfo(): ThinkingInfo? {
     return ThinkingInfo(supported, enabled, levelText)
 }
 
-/**
- * Load session-level token aggregates from the database. Suspend so the
- * Token Usage sheet can fetch it cheaply; the sheet polls this every second
- * while open, because agent runs grow the recorded rounds and token totals live.
- * Returns a plain data class, so equal snapshots skip UI recomposition.
- */
-suspend fun ChatViewModel.loadSessionTokenStats(): SessionTokenStats {
-    val sid = realSessionId.ifEmpty { sessionId }
-    if (sid.isEmpty() || (isDraft && realSessionId.isEmpty())) return SessionTokenStats(0, 0, 0, 0, 0, 0L)
-    val usages = chatRepository.sessionTokenUsages(sid)
-    var input = 0L
-    var output = 0L
-    var cacheRead = 0L
-    var cacheWrite = 0L
-    var context = 0
-    for (json in usages) {
-        try {
-            val obj = org.json.JSONObject(json)
-            input += obj.optLong("inputTokens", 0L)
-            output += obj.optLong("outputTokens", 0L)
-            cacheRead += obj.optLong("cacheReadTokens", 0L)
-            cacheWrite += obj.optLong("cacheCreationTokens", 0L)
-            val ctx = obj.optInt("latestContextTokens", 0)
-            if (ctx > 0) context = ctx
-        } catch (_: Exception) { /* skip malformed row */ }
-    }
-    val interactions = chatRepository.execution?.stats(sid)
-    val complete = interactions?.complete == true
-    val rounds = recordedModelInteractionRounds(interactions?.recordedRounds ?: 0L, complete)
-    return SessionTokenStats(
-        input, output, cacheRead, cacheWrite, context, rounds,
-        interactionCoverageComplete = complete,
-        interactionCoverageReason = interactions?.reason ?: if (!complete) "unrecorded_history" else null,
+/** A promoted draft changes its persistent id. The open sheet resubscribes on that change. */
+internal fun ChatViewModel.observeSessionTokenStats(sid: String): Flow<SessionTokenStats> {
+    if (sid.isEmpty()) return flowOf(SessionTokenStats(0, 0, 0, 0, 0, 0L))
+    val execution = chatRepository.execution
+    return observeUsageTotals(
+        execution?.observeTokenUsages(sid) ?: flow { emit(chatRepository.sessionTokenUsages(sid)) },
+        execution?.observeStats(sid) ?: flowOf(null),
     )
 }
+
+/** One-shot callers use the same ordered aggregation as the sheet. */
+suspend fun ChatViewModel.loadSessionTokenStats(): SessionTokenStats =
+    observeSessionTokenStats(realSessionId).first()
 
 /** Static catalogue of available slash commands, in display order.
  *  Subtitles are placeholders here — [filteredSlashCommands] always

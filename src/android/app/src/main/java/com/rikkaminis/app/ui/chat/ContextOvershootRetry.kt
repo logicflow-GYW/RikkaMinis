@@ -201,25 +201,7 @@ internal class ContextOvershootRetry {
          *  - "context_window_exceeded: limit 200000"
          *  - "max_tokens is too large: 200000. This model supports at most 128000"
          */
-        fun parseReportedLimit(detail: String?): Int? {
-            if (detail.isNullOrBlank()) return null
-            val text = detail.lowercase()
-            // A request's own token count is NOT a limit — the 400-teacher
-            // parse in AgentLoopEngine already reads that ("at least N input
-            // tokens"). Requiring a limit-ish word in front keeps the two apart.
-            val patterns = listOf(
-                Regex("""maximum context length is\s+(\d{3,})"""),
-                Regex("""maximum (?:prompt|input) length is\s+(\d{3,})"""),
-                Regex("""context window of\s+(\d{3,})"""),
-                Regex("""context[ _]window[^0-9]{0,40}?(\d{3,})"""),
-                Regex("""(?:at most|max(?:imum)? (?:of )?)\s*(\d{3,})\s*tokens"""),
-                Regex("""limit[^0-9]{0,20}(\d{3,})"""),
-            )
-            for (p in patterns) {
-                val v = p.find(text)?.groupValues?.get(1)?.toIntOrNull()
-                if (v != null && v >= 1_000) return v
-            }
-            return null
-        }
+        fun parseReportedLimit(detail: String?): Int? =
+            com.rikkaminis.app.data.model.reportedContextWindow(detail)
     }
 }

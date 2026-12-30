@@ -2,6 +2,9 @@ package com.rikkaminis.app.tools
 
 import com.rikkaminis.app.data.model.AgentToolDefinition
 import com.rikkaminis.app.data.model.AgentToolParam
+import com.rikkaminis.app.ui.chat.RUN_BUDGET
+import com.rikkaminis.app.ui.chat.isRatePause
+import com.rikkaminis.app.ui.chat.rateDeadline
 
 /**
  * Sub-agent dispatch — an APP-LEVEL capability, not a skill feature.
@@ -158,31 +161,47 @@ object SubagentSkill {
         timedOut: Boolean,
         title: String = "Sub-agent",
         timeoutSeconds: Int = WAIT_TIMEOUT_SECONDS,
+        dispatchId: String = "",
+        requiresUserAction: Boolean = true,
     ): ToolExecutionResult {
-        val where = if (sessionId.isBlank()) "" else "\n\n(session: $sessionId)"
+        val where = (if (sessionId.isBlank()) "" else "\n\n(session: $sessionId)") +
+            (if (dispatchId.isBlank()) "" else " (dispatch: $dispatchId)")
+        val check = if (dispatchId.isBlank()) "" else "Check `minis-sessions-cli status --id $dispatchId` first. "
         return when {
             status == "Completed" -> ToolExecutionResult(
                 text.ifBlank { "(sub-agent finished without producing text)" } + where,
                 true,
                 toolTitle = title,
             )
-            status == "Paused" -> ToolExecutionResult(
-                "Paused: sub-agent task progress is saved (status=Paused; " +
-                    "pauseReason=${text.ifBlank { "context_limit" }}; requiresUserAction=true). " +
-                    "Open its session, resolve the context capacity limit, then choose Resume. " +
-                    "Do not redispatch the saved task.$where",
-                false, toolTitle = title,
-            )
+            status == "Paused" -> {
+                val reason = text.ifBlank { "context_limit" }
+                val hint = when {
+                    reason.startsWith(RUN_BUDGET) ->
+                        "The run budget was reached. Open its session and choose Resume for a fresh budget."
+                    reason.isRatePause() && reason.rateDeadline() == null ->
+                        "The provider wait has no valid deadline. Check the session before continuing."
+                    reason.isRatePause() && requiresUserAction ->
+                        "Respect the provider wait. Open its session and choose Resume when allowed."
+                    reason.isRatePause() ->
+                        "The session may retry once after the provider wait. $check"
+                    else -> "Open its session, resolve the context capacity limit, then choose Resume."
+                }
+                ToolExecutionResult(
+                    "Paused: sub-agent task progress is saved (status=Paused; " +
+                        "pauseReason=$reason; requiresUserAction=$requiresUserAction). " +
+                        "$hint Do not redispatch the saved task.$where",
+                    false, toolTitle = title,
+                )
+            }
             timedOut -> ToolExecutionResult(
                 "Error: sub-agent did not finish within ${timeoutSeconds}s. " +
-                    "It may still be running — read it with " +
-                    "`minis-sessions-cli messages --id $sessionId`, or continue it with " +
-                    "`minis-sessions-cli send --session $sessionId --prompt ...`.$where",
+                    "It may still be running. Do not redispatch. $check" +
+                    "Read it with `minis-sessions-cli messages --id $sessionId`.$where",
                 false, toolTitle = title,
             )
             else -> ToolExecutionResult(
-                "Error: sub-agent dispatch was not delivered (status=$status): " +
-                    (text.ifBlank { "no reason given" }) + where,
+                "Error: sub-agent task did not return an answer (status=$status): " +
+                    (text.ifBlank { "no reason given" }) + ". " + check + "Do not automatically redispatch." + where,
                 false, toolTitle = title,
             )
         }

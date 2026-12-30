@@ -345,15 +345,7 @@ object ChatStreamOffloadHandler {
                                             runCatching { ModelExecutionMailbox.writeClientAck(dir) }
                                             throw ModelServiceAcceptance.failure(context, acceptBudget, runId ?: dir.name)
                                         }
-                                        throw ModelStreamErrorException(
-                                            ChatStreamJsonl.errorMessage(line),
-                                            hadChunks = emittedChunks,
-                                            // [fix/stream-error-silent-recovery] carry the
-                                            // worker's machine-readable kind through so
-                                            // the engine can auto-retry transient
-                                            // failures; null for legacy untyped lines.
-                                            kind = kind,
-                                        )
+                                        throw ChatStreamJsonl.streamFailure(line, hadChunks = emittedChunks)
                                     }
                                     ChatStreamJsonl.decode(line)?.let { chunk ->
                                         // [feat/provider-exec-concurrency] A

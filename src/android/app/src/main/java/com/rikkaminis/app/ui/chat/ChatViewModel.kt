@@ -50,6 +50,7 @@ import com.rikkaminis.app.tools.ToolExecutionResult
 import com.rikkaminis.app.tools.ToolFailureHook
 import com.rikkaminis.app.offload.OffloadPermissionManager
 import com.rikkaminis.app.service.SessionActivityTracker
+import com.rikkaminis.app.service.DispatchTasks
 import com.rikkaminis.app.service.SessionConcurrencyManager
 import com.rikkaminis.app.util.Utf16Sanitizer
 import kotlinx.coroutines.sync.withLock
@@ -1247,6 +1248,11 @@ class ChatViewModel(
 
     internal val _contextPause = MutableStateFlow<com.rikkaminis.app.data.db.ContextPauseEntity?>(null)
     val contextPause: StateFlow<com.rikkaminis.app.data.db.ContextPauseEntity?> = _contextPause.asStateFlow()
+    internal val rateRestoreReady = MutableStateFlow(false)
+    // Main-thread handoff only. The queued coroutine captures its own check.
+    internal var pendingAutomaticRateWake: AutomaticRateWake? = null
+    @Volatile internal var rateResumeClaimToken: Any? = null
+    @Volatile private var pausedResumeClaimToken: Any? = null
     @Volatile internal var pendingContextSend: com.rikkaminis.app.data.db.ContextPauseEntity? = null
     internal val contextQueuePersistenceMutex = kotlinx.coroutines.sync.Mutex()
 
@@ -1676,7 +1682,7 @@ class ChatViewModel(
      * Phase 2). Same pattern as ToolFailureHook: no Android deps, injectable
      * clock, unit-testable.
      */
-    internal val groupRouter = com.rikkaminis.app.data.routing.GroupRouter()
+    internal val groupRouter = com.rikkaminis.app.data.routing.ChatGroupRouter.get(context)
 
     /**
      * [T-per-message-load-balance] One-shot entry override for the NEXT new
@@ -1872,10 +1878,9 @@ class ChatViewModel(
             }
             return this@ChatViewModel.drainQueuedPrompts(provider, systemPrompt, activeFallbackStrategy)
         }
-        override fun finalizeAtTurnLimit(assistantId: String, text: String, blocks: List<AssistantBlock>, maxTurnsThisRun: Int) =
-            this@ChatViewModel.finalizeAtTurnLimit(assistantId, text, blocks, maxTurnsThisRun)
-        override fun finalizeBudgetStop(assistantId: String, text: String, blocks: List<AssistantBlock>, reason: String, maxProviderAttemptsThisRun: Int, maxTurnsThisRun: Int) =
-            this@ChatViewModel.finalizeBudgetStop(assistantId, text, blocks, reason, maxProviderAttemptsThisRun, maxTurnsThisRun)
+        override val resumingPausedRun: Boolean get() = _contextPause.value != null
+        override fun publishContextPausedAssistant(assistantId: String, text: String, blocks: List<AssistantBlock>) =
+            this@ChatViewModel.finishPausedAssistant(assistantId, text, blocks)
         override fun onQueueStatus(waitingAhead: Int) {
             _queueWaitingAhead.value = waitingAhead
         }
@@ -3044,6 +3049,7 @@ class ChatViewModel(
 
     init {
         loadSession()
+        observeRateWaits(_providerGeneration)
         // [composer-draft-v1] Restore the persisted unsent text of a resumed
         // draft session (__new__<id>) after a cold start. Non-draft sessions
         // keep the in-memory behavior (their VM survives in the store while
@@ -3382,6 +3388,7 @@ class ChatViewModel(
         // just cleared came straight back on the new chat's first send.
         resetContextPressureState()
         _canResume.value = false
+        val clearedPause = _contextPause.value
         _contextPause.value = null
         // release-ok: explicit user clear invalidates all pending sends; not an async finalizer.
         pendingContextSend = null
@@ -3438,6 +3445,7 @@ class ChatViewModel(
                     chatRepository.dao.deleteMessages(sid)
                     chatRepository.dao.deleteCompactMarkers(sid)
                 }
+                if (clearedPause?.sessionId == sid) DispatchTasks.cancelPaused(context, sid, clearedPause.runId)
                 contextWorkingDirectory(sid).deleteRecursively()
                 java.io.File(context.filesDir, "minis-sessions/$sid/attachments/pending").deleteRecursively()
             }
@@ -4182,7 +4190,9 @@ class ChatViewModel(
         // two can't drift.
         _messages.value = _messages.value + queuedPromptBubble(prompt)
         clearAttachments()
-        if (_contextPause.value != null || pendingContextSend != null) {
+        if (_contextPause.value != null || pendingContextSend != null ||
+            streamingClaimToken === pausedResumeClaimToken
+        ) {
             viewModelScope.launch(Dispatchers.IO) {
                 try { persistContextQueuedInputs() }
                 catch (e: CancellationException) { throw e }
@@ -4306,6 +4316,26 @@ class ChatViewModel(
         )
     }
 
+    /** Called on Main before model overrides and again immediately before a background send. */
+    internal fun backgroundRefusal(): String? = backgroundBusyReason(
+        editing = _editingMessageId.value != null,
+        attachments = _attachments.value.isNotEmpty(),
+        pastes = _pastedTexts.value.isNotEmpty(),
+        draft = _inputText.value.isNotEmpty() || !_pendingComposerText.value.isNullOrEmpty() || _hasInjectedShareContent.value,
+        streaming = _isStreaming.value,
+        queued = _promptQueue.value.isNotEmpty(),
+        compacting = _isCompacting.value,
+        resumable = _canResume.value || _contextPause.value != null || pendingContextSend != null,
+    )
+
+    /** Check and cancel under the same claim monitor. Never stop the replacement stream. */
+    internal fun cancelDispatchIfOwned(dispatchId: String): Boolean = synchronized(_isStreaming) {
+        val dispatch = streamingClaimToken as? BackgroundDispatch ?: return@synchronized false
+        if (dispatch.id != dispatchId || !dispatch.owns(streamingClaimToken, _isStreaming.value)) return@synchronized false
+        cancelStream()
+        true
+    }
+
     /**
      * Send or queue a user prompt.
      *
@@ -4313,7 +4343,10 @@ class ChatViewModel(
      * the preempt queue. Headless session dispatch must use this admission
      * result instead of sampling the global streaming flag during hand-off.
      */
-    internal fun sendMessage(rawText: String, pasteStartIndex: Int? = null): SendAdmission {
+    internal fun sendMessage(rawText: String, pasteStartIndex: Int? = null,
+        background: BackgroundDispatch? = null, backgroundAttachments: List<InputAttachment> = emptyList(),
+    ): SendAdmission {
+        if (background != null && backgroundRefusal() != null) return SendAdmission.REJECTED
         // [feat/paste-fold-marker] Folded pastes come back BEFORE anything else
         // reads the text: this function is the single funnel for the UI (send
         // button, Enter/swipe), the debug RPC and the headless runner, so
@@ -4323,7 +4356,8 @@ class ChatViewModel(
         // Unknown ids survive as literal text — a send must never fail because
         // of a marker nobody minted; the composer-side guard is what stops a
         // restored draft from shipping one silently.
-        val text = Utf16Sanitizer.sanitize(expandPastedText(rawText))
+        val text = if (background == null) Utf16Sanitizer.sanitize(expandPastedText(rawText))
+        else Utf16Sanitizer.sanitize(rawText)
         // [fix/fold-paste-split-1114] Where the pasted block starts, in `text`
         // coordinates. The composer computes the split while expanding (that is
         // the last moment the block and the typed body are still separable);
@@ -4370,7 +4404,7 @@ class ChatViewModel(
             (at - lead).takeIf { it in 1 until trimmed.length }
         }
         // While streaming, enqueue instead of silently dropping (iOS: send vs enqueuePrompt).
-        if (_isStreaming.value && _contextPause.value == null) {
+        if (background == null && _isStreaming.value && _contextPause.value == null) {
             // [FIX-R4-P F-13] An edit is a REWRITE of the transcript, not a new
             // turn. Queueing it — the branch below — appends the edited text as
             // a fresh message at the tail, never runs the truncation the edit
@@ -4397,6 +4431,9 @@ class ChatViewModel(
                 restoreComposerAfterRefusal(text)
                 return SendAdmission.REJECTED
             }
+            // A restored turn still owns its dependent inputs after request
+            // preparation clears the saved pause. They wait for its answer.
+            if (streamingClaimToken === pausedResumeClaimToken) return SendAdmission.QUEUED
             // [T-user-message-preempts-agent] User messages win over the
             // running agent task: immediately cancel the in-flight stream so
             // the queued prompt drains as a fresh turn (cancelStream() ->
@@ -4420,10 +4457,10 @@ class ChatViewModel(
         // T180: allow attachments-only sends (no caption). Mirrors iOS, where
         // an empty text + non-empty attachments still produces a valid user
         // message. Without this an image-only "look at this" send dropped.
-        if (trimmed.isBlank() && _attachments.value.isEmpty()) return SendAdmission.REJECTED
+        if (trimmed.isBlank() && _attachments.value.isEmpty() && backgroundAttachments.isEmpty()) return SendAdmission.REJECTED
         // Admission uses the final request projection in AgentLoopEngine. Old usage
         // cannot reject a shorter edit, a manual summary or a larger model.
-        val editingSend = _editingMessageId.value != null
+        val editingSend = _editingMessageId.value != null && background == null
         // A normal send can safely append and wait for the shared summary.
         // An edit would delete rows the summary may still be using.
         if (editingSend && _isCompacting.value) {
@@ -4432,6 +4469,7 @@ class ChatViewModel(
             return SendAdmission.REJECTED
         }
         if (_contextPause.value != null && !editingSend) {
+            if (background != null) return SendAdmission.CONTEXT_PAUSED
             if (!enqueuePromptIfStreaming(text)) {
                 restoreComposerAfterRefusal(text)
                 return SendAdmission.REJECTED
@@ -4440,13 +4478,14 @@ class ChatViewModel(
         }
         val initialProvider = currentProvider
         if (initialProvider == null) {
+            if (background != null) return SendAdmission.REJECTED
             _error.value = "No provider configured"
             // The caller cleared the field; refusals owe the expanded text back.
             restoreComposerAfterRefusal(text)
             return SendAdmission.REJECTED
         }
         var provider: LLMProvider = initialProvider
-        val claimToken = Any()
+        val claimToken = background ?: Any()
         var sendEpoch = -1L
         // [R1-CHAT-01] The early idle read is advisory. A drain may have won
         // since then: claim BEFORE changing the route, history, draft or run state.
@@ -4469,25 +4508,26 @@ class ChatViewModel(
             streamingClaimEpoch = streamEpoch
             sendEpoch = streamingClaimEpoch
             // Only a send that actually won may spend the share arm.
-            if (_hasInjectedShareContent.value) _hasInjectedShareContent.value = false
+            if (background == null && _hasInjectedShareContent.value) _hasInjectedShareContent.value = false
             _isStreaming.value = true
         }
         if (!claimed) {
+            if (background != null) return SendAdmission.REJECTED
             // Keep attachments/edit/share staging intact; do not preempt the winner.
             restoreComposerAfterRefusal(text)
             return SendAdmission.REJECTED
         }
         AppLogger.info(TAG_STREAM, "send _isStreaming=true (sync, sid=$activeSessionId)")
         _error.value = null
-        val currentAttachments = _attachments.value
-        clearAttachments()
+        val currentAttachments = if (background == null) _attachments.value else backgroundAttachments
+        if (background == null) clearAttachments()
 
         // T187: when the user is editing a previous message, truncate the
         // conversation from that message (inclusive) before persisting the
         // edited text as a fresh user turn. Snapshot + clear the id here so
         // any error in the truncate path doesn't leave the composer stuck
         // in edit mode.
-        val editingId = _editingMessageId.value
+        val editingId = if (background == null) _editingMessageId.value else null
         if (editingId != null) {
             _editingMessageId.value = null
             // [T-edit-resend-attachment-loss-1008] The send consumes the edit
@@ -4550,6 +4590,7 @@ class ChatViewModel(
                 pasteStartIndex = pasteSplitInTrimmed,
             )
             val persistedUser = chatRepository.appendMessage(activeSessionId, "user", userPartsJson)
+            background?.persistedUser(persistedUser.id)
             sendUserPersisted = true
 
             // [feat/tool-loop-guard] A new user turn is a new chance: the session's loop ladders
@@ -4644,11 +4685,12 @@ class ChatViewModel(
                     return@synchronized
                 }
                 streamLaunched = true
-                streamJob = launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+                val streamContext = if (background == null) Dispatchers.IO else Dispatchers.IO + background
+                streamJob = launch(streamContext, start = CoroutineStart.LAZY) {
                     AppLogger.info(TAG_STREAM, "send streamJob ENTER sid=$activeSessionId")
                     try {
                         // Acquire concurrency slot (suspends if at max)
-                        SessionConcurrencyManager.acquireSlot(activeSessionId)
+                        val slotRunId = SessionConcurrencyManager.acquireSlot(activeSessionId)
                         AppLogger.debug(TAG_STREAM, "send streamJob slot acquired")
 
                         try {
@@ -4683,6 +4725,8 @@ class ChatViewModel(
                                 fallbackProviders = fallbackProviders,
                                 fallbackStrategy = activeFallbackStrategy,
                             )
+                            val pauseReason = (loopResult as? AgentLoopRunResult.ContextPaused)?.descriptor?.reason
+                            background?.finishTurn(if (pauseReason == null) null else _contextPause.value?.reason ?: pauseReason)
                             AppLogger.info(TAG_STREAM, "send runAgentLoop RETURN $loopResult")
                             // Drain any prompts the user queued while this loop was running.
                             // Skipped on cancel: cancelled job won't reach here.
@@ -4728,7 +4772,7 @@ class ChatViewModel(
                                     SessionActivityTracker.setInactive(activeSessionId, _canResume.value)
                                 }
                             }
-                            SessionConcurrencyManager.releaseSlot(activeSessionId)
+                            SessionConcurrencyManager.releaseSlot(activeSessionId, slotRunId)
                             AppLogger.info(TAG_STREAM, "send streamJob FINALLY exit")
                         }
                     } catch (e: CancellationException) {
@@ -4762,7 +4806,7 @@ class ChatViewModel(
                             // The user row/attachments are already durable. Resume
                             // must consume that row, never resend a restored draft.
                             _canResume.value = true
-                        } else {
+                        } else if (background == null) {
                             _attachments.value = (currentAttachments + _attachments.value).distinctBy { it.id }
                             requestComposerCommand(ComposerCommand.AppendText(text, separator = "\n\n", trailingSpace = false))
                         }
@@ -4781,7 +4825,7 @@ class ChatViewModel(
                     }
                 }
             }
-        }
+        }.also { job -> background?.attach(job) }
         return SendAdmission.STARTED
     }
 
@@ -4856,13 +4900,20 @@ class ChatViewModel(
         val pausedAtStop = _contextPause.value
         val preparingAtStop = pendingContextSend
         val contextOnlyStop = !_isStreaming.value && pausedAtStop != null
+        val stopPausedTurn = pausedAtStop != null || streamingClaimToken === pausedResumeClaimToken
         _contextPause.value = null
         pendingContextSend = null
-        if (pausedAtStop != null) _canResume.value = false
+        if (pausedAtStop != null) {
+            _canResume.value = false
+            DispatchTasks.cancelPaused(context, pausedAtStop.sessionId, pausedAtStop.runId)
+        }
         listOfNotNull(pausedAtStop, preparingAtStop).distinct().forEach { owned ->
-            viewModelScope.launch(Dispatchers.IO) {
-                chatRepository.execution?.clearPauseIfOwned(owned.sessionId, owned.runId, owned.logicalRoundId)
-                discardContextWorkingHistory(owned)
+            // Stop must survive immediate navigation away and VM teardown.
+            viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                    chatRepository.execution?.clearPauseIfOwned(owned.sessionId, owned.runId, owned.logicalRoundId)
+                    discardContextWorkingHistory(owned)
+                }
             }
         }
         if (contextOnlyStop) {
@@ -4959,7 +5010,7 @@ class ChatViewModel(
             // instead of leaving them stuck as dashed bubbles waiting for a manual
             // long-press retry.
             val pending = _promptQueue.value
-            if (pending.isNotEmpty()) {
+            if (pending.isNotEmpty() && !stopPausedTurn) {
                 AppLogger.info(TAG_STREAM, "cancel — ${pending.size} queued prompt(s) remain, restarting drain")
                 resumeQueueAfterCancel()
             }
@@ -4969,18 +5020,37 @@ class ChatViewModel(
     fun resume() {
         if (_isStreaming.value || !_canResume.value) return
         val contextPauseAtResume = _contextPause.value
-        // An unchanged failed projection is a read-only no-op: no budget,
-        // reminder, placeholder, queue claim or secondary model call.
-        if (contextPauseAtResume != null &&
-            contextPauseAtResume.conditionFingerprint == contextConditionFingerprint()
-        ) return
+        val automaticWake = pendingAutomaticRateWake
+        // Unchanged context failures remain read-only. A fresh run budget
+        // or an elapsed server deadline can unblock an identical request.
+        if (contextPauseAtResume != null) {
+            val reason = contextPauseAtResume.reason
+            if (!reason.canResumePause(System.currentTimeMillis()) {
+                    contextPauseAtResume.conditionFingerprint == contextConditionFingerprint()
+                }) return
+            if (reason.isRatePause()) {
+                if (!rateRestoreReady.value || _isCompacting.value || activeRateCooldown() != null) return
+                if (reason.startsWith(RATE_WAIT)) {
+                    consumeRateWake(contextPauseAtResume, automatic = false)
+                    return
+                }
+            }
+        }
         val provider = currentProvider ?: run {
             _error.value = "No provider configured"
             return
         }
-        val claimToken = Any()
+        var claimToken: Any = Any()
         var sendEpoch = -1L
         if (!claimStreamingSlot(_isStreaming) {
+                // The stream claim and the receipt transition belong to one winner.
+                contextPauseAtResume?.takeIf { it.sessionId == activeSessionId }?.let { pause ->
+                    DispatchTasks.resume(context, pause.sessionId, pause.runId)?.let { receipt ->
+                        claimToken = BackgroundDispatch(receipt.id) { status ->
+                            DispatchTasks.finish(context, id, status, userMessageId, runId, assistantMessageId, receipt.generation)
+                        }.apply { persistedUser(requireNotNull(receipt.userMessageId)) }
+                    }
+                }
                 streamingClaimToken = claimToken
                 streamEpoch++
                 streamingClaimEpoch = streamEpoch
@@ -4988,6 +5058,9 @@ class ChatViewModel(
                 _isStreaming.value = true
             }
         ) return
+        val background = claimToken as? BackgroundDispatch
+        pausedResumeClaimToken = claimToken.takeIf { contextPauseAtResume != null }
+        rateResumeClaimToken = claimToken.takeIf { contextPauseAtResume?.reason?.isRatePause() == true }
         if (contextPauseAtResume == null) _canResume.value = false
         _fallbackContinue.value = _fallbackContinue.value.clear()
         _error.value = null
@@ -5059,10 +5132,11 @@ class ChatViewModel(
                         return@synchronized
                     }
                     streamLaunched = true
-                    streamJob = launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+                    val streamContext = if (background == null) Dispatchers.IO else Dispatchers.IO + background
+                    streamJob = launch(streamContext, start = CoroutineStart.LAZY) {
                     AppLogger.info(TAG_STREAM, "resume streamJob ENTER sid=$activeSessionId")
                     try {
-                        SessionConcurrencyManager.acquireSlot(activeSessionId)
+                        val slotRunId = SessionConcurrencyManager.acquireSlot(activeSessionId)
                         AppLogger.debug(TAG_STREAM, "resume streamJob slot acquired")
 
                         try {
@@ -5143,6 +5217,16 @@ class ChatViewModel(
                                 } ?: com.rikkaminis.app.data.model.FallbackStrategy.default
                             }
                             val fallbackProviders = buildFallbackProviders(provider)
+                            if (automaticWake != null) {
+                                val admitted = withContext(Dispatchers.Main.immediate) {
+                                    automaticWake.admitAfterSlot(_contextPause.value, background, System.currentTimeMillis()) {
+                                        currentProvider === provider &&
+                                            automaticWake.matchesRoute(_activeEntryId.value, providerRepository.config.value) &&
+                                            _activeEntryId.value?.let(groupRouter::isUsable) == true
+                                    }
+                                }
+                                if (!admitted) return@launch
+                            }
                             AppLogger.info(TAG_STREAM, "resume runAgentLoop CALL")
                             val loopResult = runAgentLoop(
                                 provider = provider,
@@ -5150,8 +5234,14 @@ class ChatViewModel(
                                 fallbackProviders = fallbackProviders,
                                 fallbackStrategy = activeFallbackStrategy,
                             )
+                            val pauseReason = (loopResult as? AgentLoopRunResult.ContextPaused)?.descriptor?.reason
+                            background?.finishTurn(if (claimToken === rateResumeClaimToken) pauseReason?.afterRateResume() else pauseReason)
                             AppLogger.info(TAG_STREAM, "resume runAgentLoop RETURN $loopResult")
                             if (loopResult is AgentLoopRunResult.Completed) {
+                                synchronized(_isStreaming) {
+                                    if (pausedResumeClaimToken === claimToken) pausedResumeClaimToken = null
+                                    if (rateResumeClaimToken === claimToken) rateResumeClaimToken = null
+                                }
                                 drainQueuedPrompts(provider, systemPrompt, activeFallbackStrategy)
                             }
                             AppLogger.info(TAG_STREAM, "resume drainQueuedPrompts RETURN")
@@ -5191,21 +5281,22 @@ class ChatViewModel(
                                     SessionActivityTracker.setInactive(activeSessionId, _canResume.value)
                                 }
                             }
-                            SessionConcurrencyManager.releaseSlot(activeSessionId)
+                            SessionConcurrencyManager.releaseSlot(activeSessionId, slotRunId)
                             AppLogger.info(TAG_STREAM, "resume streamJob FINALLY exit")
                         }
                     } catch (e: CancellationException) {
                         AppLogger.info(TAG_STREAM, "resume streamJob CANCELLED waiting for slot")
                         Log.d(TAG, "Cancelled while waiting for concurrency slot (resume)")
-                    }
-                    // [T-android-stale-streamjob-clears-isstreaming] guard +
-                    // epoch gate (see runRerunStreamTail).
-                    synchronized(_isStreaming) {
-                        if (streamJob === coroutineContext[Job] && sendEpoch == streamingClaimEpoch && claimToken === streamingClaimToken) {
-                            AppLogger.info(TAG_STREAM, "resume _isStreaming=false (about to set)")
-                            _isStreaming.value = false
-                        } else {
-                            AppLogger.info(TAG_STREAM, "resume _isStreaming SKIPPED (stale job; sendEpoch=$sendEpoch claimEpoch=$streamingClaimEpoch claimSuperseded=${claimToken !== streamingClaimToken})")
+                    } finally {
+                        // [T-android-stale-streamjob-clears-isstreaming] guard +
+                        // epoch gate (see runRerunStreamTail).
+                        synchronized(_isStreaming) {
+                            if (streamJob === coroutineContext[Job] && sendEpoch == streamingClaimEpoch && claimToken === streamingClaimToken) {
+                                AppLogger.info(TAG_STREAM, "resume _isStreaming=false (about to set)")
+                                _isStreaming.value = false
+                            } else {
+                                AppLogger.info(TAG_STREAM, "resume _isStreaming SKIPPED (stale job; sendEpoch=$sendEpoch claimEpoch=$streamingClaimEpoch claimSuperseded=${claimToken !== streamingClaimToken})")
+                            }
                         }
                     }
                     AppLogger.info(TAG_STREAM, "resume streamJob EXIT")
@@ -5225,7 +5316,7 @@ class ChatViewModel(
                     }
                 }
             }
-        }
+        }.also { job -> background?.attach(job) }
     }
 
     override fun onCleared() {

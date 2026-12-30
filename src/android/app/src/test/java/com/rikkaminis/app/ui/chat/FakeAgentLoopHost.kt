@@ -79,12 +79,17 @@ internal class FakeAgentLoopHost(
 
     override var contextManagementPolicy = ContextManagementPolicy(true, true, true)
     override var isContextCompacting = false
+    var budgetNowMs: Long = 0
+    override fun budgetClockMs() = budgetNowMs
+    override var resumingPausedRun = false
+    override var pendingProviderWindow: Pair<String, Int>? = null
     override var pendingContextLogicalRoundId: String? = null
     var contextWindow = 200_000
     var awaitCompactAction: (() -> Unit)? = null
     var offloadAction: (() -> Unit)? = null
     var compactAction: (() -> Unit)? = null
     var trimAction: (() -> Unit)? = null
+    var rejectAssistantInsert = false
     var pauseFailure: Exception? = null
     var dispatchFailure: Exception? = null
     var modelProjection: ((List<LLMMessage>) -> List<LLMMessage>)? = null
@@ -287,6 +292,7 @@ internal class FakeAgentLoopHost(
             record("persistAssistantTurn(skipped: empty parts)")
             return null
         }
+        if (rejectAssistantInsert) return null
         val dbId = "db-${++dbCounter}"
         persistedTurns.add(PersistedTurn(dbId, parts.map { it.kindLabel() }, usage, reasoningContent, modelId, entryId))
         persistedReplays.add(dbId to anthropicReplay)
@@ -391,29 +397,12 @@ internal class FakeAgentLoopHost(
         finishedAssistantId: String,
         finishedAccumulatedText: String,
         finishedAllToolBlocks: List<AssistantBlock>,
-    ): InjectedTurn? = null
+    ): InjectedTurn? {
+        record("injectQueuedPromptsAsNewTurn")
+        return null
+    }
     override suspend fun drainQueuedPrompts(): String? = null
     override fun onQueueStatus(waitingAhead: Int) { record("onQueueStatus($waitingAhead)") }
-
-    // ── finalize paths ──
-    override fun finalizeAtTurnLimit(
-        assistantId: String,
-        text: String,
-        blocks: List<AssistantBlock>,
-        maxTurnsThisRun: Int,
-    ) {
-        record("finalizeAtTurnLimit(maxTurns=$maxTurnsThisRun)")
-    }
-    override fun finalizeBudgetStop(
-        assistantId: String,
-        text: String,
-        blocks: List<AssistantBlock>,
-        reason: String,
-        maxProviderAttemptsThisRun: Int,
-        maxTurnsThisRun: Int,
-    ) {
-        record("finalizeBudgetStop(reason=$reason)")
-    }
 
     // ── observable state setters ──
     override fun setAutoRetry(attempt: Int, countdownSec: Int) {
@@ -469,7 +458,7 @@ internal class FakeAgentLoopHost(
     override val autoRetryAttempt: Int = 0
     override val autoRetryCountdown: Int = 0
     override val activeEntryId: String? = null
-    override val promptQueueDepth: Int = 0
+    override var promptQueueDepth: Int = 0
     override val activeConfigModelEntries: List<ModelEntry> get() = configEntries
     override fun providerInstanceLabel(instanceId: String): String? = "label-$instanceId"
 

@@ -32,6 +32,8 @@ internal interface AgentLoopHost {
     val contextManagementPolicy: ContextManagementPolicy get() = ContextManagementPolicy.current()
     val isContextCompacting: Boolean get() = false
     suspend fun awaitContextCompaction(): Boolean = true
+    fun budgetClockMs(): Long = android.os.SystemClock.elapsedRealtime()
+    val resumingPausedRun: Boolean get() = false
     val pendingContextLogicalRoundId: String? get() = null
     val pendingContextContinuationTail: String? get() = null
     /** A previously reported window belongs only to its original provider route. */
@@ -232,32 +234,6 @@ internal interface AgentLoopHost {
         finishedAllToolBlocks: List<AssistantBlock>,
     ): InjectedTurn?
     suspend fun drainQueuedPrompts(): String?
-    fun finalizeAtTurnLimit(
-        assistantId: String,
-        text: String,
-        blocks: List<AssistantBlock>,
-        /** [fix/runtime-limits-audit] The turn ceiling THIS run used (snapshot at runAgentLoop entry) — the banner quotes it so a mid-run settings change can't make the number lie. */
-        maxTurnsThisRun: Int,
-    )
-
-    /**
-     * [fix/budget-stop-silent-exit] Finalize a run interrupted by an execution
-     * budget stop (provider-attempt limit / turn limit / deadline). Same shape
-     * as [finalizeAtTurnLimit] — keep accumulated content, drop streaming
-     * state, attach an inline banner, mark resumable — but with a distinct
-     * message so the user can tell "ran out of runway" from "hit the 200-turn
-     * ceiling". [reason] is the t7BudgetStopReason string (e.g.
-     * "provider_attempt_limit").
-     */
-    fun finalizeBudgetStop(
-        assistantId: String,
-        text: String,
-        blocks: List<AssistantBlock>,
-        reason: String,
-        /** [fix/runtime-limits-audit] This run's budget limits (snapshot at run entry) — banners quote them, not live re-reads. */
-        maxProviderAttemptsThisRun: Int = com.rikkaminis.app.data.AgentRuntimeLimitsPrefs.maxProviderAttempts(),
-        maxTurnsThisRun: Int = com.rikkaminis.app.data.AgentRuntimeLimitsPrefs.maxTurns(),
-    )
 
     /**
      * [feat/provider-exec-concurrency] Queue-position observability hook.

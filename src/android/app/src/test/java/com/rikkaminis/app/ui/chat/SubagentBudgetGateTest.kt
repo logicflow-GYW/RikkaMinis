@@ -137,7 +137,7 @@ class SubagentBudgetGateTest {
         assertTrue("the wait must be written so its cancellation is handled", waitAt > 0)
         val nonCancelAt = body.indexOf("withContext(NonCancellable)", waitAt)
         assertTrue("cancelling the child must not itself be cancelled", nonCancelAt > waitAt)
-        val cancelAt = body.indexOf("vm.cancelStream()", nonCancelAt)
+        val cancelAt = body.indexOf("vm.cancelDispatchIfOwned(dispatch.id)", nonCancelAt)
         assertTrue("a cancelled caller must stop the turn it started", cancelAt > nonCancelAt)
         val rethrowAt = body.indexOf("throw ce", cancelAt)
         assertTrue("the stop must still reach the caller as a stop", rethrowAt > cancelAt)

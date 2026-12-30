@@ -4,6 +4,8 @@ import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -24,8 +26,7 @@ import kotlin.coroutines.resume
  * - release / cancel 幂等，重复调用不释放他人的槽位；
  * - FIFO waiter 严格按序提升。
  *
- * 对外 API（acquireSlot / releaseSlot / runningSessions / suspendedSessions /
- * isSuspended / MAX_CONCURRENT）签名与语义保持兼容；`runningSessions` /
+ * 生产调用在释放时交回 acquireSlot 返回的 runId。`runningSessions` /
  * `suspendedSessions` 仍按 sessionId 聚合展示（同 session 多 run 时 Set/List
  * 去重是展示层行为，不影响内部按 runId 的精确并发控制）。
  */
@@ -44,6 +45,48 @@ object SessionConcurrencyManager {
     // 延迟到首次访问（Prime 已跑后）构造，容量从配置读；运行期不再重建。
     private val controller: SessionSlotController by lazy {
         SessionSlotController(maxConcurrent = maxConcurrent)
+    }
+
+    val effectiveMax: Int get() = controller.maxConcurrent
+
+    /** One snapshot for native CLI callers that also hold a shell worker. */
+    internal fun saturatedParent(sessionId: String): Boolean = synchronized(this) {
+        activeRunIdsBySession[sessionId]?.isNotEmpty() == true &&
+            controller.snapshot().activeCount >= controller.maxConcurrent
+    }
+
+    /**
+     * spawn_agent is a sequential tool. While its parent is blocked on the child
+     * it cannot run model work, so it must not hold the last runnable slot.
+     * The parent re-enters through normal FIFO admission, including memory checks.
+     * The parent reuses its exact run id. Removing it from the active set
+     * during the wait makes an outer finally after cancellation a no-op, even
+     * if a foreground replacement is already running in the same session.
+     */
+    internal suspend fun <T> awaitingChild(sessionId: String, block: suspend () -> T): T {
+        val context = currentCoroutineContext()
+        val (runId, promotion) = synchronized(this) {
+            context.ensureActive()
+            val id = activeRunIdsBySession[sessionId]?.singleOrNull()
+                ?: error("No exclusive parent slot available")
+            check(controller.isActive(id)) { "Parent slot is no longer active" }
+            id to dropActiveLocked(sessionId, id)
+        }
+        finishPromotion(promotion)
+        try {
+            context.ensureActive()
+            return block()
+        } finally {
+            context.ensureActive()
+            // Never continue a parent without its slot if admission itself fails.
+            try {
+                acquireRun(sessionId, runId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                throw CancellationException("Cannot restore the parent session slot").apply { initCause(e) }
+            }
+        }
     }
 
     private val _runningSessions = MutableStateFlow<Set<String>>(emptySet())
@@ -85,7 +128,13 @@ object SessionConcurrencyManager {
      * 扩散的目的不是拒绝准入（那会饿死重任务），而是给内存恢复争取时间——
      * 在大量 shell/WebView 线程堆积时避免新的 agent loop 立即把 RSS 推向硬门槛。
      */
-    suspend fun acquireSlot(sessionId: String) {
+    suspend fun acquireSlot(sessionId: String): String {
+        val runId = controller.newRunId()
+        acquireRun(sessionId, runId)
+        return runId
+    }
+
+    private suspend fun acquireRun(sessionId: String, runId: String) {
         // 准入用瞬时纯分级（确定、可预期）：带滞回的状态机 [MemoryPressureGate.level]
         // 需要持续采样才能攒满置信拍，准入是一次性调用，用它只会恒返回 NORMAL。
         // [LOOP-1030 R1-g] 影子机与准入共用同一条读数：准入读数是亚秒突发的唯一
@@ -102,7 +151,7 @@ object SessionConcurrencyManager {
             delay(500L)
         }
 
-        val runId = controller.newRunId()
+        currentCoroutineContext().ensureActive()
         val queuedForLog = BooleanArray(1)
         val outcome: SessionSlotController.AcquireOutcome = synchronized(this) {
             val r = controller.acquire(runId)
@@ -216,42 +265,33 @@ object SessionConcurrencyManager {
      * promote，它内部的 `toResume?.resume(Unit)` 因此落在持锁线程上——注释与实现相反）。
      */
     private fun releasePromotedAfterCancel(runId: String, sessionId: String) {
-        val promotion = synchronized(this) {
-            val stack = activeRunIdsBySession[sessionId] ?: return@synchronized Promotion.NONE
-            // 从未被提升（仍在排队）：排队清理路径已覆盖，不能重复释放。
-            if (!stack.remove(runId)) return@synchronized Promotion.NONE
-            pending.remove(runId)
-            if (stack.isEmpty()) {
-                activeRunIdsBySession.remove(sessionId)
-                _runningSessions.value = _runningSessions.value - sessionId
-            }
-            val promoted = controller.release(runId)
-            if (promoted != null) promoteLocked(promoted) else Promotion.NONE
-        }
+        val promotion = synchronized(this) { dropActiveLocked(sessionId, runId) }
         finishPromotion(promotion)
     }
 
-    /**
-     * 释放该 session 最近获得的 active 槽位；无 active 槽位时 no-op（幂等）。
-     * 释放后若等待队列非空，队首 waiter 被提升并恢复。
-     *
-     * [audit-1018 ISSUE-10] 临界区只覆盖状态迁移（本函数不再是 @Synchronized 方法），
-     * 被提升 waiter 的 resume 由 [finishPromotion] 在锁外执行。
-     */
+    /** Caller holds the manager lock. Resume a promoted waiter only after leaving the lock. */
+    private fun dropActiveLocked(sessionId: String, runId: String): Promotion {
+        val stack = activeRunIdsBySession[sessionId] ?: return Promotion.NONE
+        if (!stack.remove(runId)) return Promotion.NONE
+        pending.remove(runId)
+        if (stack.isEmpty()) {
+            activeRunIdsBySession.remove(sessionId)
+            _runningSessions.value = _runningSessions.value - sessionId
+        }
+        return controller.release(runId)?.let { promoteLocked(it) } ?: Promotion.NONE
+    }
+
+    /** Every stream returns its own id, including the cancellation path after a child wait. */
+    fun releaseSlot(sessionId: String, runId: String) {
+        val promotion = synchronized(this) { dropActiveLocked(sessionId, runId) }
+        finishPromotion(promotion)
+    }
+
+    /** Compatibility for standalone controller callers without a stream owner. */
     fun releaseSlot(sessionId: String) {
         val promotion = synchronized(this) {
-            val stack = activeRunIdsBySession[sessionId] ?: return@synchronized Promotion.NONE
-            val runId = stack.removeLastOrNull() ?: return@synchronized Promotion.NONE
-            // [fix/audit-b19 / T8-L1] Only drop the session from the running set
-            // when its last active run goes away. The old unconditional removal
-            // made a session with two concurrent runs look idle after one of them
-            // finished (occupancy() is read by RuntimeLimitsScreen).
-            if (stack.isEmpty()) {
-                activeRunIdsBySession.remove(sessionId)
-                _runningSessions.value = _runningSessions.value - sessionId
-            }
-            val promoted = controller.release(runId)
-            if (promoted != null) promoteLocked(promoted) else Promotion.NONE
+            val id = activeRunIdsBySession[sessionId]?.lastOrNull() ?: return@synchronized Promotion.NONE
+            dropActiveLocked(sessionId, id)
         }
         finishPromotion(promotion)
     }

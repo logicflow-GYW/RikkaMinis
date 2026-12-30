@@ -72,7 +72,7 @@ cross-boundary rule are in [protocol invariants](docs/stability/protocol-invaria
 
 ### App changes
 
-- **Complete local backup and restore.** Settings → Storage → Backup & Restore
+- **Local backup and restore.** Settings → Storage → Backup & Restore
   exports a portable JSON file and imports it on another installation. It
   covers provider/model configuration and groups, optional API keys,
   environment variables, app/agent/chat defaults, Soul, complete skills
@@ -85,21 +85,25 @@ cross-boundary rule are in [protocol invariants](docs/stability/protocol-invaria
   HTTP is limited to loopback and supported private IPv4 literals. Transfers
   can continue after leaving the settings screen, but not after the app process
   is killed. Long tasks notify on completion and are guarded against duplicate runs.
-- **Daily automatic backup.** Backups can run on their own (Settings → Storage
-  → Backup & Restore; off by default): on the first foreground transition of
-  each calendar day the app packages its **capability assets** (config,
-  providers, thinking rules, skills, environment variables, MCP) plus its
-  **output assets** (`shared/` artifacts, persistent memory), keeps the newest 7
-  copies locally, and — when WebDAV is configured
-  — pushes them to a dedicated `auto/` folder (also rotated to 7, manageable
-  from another device's own auto-backup section: restore / fetch / delete).
-  Chat transcripts are **excluded**: they are process byproduct and only ride
-  along in a manual export. Automatic backups **exclude secrets by default**
-  (`includeSecrets = false`, product decision 2026-10-13): an unattended push to
-  WebDAV carries no plaintext API keys, OAuth tokens, or environment-variable
-  values. After restoring on a new device, fill in any missing credentials
-  (or export a separate copy with "include secrets" selected).
-  [fix/sweep1014-debug-backup D3]
+- **Manual backup report.** When a configuration backup includes chats, it
+  saves at most the latest 200 messages per session and 4,000 characters
+  per plain text segment. Model request logs have separate limits of 256
+  events per session and 4,096 per backup.
+  After a local export or WebDAV upload with omissions, check Backup & Restore
+  for missing messages, shortened text, read errors and incomplete round
+  records by session.
+- **Daily automatic backup.** Off by default. When enabled, the app checks
+  on its first foreground visit each day and backs up configuration, skills,
+  `shared/` artifacts, persistent memory and other assets. The app keeps the
+  latest **3 copies** locally and another **3** in the WebDAV `auto/` folder
+  if configured. Automatic backups exclude chat history and omit API keys,
+  OAuth tokens and environment variable values by default. Re-enter missing
+  credentials after restoring on another device.
+- **External mirror.** On by default. With storage access, the app maintains
+  a mirror under `Download/RikkaMinis/backup/` and keeps the latest **7**
+  automatic snapshots in its `auto/` folder. Turning the mirror off stops
+  future external writes and rotation. Existing files stay in place, and
+  local and WebDAV backups keep their own settings.
 - **Environment-variable groups.** Settings → Environment Variables lets you
   file variables under custom group labels: the list renders as sections
   (ungrouped last) instead of one long flat list, and groups travel through
@@ -146,15 +150,13 @@ cross-boundary rule are in [protocol invariants](docs/stability/protocol-invaria
 - **Settings consistency fixes.** Restored preferences refresh the live
   settings UI, and previously disconnected/missing settings keys are now
   registered and included in backups.
-- **Sub-agent dispatch is OFF by default.** The agent can spawn independent
-  sub-agents via the `spawn_agent` tool and dispatch work to other chat
-  sessions via `minis-sessions-cli send` — but that is a side-effectful
-  capability (opens new sessions, burns tokens, runs long-lived work), so it
-  is disabled by default behind a switch in Settings → Agent Runtime
-  ("Sub-agent dispatch"). When OFF, `spawn_agent` never enters the tool
-  schema and `minis-sessions-cli send` answers with an explicit rejection;
-  when ON, both work, and the sub-agent's own tool set is filtered so it
-  cannot spawn again (recursion is structurally impossible).
+- **Sub-agent dispatch is on by default.** A previous choice to turn it off
+  is preserved. To disable it, go to Settings → Agent Runtime → Runtime Limits
+  → Sub-agent dispatch. This removes `spawn_agent` from the tool list and
+  makes `minis-sessions-cli send` return `SUBAGENT_DISABLED`. Dispatch can
+  create sessions, use tokens and run tools. Sessions cannot dispatch to
+  themselves. An active child task linked to a parent session cannot
+  dispatch another task.
 - **Long-conversation auto-summary compaction.** When a conversation is
   nearing its context cap mid-answer, the agent loop first tries to fold the
   oldest turns into a `<context-summary>` via the context compactor (instead
@@ -172,6 +174,74 @@ cross-boundary rule are in [protocol invariants](docs/stability/protocol-invaria
 human–AI closed loop: you (decide/verify) + AI agent (execute/iterate) +
 external platforms (compile/release/persist), cycling until convergence.
 See [docs/DEVELOPMENT_LIFECYCLE.md](docs/DEVELOPMENT_LIFECYCLE.md).
+
+### Find messages and resume tasks
+
+Open the chat history drawer. The top right has two shortcuts.
+
+- **Search messages** filters saved user and assistant text by chat, sender
+  and local date. Separate keywords with spaces. Each match contains all of
+  them, with `%` and `_` treated literally. Tap a result to jump to the
+  highlighted message. `minis-sessions-cli search` uses the same text
+  matching rules.
+- **Tasks** groups subtasks by parent chat. Filter by Running, Queued,
+  Paused or History. Tap a completed task to find its reply. The stop
+  button only cancels a run still owned by that dispatch.
+
+Under Tasks → **Templates and artifacts**, choose a saved chat. Record
+inputs, expected outputs and stop conditions for each step from investigation
+through delivery. Save a template to reuse the goal, required executor and
+step instructions across chats. Results stay on this device, separate for
+each chat. Enter the repository, target commit and evidence to mark a step
+verified. Changing the repository or commit flags it for review. Add artifact
+locations, next steps and actions to avoid repeating. Tap **Copy handoff**,
+review the notes and pass them on. The recipient checks the required
+executor. Templates do not invoke models or transfer files. Use `shared/`
+for files another chat needs. Configuration backups exclude notes and templates.
+Deleting a chat removes its notes and keeps the reusable templates.
+
+Open **Token Usage** in the chat menu to see total rounds for this session,
+remaining turns, model attempts, tool calls and time for this run, and the
+number of active and queued sessions. Retries and fallbacks within a round
+use additional attempts but count as a single round. Each child chat has
+its own totals. Remaining provider quota is unknown.
+
+- **Budget limit.** The task pauses and later inputs stay queued. Check
+  progress and resume in the original chat with a fresh budget. For a
+  context pause, first adjust the model, window or context.
+- **Temporary rate limit.** Chats using the same model entry share a cooldown.
+  The app can schedule one resume attempt if the server specifies a wait of
+  up to 24 hours, the request has produced no output or tool activity and
+  no fallback is available. It rechecks the model and context before resuming.
+  Stopping the task cancels the wakeup. Scheduled runs, uncertain tool
+  outcomes, exhausted quota and another rate limit on resume require
+  manual attention. After a process restart,
+  reopen the chat to check the saved pause.
+
+Run these read-only queries in the app shell with the relevant session ID
+and dispatch ID.
+
+```sh
+minis-sessions-cli rounds --id "$SESSION_ID" -q --compact
+minis-sessions-cli status --id "$DISPATCH_ID" -q --compact
+```
+
+- In a chat, `rounds` defaults to the calling session. If
+  `coverage_complete=false`, `recorded_rounds` counts only known rounds
+  and is `null` if none are recorded.
+- `spawn_agent` yields the parent session slot while waiting. When the
+  parent holds a slot and all slots are busy, `send --wait` can return
+  asynchronously with `wait_deferred=true`. A busy target chat or one with
+  an edit, draft or staged attachments rejects background sends.
+- `Running` means the request was accepted. After a timeout the task may
+  still finish. Check `status` using the original `dispatch_id` (in
+  `data.detail.dispatch_id` on timeout), then use `assistant_message_id`
+  to identify the reply on completion. For `Paused`, open the original chat
+  to check progress. Use the same ID after resuming. In a chat you can
+  check its own receipts and those of direct subtasks. The app keeps up
+  to 64 recent records plus a resumable pause receipt per chat. Running
+  and timed-out dispatches become `Unknown` on process restart. Check
+  the chat and any external changes before dispatching again.
 
 ### Build and release changes
 
@@ -195,9 +265,8 @@ See [docs/DEVELOPMENT_LIFECYCLE.md](docs/DEVELOPMENT_LIFECYCLE.md).
   counts and links to actual runs. Four families:
   - **Data and resource contracts** — four-way field sync (data-class fields must
     be synced across Model → Entity → toSnapshot → toProviderConfig, or fields
-    silently evaporate), i18n orphan keys (the key set across the 8 `strings`
-    files must match code references), backup streaming export, Room migration
-    shape;
+    silently evaporate), missing default strings, translation coverage
+    warnings, backup streaming export and Room migrations.
   - **Structural guards** — enum-parse safety (no bare `valueOf`), provider
     process boundary (the app process must never call provider network entry
     points directly — only `:modelservice` owns them), wiring gates (log
@@ -356,12 +425,13 @@ This fork adds no tracking, and upstream ships none. Specifically:
   `127.0.0.1:5321` exists for development, gated behind `BuildConfig.DEBUG` and
   compiled out of the release APK published here.
 
-Network traffic goes to the model providers you configure, using your own API
-keys, plus the endpoints you explicitly ask the agent to visit. Local backup
-files never leave the device unless you share or copy them yourself. If you
-choose "include secrets", the JSON contains API keys and environment-variable
-values in recoverable form; store that file like a password. MCP OAuth tokens
-and client secrets are excluded even from secret-inclusive backups.
+Model requests go to the providers you configure. The agent can also reach
+endpoints you specify. When you configure WebDAV, manual uploads and enabled
+automatic backups send files to that server. The external mirror lives in
+shared storage where other apps with access can read it. If you choose
+"include secrets", the exported JSON contains recoverable API keys and
+environment variable values. Protect that file like a password. Even these
+backups exclude MCP OAuth tokens and client secrets.
 
 The app requests broad permissions (storage, contacts, calendar, microphone,
 location, accessibility) because they back agent tools. They are requested at

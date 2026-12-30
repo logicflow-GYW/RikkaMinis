@@ -36,6 +36,8 @@ internal object SessionsOptions {
     private val VALUES: Map<String, Set<String>> = mapOf(
         "candidates" to setOf("limit", "cursor"),
         "delete" to setOf("ids"),
+        "rounds" to setOf("id"),
+        "status" to setOf("id"),
         "list" to setOf("keywords", "ids", "start", "end", "limit"),
         "search" to setOf("keywords", "ids", "start", "end", "limit"),
         "messages" to setOf("id", "offset", "limit", "start", "end"),
@@ -48,6 +50,8 @@ internal object SessionsOptions {
     private val SWITCHES: Map<String, Set<String>> = mapOf(
         "candidates" to emptySet(),
         "delete" to setOf("dry-run"),
+        "rounds" to emptySet(),
+        "status" to emptySet(),
         "list" to emptySet(),
         "search" to emptySet(),
         "messages" to setOf("full"),

@@ -214,6 +214,7 @@ fun ChatScreen(
     /** Open another conversation from the chat-history drawer. The caller
      *  navigates to that chat (same funnel as the session list's onSessionClick). */
     onOpenSession: (String) -> Unit = {},
+    onOpenMessage: (String, String) -> Unit = { id, _ -> onOpenSession(id) },
     /** Open Settings from the chat-history drawer footer. */
     onOpenSettings: () -> Unit = {},
 ) {
@@ -501,7 +502,7 @@ fun ChatScreen(
     // (rendered before the content lambda) can write pendingFocusId and
     // trigger a scroll + highlight without needing a separate channel.
     // Semantics mirror iOS ChatView.focusMessageId nav param.
-    var pendingFocusId by remember(sessionId, focusMessageId) {
+    var pendingFocusId by rememberSaveable(sessionId, focusMessageId) {
         mutableStateOf(focusMessageId?.takeIf { it.isNotBlank() })
     }
     var highlightedMessageId by remember(sessionId) { mutableStateOf<String?>(null) }
@@ -2197,6 +2198,17 @@ fun ChatScreen(
             ChatHistoryDrawer(
                 chatRepository = chatRepository,
                 currentSessionId = viewModel.currentSessionId,
+                onMessageClick = { id, messageId ->
+                    historyDrawerScope.launch {
+                        historyDrawerState.close()
+                        if (id == viewModel.currentSessionId) {
+                            openCatchUpUserEngaged = true
+                            pendingFocusId = messageId
+                        } else {
+                            onOpenMessage(id, messageId)
+                        }
+                    }
+                },
                 draft = draftSnapshot
                     ?.takeIf { it.text.isNotBlank() && it.id != sessionId },
                 onOpenDraft = {
@@ -3579,8 +3591,9 @@ fun ChatScreen(
                 // config change or back-from-terminal recomposition does not
                 // re-yank a user who has since scrolled elsewhere.
                 LaunchedEffect(pendingFocusId, flatItems, window) {
-                    val target = pendingFocusId ?: return@LaunchedEffect
+                    val requestedId = pendingFocusId ?: return@LaunchedEffect
                     if (flatItems.isEmpty() || messages.isEmpty()) return@LaunchedEffect
+                    val target = focusBubbleId(requestedId, viewModel.liveRowIdsSnapshot())
                     val idx = focusRowIndex(flatItems, target)
                     if (idx < 0 || focusTailSize(messages, target) == null) {
                         if (viewModel.ensureFocusInWindow(target)) return@LaunchedEffect
@@ -4290,6 +4303,11 @@ fun ChatScreen(
                     }
                     if (contextPause != null && !isStreaming) {
                         item(key = "__context_pause__", contentType = "context_pause") {
+                            val reason = contextPause?.reason ?: return@item
+                            if (reason.isRatePause() || reason.startsWith(RUN_BUDGET)) {
+                                RunPauseCard(viewModel, reason) { showModelPicker = true }
+                                return@item
+                            }
                             androidx.compose.material3.Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
                                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Text(stringResource(R.string.context_pause_title), style = MaterialTheme.typography.titleSmall)

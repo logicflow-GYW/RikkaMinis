@@ -1,5 +1,6 @@
 package com.rikkaminis.app.ui.settings
 
+import com.rikkaminis.app.backup.BackupExportReport
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -160,6 +161,23 @@ class BackupTaskOwnerTest {
             assertTrue(second.owner.release(request.token))
             second.leave()
         } finally { first.owner.release(token) }
+    }
+
+    @Test fun manualBackupReportSurvivesReleaseAndDismissalCannotClearADifferentReport() {
+        val owner = BackupTaskOwner()
+        val token = requireNotNull(owner.claim())
+        val first = BackupExportReport(1, 0, 0, emptyList())
+        owner.publishReport(first)
+        owner.release(token)
+        assertSame(first, owner.exportReport.value)
+        val second = first.copy(readFailures = 2)
+        owner.publishReport(second)
+        owner.dismissReport(first)
+        assertSame(second, owner.exportReport.value)
+        owner.dismissReport(second)
+        assertNull(owner.exportReport.value)
+        owner.publishReport(first.copy(readFailures = 0))
+        assertNull(owner.exportReport.value)
     }
 
     @Test fun cancelledPickerDoesNotLeaveOrInventAClaim() {

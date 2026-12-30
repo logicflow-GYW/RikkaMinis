@@ -29,22 +29,31 @@ class ChatExecutionRepository(private val dao: ChatExecutionDao) {
         dao.insertDispatch(ModelDispatchEntity(sessionId, attemptId, logicalRoundId, runId, purpose, modelId, dispatchedAt))
     }
 
-    suspend fun stats(sessionId: String): ModelInteractionStats {
-        val coverage = dao.coverage(sessionId)
-        return ModelInteractionStats(dao.roundCount(sessionId), coverage?.complete == true, coverage?.reason ?: if (coverage == null) "unrecorded_history" else null)
-    }
+    suspend fun statsIfPresent(sessionId: String): ModelInteractionStats? =
+        dao.sessionRounds(sessionId)?.let { (count, coverage) -> interactionStats(count, coverage) }
+
+    suspend fun stats(sessionId: String): ModelInteractionStats =
+        statsIfPresent(sessionId) ?: interactionStats(0L, null)
+
+    private fun interactionStats(count: Long, coverage: SessionExecutionCoverageEntity?) =
+        ModelInteractionStats(count, coverage?.complete == true, coverage?.reason ?: if (coverage == null) "unrecorded_history" else null)
+
+    fun observeTokenUsages(sessionId: String): Flow<List<String>> = dao.observeTokenUsages(sessionId)
 
     fun observeStats(sessionId: String): Flow<ModelInteractionStats> =
         combine(dao.observeRoundCount(sessionId), dao.observeCoverage(sessionId)) { count, coverage ->
-            ModelInteractionStats(count, coverage?.complete == true, coverage?.reason ?: if (coverage == null) "unrecorded_history" else null)
+            interactionStats(count, coverage)
         }.distinctUntilChanged()
 
     suspend fun pause(sessionId: String): ContextPauseEntity? = dao.pause(sessionId)
     fun observePause(sessionId: String): Flow<ContextPauseEntity?> = dao.observePause(sessionId)
     suspend fun savePause(pause: ContextPauseEntity) = dao.putPause(pause)
+    suspend fun replacePauseIfCurrent(expected: ContextPauseEntity, updated: ContextPauseEntity): Boolean =
+        dao.replacePauseIfCurrent(expected, updated)
     suspend fun clearPause(sessionId: String) = dao.clearPause(sessionId)
     suspend fun clearPauseIfOwned(sessionId: String, runId: String, logicalRoundId: String): Boolean =
         dao.clearPauseIfOwned(sessionId, runId, logicalRoundId) > 0
+    fun observeTaskPauses() = dao.observeTaskPauses()
     suspend fun pausedSessionIds(): Set<String> = dao.pausedSessionIds().toSet()
     suspend fun resetSession(sessionId: String) = dao.resetSession(sessionId)
     suspend fun clearConversationContents(sessionId: String) = dao.clearConversationContents(sessionId)

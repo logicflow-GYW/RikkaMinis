@@ -220,32 +220,8 @@ internal fun unescapePartialJsonString(s: String): String =
 
 // ── Message text sanitizers ────────────────────────────────────────────────
 
-/** Regex matching `<system-reminder>…</system-reminder>` blocks (DOTALL). */
-internal val systemReminderRegex: Regex =
-    Regex("\\s*<system-reminder>.*?</system-reminder>\\s*", RegexOption.DOT_MATCHES_ALL)
-
-/**
- * (was ChatViewModel.stripSystemReminders)
- * Remove `<system-reminder>…</system-reminder>` blocks from display text.
- * No-op when the text contains no `<system-reminder>` tag.
- */
 internal fun stripSystemReminders(text: String): String =
-    if (!text.contains("<system-reminder>")) text
-    else systemReminderRegex.replace(text, "")
+    com.rikkaminis.app.data.MessageDisplayText.stripSystemReminders(text)
 
-/**
- * (was ChatViewModel.stripAttachedFilesXml)
- * Remove `<user-attached-files>…</user-attached-files>` XML inventory from
- * display text. No-op when the tag is absent.
- */
-internal fun stripAttachedFilesXml(text: String): String {
-    val startIdx = text.indexOf("<user-attached-files>")
-    if (startIdx < 0) return text
-    val endTag = "</user-attached-files>"
-    val endIdx = text.indexOf(endTag, startIdx)
-    return if (endIdx >= 0) {
-        text.substring(0, startIdx) + text.substring(endIdx + endTag.length)
-    } else {
-        text.substring(0, startIdx)
-    }
-}
+internal fun stripAttachedFilesXml(text: String): String =
+    com.rikkaminis.app.data.MessageDisplayText.stripAttachedFilesXml(text)

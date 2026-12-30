@@ -169,7 +169,7 @@ class AgentLoopBudgetStopExitTest {
             loops += Triple(i + 1, end, m.groupValues[1].ifEmpty { null })
         }
 
-        val assignRe = Regex("""t7BudgetStopReason\s*=\s*"""")
+        val assignRe = Regex("""\bt7BudgetStopReason\s*=(?!=)\s*(?!null\b)\S""")
         val breakRe = Regex("""^\s*(break|break@\w+)\s*$""")
         val findings = mutableListOf<Finding>()
 

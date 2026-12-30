@@ -5,6 +5,11 @@ import androidx.core.content.FileProvider
 import com.rikkaminis.app.MinisApp
 import com.rikkaminis.app.data.model.ThinkingLevel
 import com.rikkaminis.app.service.SessionBadgeStore
+import com.rikkaminis.app.service.DispatchTasks
+import com.rikkaminis.app.ui.chat.BackgroundDispatch
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.first
 import com.rikkaminis.app.ui.chat.ChatViewModelStore
 import com.rikkaminis.app.ui.chat.InputAttachment
@@ -29,13 +34,9 @@ internal object ChatMutationMethods {
     /**
      * [T-android-ui-prompt-rpc] Send a prompt through the ON-SCREEN chat's own
      * UI ChatViewModel (the one ChatScreen is composed with, cached in
-     * [com.rikkaminis.app.ui.chat.ChatViewModelStore]) — unlike [prompt], which
-     * drives a separate headless VM whose streaming side-channel the visible
-     * ChatScreen never observes. This is the only way an e2e harness can
-     * exercise the LIVE streaming render pipeline (frozen/live flatten,
-     * StreamPerf, markdown caches, breaker degrade): the stream must originate
-     * from the VM the screen is collecting. Returns immediately; observe the
-     * turn via chat.session.status / [StreamPerf] log lines.
+     * [com.rikkaminis.app.ui.chat.ChatViewModelStore]). This explicit UI test
+     * entry keeps foreground send/preemption semantics. [prompt] shares that VM
+     * but uses an isolated background input and receipt instead.
      */
     suspend fun uiPrompt(context: Context, params: JSONObject): JSONObject {
         val text = params.optString("prompt", "").ifEmpty {
@@ -97,66 +98,112 @@ internal object ChatMutationMethods {
             vm.contextPause.value?.let { pause ->
                 put("status", "Paused")
                 put("pauseReason", pause.reason)
-                put("requiresUserAction", true)
+                put("requiresUserAction", pauseRequiresAction(pause.reason))
             }
         }
     }
 
-    suspend fun prompt(context: Context, params: JSONObject): JSONObject {
+    suspend fun prompt(
+        context: Context, params: JSONObject,
+        // Internal callback only. Reserve the dispatch before the scheduler
+        // creates its session and commits its own running marker.
+        prepareScheduled: (suspend (java.util.UUID) -> Boolean)? = null,
+    ): JSONObject {
         val text = params.optString("prompt", "").ifEmpty {
             throw RPCException(-32602, "Missing 'prompt' param")
         }
         val app = app(context)
+        // Never associate a receipt with a transient drawer key. A promoted
+        // draft has a real Room ID, and an unsent draft stays with the UI.
         val existingId = params.optString("sessionId", "").ifEmpty { null }
+            ?.let(ChatViewModelStore::resolveSessionId)
         val isNew = existingId == null
         // Title at creation time (optional). A title set on the row suppresses
         // the auto-title generator (`title == "New Chat"` is its only trigger);
         // setting it after the first turn instead races that generator.
         val createdTitle = params.optString("title", "").trim().ifEmpty { null }
-        val sessionId = existingId ?: HeadlessChatRunner.ensureSession(context, title = createdTitle)
+        // A duplicate or full queue must not leave an empty chat behind.
+        val newSessionId = if (isNew) java.util.UUID.randomUUID() else null
+        val sessionId = existingId ?: requireNotNull(newSessionId).toString()
 
-        // Resolve model override (mutually exclusive with sessionId binding).
-        // [dv25-A05] Only an explicit request changes the binding; passing null
-        // for both leaves an already bound session alone.
-        val modelEntryId = if (params.has("modelEntryId") && !params.isNull("modelEntryId")) params.optString("modelEntryId").ifEmpty { null } else null
-        val modelGroupId = if (params.has("modelGroupId") && !params.isNull("modelGroupId")) params.optString("modelGroupId").ifEmpty { null } else null
-        val overrideName = HeadlessChatRunner.applyModelOverride(context, sessionId, modelEntryId, modelGroupId)
-
-        // Decode attachments — RPC carries base64; we materialize them as
-        // FileProvider-backed Uris so InputAttachment + the existing image
-        // pipeline can read them like any user pick.
-        val attachments = parseAttachments(context, params)
-
-        val wait = params.optBoolean("wait", false)
-        val timeoutSec = params.optInt("waitTimeout", 600).coerceIn(1, 1800)
-        val thinkingLevel = parseThinkingLevel(params)
-        val result = HeadlessChatRunner.prompt(
-            context = context,
-            sessionId = sessionId,
-            text = text,
-            attachments = attachments,
-            thinkingLevel = thinkingLevel,
-            wait = wait,
-            timeoutMs = timeoutSec * 1000L,
-        )
-
-        // Re-read DB to pick up the latest message metadata after the run.
-        val msgs = app.chatRepository.loadMessages(sessionId)
-        val userMsg = msgs.lastOrNull { it.role == "user" }
-        val displayedModelName = overrideName ?: app.chatRepository.dao.getSession(sessionId)?.let { resolveDisplay(context, it.modelId) }
-        return JSONObject().apply {
-            put("sessionId", sessionId)
-            put("isNewSession", isNew)
-            put("modelName", displayedModelName ?: JSONObject.NULL)
-            put("status", result.status)
-            put("prompt", text)
-            put("responseText", result.responseText ?: JSONObject.NULL)
-            put("userMessageId", userMsg?.id ?: JSONObject.NULL)
-            if (result.timedOut) put("timedOut", true)
-            if (result.requiresUserAction) {
-                put("requiresUserAction", true)
-                put("pauseReason", result.pauseReason ?: JSONObject.NULL)
+        val dispatchId = params.optString("dispatchId").takeIf { it.isNotBlank() && !params.isNull("dispatchId") }
+            ?: java.util.UUID.randomUUID().toString()
+        fun refusal(reason: String) = JSONObject().apply {
+            put("sessionId", existingId.orEmpty())
+            put("isNewSession", false)
+            put("dispatchId", dispatchId)
+            put("status", "Error")
+            put("responseText", reason)
+            put("userMessageId", JSONObject.NULL)
+        }
+        val parentId = (params.opt("parentSessionId") as? String)?.takeIf { it.isNotBlank() }
+            ?.let(ChatViewModelStore::resolveSessionId)
+        DispatchTasks.begin(context, dispatchId, parentId, sessionId)?.let { return refusal(it) }
+        val dispatch = BackgroundDispatch(dispatchId) { status ->
+            DispatchTasks.finish(app, dispatchId, status, userMessageId, runId, assistantMessageId)
+        }
+        try {
+            if (prepareScheduled != null) {
+                if (!prepareScheduled(requireNotNull(newSessionId))) {
+                    dispatch.finish("Cancelled")
+                    return refusal("schedule_not_admitted")
+                }
+            } else if (newSessionId != null) {
+                HeadlessChatRunner.ensureSession(context, title = createdTitle, newSessionId = newSessionId)
             }
+            if (newSessionId == null || prepareScheduled != null) {
+                // Reject occupied sessions before changing their binding or staging files.
+                val busy = withContext(Dispatchers.Main) {
+                    ChatViewModelStore.peekViewModel(sessionId)?.backgroundRefusal()
+                }
+                if (busy != null) {
+                    dispatch.finish("Error")
+                    return refusal(busy)
+                }
+            }
+            val modelEntryId = if (params.has("modelEntryId") && !params.isNull("modelEntryId")) params.optString("modelEntryId").ifEmpty { null } else null
+            val modelGroupId = if (params.has("modelGroupId") && !params.isNull("modelGroupId")) params.optString("modelGroupId").ifEmpty { null } else null
+            val overrideName = HeadlessChatRunner.applyModelOverride(context, sessionId, modelEntryId, modelGroupId)
+            val attachments = parseAttachments(context, params)
+            val wait = params.optBoolean("wait", false)
+            val timeoutSec = params.optInt("waitTimeout", 600).coerceIn(1, 1800)
+            val result = HeadlessChatRunner.prompt(
+                context = context,
+                sessionId = sessionId,
+                text = text,
+                attachments = attachments,
+                thinkingLevel = parseThinkingLevel(params),
+                wait = wait,
+                timeoutMs = timeoutSec * 1000L,
+                dispatch = dispatch,
+            )
+            // An admitted job owns its terminal update, including async dispatch
+            // and a child still running after the caller's wait timed out.
+            if (!dispatch.attached) dispatch.finish(result.status)
+            if (result.timedOut) DispatchTasks.finish(
+                app, dispatchId, "Timeout", dispatch.userMessageId, dispatch.runId,
+            )
+            val displayedModelName = overrideName ?: app.chatRepository.dao.getSession(sessionId)?.let { resolveDisplay(context, it.modelId) }
+            return JSONObject().apply {
+                put("sessionId", sessionId)
+                put("isNewSession", isNew)
+                put("modelName", displayedModelName ?: JSONObject.NULL)
+                put("status", result.status)
+                put("prompt", text)
+                put("responseText", result.responseText ?: JSONObject.NULL)
+                put("dispatchId", dispatchId)
+                put("userMessageId", dispatch.userMessageId ?: JSONObject.NULL)
+                put("runId", dispatch.runId ?: JSONObject.NULL)
+                put("assistantMessageId", dispatch.assistantMessageId ?: JSONObject.NULL)
+                if (result.timedOut) put("timedOut", true)
+                if (result.pauseReason != null) {
+                    put("requiresUserAction", result.requiresUserAction)
+                    put("pauseReason", result.pauseReason)
+                }
+            }
+        } catch (e: Throwable) {
+            if (!dispatch.attached) dispatch.finish(if (e is CancellationException) "Cancelled" else "Error")
+            throw e
         }
     }
 
@@ -196,9 +243,9 @@ internal object ChatMutationMethods {
             put("modelName", displayedModelName ?: JSONObject.NULL)
             put("responseText", result.responseText ?: JSONObject.NULL)
             if (result.timedOut) put("timedOut", true)
-            if (result.requiresUserAction) {
-                put("requiresUserAction", true)
-                put("pauseReason", result.pauseReason ?: JSONObject.NULL)
+            if (result.pauseReason != null) {
+                put("requiresUserAction", result.requiresUserAction)
+                put("pauseReason", result.pauseReason)
             }
         }
     }
@@ -237,9 +284,9 @@ internal object ChatMutationMethods {
             put("deletedMessageCount", result.deletedMessageCount)
             put("responseText", result.responseText ?: JSONObject.NULL)
             if (result.timedOut) put("timedOut", true)
-            if (result.requiresUserAction) {
-                put("requiresUserAction", true)
-                put("pauseReason", result.pauseReason ?: JSONObject.NULL)
+            if (result.pauseReason != null) {
+                put("requiresUserAction", result.requiresUserAction)
+                put("pauseReason", result.pauseReason)
             }
         }
     }
@@ -607,6 +654,6 @@ internal fun JSONObject.putContextPauseStatus(reason: String?): JSONObject = app
     if (reason != null && !optBoolean("isRunning", false)) {
         put("status", "Paused")
         put("pauseReason", reason)
-        put("requiresUserAction", true)
+        put("requiresUserAction", pauseRequiresAction(reason))
     }
 }

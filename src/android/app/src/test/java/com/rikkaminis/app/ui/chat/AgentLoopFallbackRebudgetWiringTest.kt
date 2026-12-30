@@ -278,7 +278,7 @@ internal fun checkBlockedEmptyReplyGate(engineSrc: String): List<String> {
                 "found ${Regex("isBlockedFinish\\(").findAll(engineSrc).count()}"
     }
 
-    val record = engineSrc.indexOf("host.activeEntryId?.let { entryId ->")
+    val record = engineSrc.indexOf("routeEntryId.let { entryId ->", gate)
     if (record < 0) {
         violations += "the per-turn health record was not found"
     } else {

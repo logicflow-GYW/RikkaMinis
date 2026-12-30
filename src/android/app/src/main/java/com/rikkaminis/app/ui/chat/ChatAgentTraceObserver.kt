@@ -166,17 +166,17 @@ internal class ChatAgentTraceObserver(
         }
     }
 
-    /**
-     * T7-A: advisory 预算消耗 + trace 记录。consume 结果无论 Allowed 还是
-     * Denied 都只写 trace，**不阻断**（Denied 意味着观察上限到达，记录
-     * budget_refuse 供审计；T7-C 接入 enforced 模式后才在 Denied 处停止）。
-     * dimension/refuseReason 用 AgentTraceRecorder 的 schema 常量。
-     */
     internal fun t7ConsumeAndTrace(
         dimension: String,
         consume: (AgentExecutionBudget) -> BudgetDecision,
-    ): Boolean {
-        val budget = activeRunBudget ?: return true  // 观察未启动（无预算）→ 不阻断
+    ): Boolean = t7ConsumeRefusal(dimension, consume) == null
+
+    /** Preserve the exact decision: a deadline may expire during request preparation. */
+    internal fun t7ConsumeRefusal(
+        dimension: String,
+        consume: (AgentExecutionBudget) -> BudgetDecision,
+    ): BudgetExhaustedReason? {
+        val budget = activeRunBudget ?: return null
         // consume 本身是纯逻辑（计数 + 决策），不包 runCatching —— 预算状态
         // 变化不因 trace 失败而丢失；trace 记录单独包 runCatching。
         val decision = consume(budget)
@@ -191,7 +191,7 @@ internal class ChatAgentTraceObserver(
                         total = t7Total(dimension, budget),
                     )
                 }
-                true
+                null
             }
             is BudgetDecision.Denied -> {
                 val deniedReason = decision.reason  // smart-cast to Denied
@@ -212,7 +212,7 @@ internal class ChatAgentTraceObserver(
                         },
                     )
                 }
-                false  // T7-C: Denied → 调用点必须停止（不再发新请求/工具）
+                deniedReason
             }
         }
     }
@@ -568,6 +568,8 @@ internal class ChatAgentTraceObserver(
             AgentTerminalReason.DEADLINE_EXCEEDED -> "deadline_reached"
             AgentTerminalReason.PROCESS_INTERRUPTED -> "process_interrupted"
             AgentTerminalReason.PERSISTENCE_FAILED -> "persistence_failed"
+            AgentTerminalReason.RUN_BUDGET_EXHAUSTED -> "run_budget_exhausted"
+            AgentTerminalReason.PROVIDER_RATE_LIMITED -> "provider_rate_limited"
             AgentTerminalReason.CONTEXT_LIMIT_REACHED -> "context_limit_reached"
             AgentTerminalReason.IMAGE_BUDGET_EXCEEDED -> "image_budget_exceeded"
             AgentTerminalReason.CONTEXT_COMPACTION_PENDING -> "context_compaction_pending"

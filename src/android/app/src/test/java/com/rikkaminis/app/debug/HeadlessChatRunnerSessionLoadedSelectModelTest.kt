@@ -233,7 +233,7 @@ class HeadlessChatRunnerSessionLoadedSelectModelTest {
         val pauseBody = if (pauseEnd >= 0) prompt.substring(pauseOpen + 1, pauseEnd) else ""
         if (!pauseBody.contains("put(\"status\", \"Paused\")") ||
             !pauseBody.contains("put(\"pauseReason\", pause.reason)") ||
-            !pauseBody.contains("put(\"requiresUserAction\", true)")) add("paused_response")
+            !pauseBody.contains("put(\"requiresUserAction\", pauseRequiresAction(pause.reason))")) add("paused_response")
         val dispatch = prompt.indexOf("vm.sendMessage(")
         val read = prompt.indexOf("vm.isStreaming.value")
         if (read >= 0 && read > dispatch) add("post_call_streaming_sample")
@@ -354,7 +354,8 @@ class HeadlessChatRunnerSessionLoadedSelectModelTest {
             Triple("put(\"isStreaming\", started && vm.contextPause.value == null)", "put(\"isStreaming\", started)", "streaming_response"),
             Triple("put(\"status\", \"Paused\")", "put(\"status\", \"Completed\")", "paused_response"),
             Triple("put(\"pauseReason\", pause.reason)", "put(\"pauseReason\", \"unknown\")", "paused_response"),
-            Triple("put(\"requiresUserAction\", true)", "put(\"requiresUserAction\", false)", "paused_response"),
+            Triple("put(\"requiresUserAction\", pauseRequiresAction(pause.reason))", "put(\"requiresUserAction\", true)", "paused_response"),
+            Triple("put(\"requiresUserAction\", pauseRequiresAction(pause.reason))", "put(\"requiresUserAction\", false)", "paused_response"),
             Triple("val started = accepted", "val started = accepted\n        val stale = vm.isStreaming.value", "post_call_streaming_sample"),
         )
         for ((before, after, arm) in mutations) {

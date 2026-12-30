@@ -85,6 +85,8 @@ class T7TraceSchemaMappingTest {
             AgentTerminalReason.DEADLINE_EXCEEDED to "deadline_reached",
             AgentTerminalReason.PROCESS_INTERRUPTED to "process_interrupted",
             AgentTerminalReason.PERSISTENCE_FAILED to "persistence_failed",
+            AgentTerminalReason.RUN_BUDGET_EXHAUSTED to "run_budget_exhausted",
+            AgentTerminalReason.PROVIDER_RATE_LIMITED to "provider_rate_limited",
             AgentTerminalReason.CONTEXT_LIMIT_REACHED to "context_limit_reached",
             AgentTerminalReason.IMAGE_BUDGET_EXCEEDED to "image_budget_exceeded",
             AgentTerminalReason.CONTEXT_COMPACTION_PENDING to "context_compaction_pending",

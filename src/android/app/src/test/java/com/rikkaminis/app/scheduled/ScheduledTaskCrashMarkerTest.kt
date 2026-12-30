@@ -112,13 +112,32 @@ class ScheduledTaskCrashMarkerTest {
         val source = runnerSource()
         val fire = bodyOf(source, "private suspend fun fire(")
         val selected = fire.indexOf("val selected = ScheduledRunRef(")
-        val prepare = fire.indexOf("prepareSession(app, task)")
+        val prepare = fire.indexOf("prepareSession(app, task, reservedId)")
         val mark = fire.indexOf("ScheduledTasksStore.markRunning(app, run,")
         val catchAt = fire.indexOf("catch (t: Throwable)")
         val noSessionSettle = fire.indexOf("finalizeLocked(app, selected.copy(sessionId = sessionId)")
         assertTrue(selected >= 0 && prepare > selected && mark > prepare)
         assertTrue("pre-session failure must preserve selected epochs", noSessionSettle > catchAt)
         assertFalse("unstarted failure may not construct a generation-zero identity", fire.contains("ScheduledRunRef(task.id, sid)"))
+    }
+
+    @Test
+    fun `a busy scheduler is refused before creating a session with exactly one dispatch admission`() {
+        val prompt = bodyOf(readRepoFile("src/android/app/src/main/java/com/rikkaminis/app/debug/ChatMutationMethods.kt"),
+            "suspend fun prompt(")
+        val admission = prompt.indexOf("DispatchTasks.begin(")
+        val refusal = prompt.indexOf("return refusal(it)", admission)
+        val create = prompt.indexOf("prepareScheduled(requireNotNull(newSessionId))")
+        val send = prompt.indexOf("HeadlessChatRunner.prompt(")
+        assertTrue(admission >= 0 && refusal > admission && create > refusal && send > create)
+        assertEquals(admission, prompt.lastIndexOf("DispatchTasks.begin("))
+        assertTrue(prompt.substring(create, send).contains("dispatch.finish(\"Cancelled\")"))
+        assertTrue(prompt.substring(send).contains("if (!dispatch.attached) dispatch.finish(if (e is CancellationException)"))
+        val fire = bodyOf(runnerSource(), "private suspend fun fire(")
+        val callback = fire.indexOf("prepareScheduled = prepare@{ reservedId ->")
+        assertTrue(callback > fire.indexOf("ChatMutationMethods.prompt("))
+        assertTrue(fire.indexOf("prepareSession(app, task, reservedId)") > callback)
+        assertTrue(fire.contains("finalizeLocked(app, selected, ScheduledTask.RESULT_ERROR, scheduledDate)"))
     }
 
     private fun storeSource(): String = readRepoFile("src/android/app/src/main/java/com/rikkaminis/app/scheduled/ScheduledTasksStore.kt")

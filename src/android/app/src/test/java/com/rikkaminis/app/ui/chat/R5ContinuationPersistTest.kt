@@ -113,7 +113,7 @@ class R5ContinuationPersistTest {
         h.scripts.add(segment("Seg1", "length"))
         h.scripts.add(segment("Seg2", "length"))
         try {
-            engine(h).runAgentLoop(p, systemPrompt = null)
+            val result = engine(h).runAgentLoop(p, systemPrompt = null)
 
             assertEquals("both continuation attempts happened", 2, h.streamRequests.size)
             assertEquals(
@@ -126,15 +126,34 @@ class R5ContinuationPersistTest {
                 listOf("text", "text"),
                 h.persistedTurns.first().partKinds,
             )
-            assertEquals(
-                "the turn-ceiling finalize still fires exactly once",
-                1,
-                h.calls.count { it == "finalizeAtTurnLimit(maxTurns=2)" },
-            )
+            val pause = h.contextPauses.single()
+            assertEquals(AgentLoopRunResult.ContextPaused(pause), result)
+            assertEquals("run_budget_turn_limit", pause.reason)
+            assertEquals("Seg2", pause.continuationTail)
+            assertTrue(h.calls.indexOfFirst { it.startsWith("persistAssistantTurn#") } < h.calls.indexOf("pauseForContext"))
             assertTrue(
                 "and the text is still on screen (the flush never replaces the UI snapshot)",
                 h.finalAssistantText.contains("Seg1"),
             )
+        } finally {
+            AgentRunBudgetCeilings.clear(h.activeSessionId)
+        }
+    }
+
+    @Test
+    fun continuationInsertFailurePreventsBudgetPause() = runTest(mainDispatcher) {
+        val h = FakeAgentLoopHost().apply {
+            scripts.add(segment("Unsaved", "length"))
+            rejectAssistantInsert = true
+        }
+        ceiling(h, maxTurns = 1)
+        try {
+            val failure = runCatching {
+                engine(h).runAgentLoop(ScriptedProvider(name = "p-main", model = model()), systemPrompt = null)
+            }.exceptionOrNull()
+            assertTrue(failure is IllegalStateException)
+            assertTrue(h.persistedTurns.isEmpty())
+            assertTrue(h.contextPauses.isEmpty())
         } finally {
             AgentRunBudgetCeilings.clear(h.activeSessionId)
         }
@@ -156,7 +175,7 @@ class R5ContinuationPersistTest {
         assertEquals("exactly the one row the turn tail writes", 1, h.persistedTurns.size)
         assertFalse(
             "no turn-limit finalize on a clean completion",
-            h.calls.any { it.startsWith("finalizeAtTurnLimit") },
+            h.contextPauses.isNotEmpty(),
         )
     }
 
@@ -374,38 +393,18 @@ class R5ContinuationPersistTest {
     }
 
     @Test
-    fun preFinalizeFlushRunsBeforeBothFinalizers() {
+    fun budgetAndTurnCeilingsRequireSuccessfulFlushBeforePause() {
         val code = withoutComments(readRepoFile(engineRel))
-        val flushAt = code.indexOf("flushUnpersistedTurnRow(")
-        assertTrue("the shared flush helper is gone", flushAt >= 0)
-
-        val runawayAt = code.indexOf("AgentLoopExitDecision.shouldFinalizeAsRunaway(")
-        assertTrue("the runaway decision is gone", runawayAt >= 0)
-        val atLimitAt = code.indexOf("host.finalizeAtTurnLimit(")
-        val budgetAt = code.indexOf("host.finalizeBudgetStop(")
-        assertTrue("finalizeAtTurnLimit is gone", atLimitAt >= 0)
-        assertTrue("finalizeBudgetStop is gone", budgetAt >= 0)
-
-        val exitFlushAt = code.lastIndexOf(
-            "ContinuationFlushPolicy.mustFlushBeforeFinalize(",
-        )
-        assertTrue(
-            "the exit flush must be decided through the pure policy",
-            exitFlushAt >= 0,
-        )
-        assertTrue(
-            "the exit flush must precede the turn-limit finalize (the banner addresses " +
-                "'the LAST assistant row', so the row has to exist first)",
-            exitFlushAt < atLimitAt,
-        )
-        assertTrue(
-            "…and the budget-stop finalize",
-            exitFlushAt < budgetAt,
-        )
-        assertTrue(
-            "…and the runaway decision itself, so the flush is unconditional across both exits",
-            exitFlushAt < runawayAt,
-        )
+        val runaway = code.indexOf("AgentLoopExitDecision.shouldFinalizeAsRunaway(")
+        val budget = code.indexOf("BudgetStopExitPolicy.effectiveBudgetStopReason(")
+        val descriptor = code.indexOf("reason = RUN_BUDGET + reason")
+        assertTrue("both exits share one descriptor", runaway >= 0 && budget >= 0 && descriptor > maxOf(runaway, budget))
+        val policy = code.indexOf("ContinuationFlushPolicy.mustFlushBeforeFinalize(", descriptor)
+        val strict = code.indexOf("checkNotNull(flushUnpersistedTurnRow(", descriptor)
+        val save = code.indexOf("host.pauseForContext(", descriptor)
+        val result = code.indexOf("return AgentLoopRunResult.ContextPaused(", descriptor)
+        assertTrue("an unpersisted range must force a successful row insert", policy > descriptor && strict > policy)
+        assertTrue("progress must be durable before the pause can be reported", save > strict && result > save)
     }
 
     @Test

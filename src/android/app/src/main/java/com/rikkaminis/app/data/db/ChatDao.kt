@@ -88,6 +88,16 @@ interface ChatDao {
     @Query("SELECT * FROM messages WHERE id = :id")
     suspend fun getMessage(id: String): MessageEntity?
 
+    /** Both row ids came from this dispatch's actual commits, never a transcript offset. */
+    @Query("""
+        SELECT a.parts_json FROM messages AS a JOIN messages AS u ON u.session_id = a.session_id
+        WHERE a.session_id = :sessionId AND u.id = :userId AND u.role = 'user'
+          AND a.id = :answerId AND a.role = 'assistant' AND a.sort_order > u.sort_order
+          AND a.error_info IS NULL
+    """)
+    suspend fun readDispatchAnswer(sessionId: String, userId: String, answerId: String): String?
+
+
     /**
      * [W1118-D5 F-03] The owning session of a message row — a COLUMN projection,
      * on purpose.
@@ -204,7 +214,7 @@ interface ChatDao {
     @Query("SELECT COUNT(*) FROM messages")
     suspend fun totalMessageCount(): Int
 
-    @Query("SELECT token_usage FROM messages WHERE session_id = :sessionId AND token_usage IS NOT NULL")
+    @Query("SELECT token_usage FROM messages WHERE session_id = :sessionId AND token_usage IS NOT NULL ORDER BY sort_order ASC")
     suspend fun tokenUsages(sessionId: String): List<String>
 
     /**

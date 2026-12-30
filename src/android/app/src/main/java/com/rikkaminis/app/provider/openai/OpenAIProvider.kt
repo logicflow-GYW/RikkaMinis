@@ -3814,7 +3814,9 @@ class OpenAIProvider constructor(
 
     private fun mapHttpError(statusCode: Int, body: String, retryAfterMs: Long? = null): LLMError {
         if (statusCode == 401 || statusCode == 403) return LLMError.InvalidApiKey()
-        if (statusCode == 429) return LLMError.RateLimited(retryAfterMs = retryAfterMs)
+        if (statusCode == 429) return LLMError.RateLimited(
+            retryAfterMs = retryAfterMs, quotaExhausted = openAiQuotaExhausted(body),
+        )
 
         val message = "[$statusCode] ${extractHttpErrorMessage(body)}"
 
@@ -4110,5 +4112,17 @@ internal object GeneratedImageVerdict {
         if (attachmentCount > 0 || declaredItems <= 0) return null
         val hop = if (lastDownloadStatus != null) " (last download HTTP $lastDownloadStatus)" else ""
         return "images/generations declared $declaredItems image item(s) but none was usable:$hop"
+    }
+}
+
+/** Handles the HTTP error envelope, a nested SSE error and a bare Responses error. */
+internal fun openAiQuotaExhausted(body: String): Boolean {
+    val obj = runCatching { org.json.JSONObject(body) }.getOrNull() ?: return false
+    val error = obj.optJSONObject("error") ?: obj
+    return listOf("code", "type").any { field ->
+        when (error.optString(field, "").trim().lowercase()) {
+            "insufficient_quota", "quota_exceeded", "billing_hard_limit_reached" -> true
+            else -> false
+        }
     }
 }

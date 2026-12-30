@@ -1,7 +1,7 @@
 package com.rikkaminis.app.debug
 
 /**
- * [deep-audit-1048 A-07] Which assistant row counts as THIS turn's answer.
+ * Legacy retry and tool rerun only. New prompts have a direct dispatch receipt.
  *
  * The headless runner settles a turn when `isStreaming` flips back to false and
  * then reads the answer out of the DB. `isStreaming == false` only says "no
@@ -23,8 +23,8 @@ package com.rikkaminis.app.debug
  * still: the truncation DELETES the previous answer, so "id != previous" would
  * accept an even older turn. Only set membership of row identities survives
  * both appends and deletes; `messages.id` is a fresh UUID per append
- * (`ChatRepository.appendMessage`), so "not in the snapshot" == "written during
- * this turn".
+ * (`ChatRepository.appendMessage`). A late write can still be from an older
+ * turn, so we also stop at the current user boundary.
  *
  * Android-free on purpose (two columns, no Room/Context imports) so the
  * decision is unit-testable off-device — the runner itself is not.
@@ -51,7 +51,8 @@ internal fun assistantIdsOf(rows: List<TurnAnswerRow>): Set<String> {
 internal fun turnAnswerIndex(rows: List<TurnAnswerRow>, priorAssistantIds: Set<String>): Int {
     for (i in rows.indices.reversed()) {
         val row = rows[i]
-        if (row.role == "assistant" && row.id !in priorAssistantIds) return i
+        if (row.role == "user") return -1
+        if (row.role == "assistant") return if (row.id !in priorAssistantIds) i else -1
     }
     return -1
 }

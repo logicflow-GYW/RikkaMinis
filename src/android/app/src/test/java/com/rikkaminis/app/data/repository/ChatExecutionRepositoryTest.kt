@@ -143,6 +143,8 @@ internal class FakeChatExecutionDao : ChatExecutionDao {
     override suspend fun dispatch(sessionId: String, attemptId: String) = events[sessionId to attemptId]
     private fun count(sessionId: String) = events.values.filter { it.sessionId == sessionId && it.purpose == "main_chat" }.map { it.logicalRoundId }.distinct().size.toLong()
     override suspend fun roundCount(sessionId: String) = count(sessionId)
+    val tokenRows = MutableStateFlow<Map<String, List<String>>>(emptyMap())
+    override fun observeTokenUsages(sessionId: String) = tokenRows.map { it[sessionId].orEmpty() }
     override fun observeRoundCount(sessionId: String): Flow<Long> = revision.map { count(sessionId) }
     override suspend fun dispatches(sessionId: String, limit: Int) = events.values.filter { it.sessionId == sessionId }.sortedByDescending { it.dispatchedAt }.take(limit)
     override suspend fun coverage(sessionId: String) = coverageRows[sessionId]
@@ -151,6 +153,11 @@ internal class FakeChatExecutionDao : ChatExecutionDao {
     override suspend fun putPause(pause: ContextPauseEntity) { pauses[pause.sessionId] = pause; changed() }
     override suspend fun pause(sessionId: String) = pauses[sessionId]
     override fun observePause(sessionId: String): Flow<ContextPauseEntity?> = revision.map { pauses[sessionId] }
+    override fun observeTaskPauses() = revision.map {
+        pauses.values.sortedByDescending { it.createdAt }.map {
+            com.rikkaminis.app.data.db.TaskPause(it.sessionId, it.runId, it.reason, it.createdAt)
+        }
+    }
     override suspend fun pausedSessionIds() = pauses.keys.toList()
     override suspend fun clearPause(sessionId: String) { pauses.remove(sessionId); changed() }
     override suspend fun clearPauseIfOwned(sessionId: String, runId: String, logicalRoundId: String): Int {

@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import com.rikkaminis.app.MinisApp
 import com.rikkaminis.app.R
 import com.rikkaminis.app.ui.components.sanitizeSingleLineInput
+import com.rikkaminis.app.backup.BackupExportReport
 import com.rikkaminis.app.backup.ConfigBackup
 import com.rikkaminis.app.backup.OpenMinisBackupCompat
 import com.rikkaminis.app.scheduled.ScheduledTasksStore
@@ -90,6 +91,17 @@ internal class BackupTaskOwner {
     private val active = MutableStateFlow<Token?>(null)
     val state = active.asStateFlow()
     private var pendingExport: PendingExport? = null
+    // Like the operation itself, the result must survive leaving the page during upload.
+    private val pendingReport = MutableStateFlow<BackupExportReport?>(null)
+    val exportReport = pendingReport.asStateFlow()
+
+    fun publishReport(report: BackupExportReport) {
+        pendingReport.value = report.takeIf { it.needsAttention }
+    }
+
+    fun dismissReport(report: BackupExportReport) {
+        pendingReport.compareAndSet(report, null)
+    }
 
     @Synchronized
     fun claim(): Token? {
@@ -234,6 +246,7 @@ fun BackupSettingsScreen(
     val backupTaskOwner = BackupTaskOwner.application
     val operationClaim by backupTaskOwner.state.collectAsState()
     val operationBusy = operationClaim != null
+    val exportReport by backupTaskOwner.exportReport.collectAsState()
     // When true, the next secret-warning confirmation uploads to WebDAV
     // instead of launching the SAF file picker.
     var webDavUploadPending by remember { mutableStateOf(false) }
@@ -682,6 +695,15 @@ fun BackupSettingsScreen(
         }
     }
 
+    val reportExport: (BackupExportReport, String, String, String) -> Unit = { report, location, tag, title ->
+        backupTaskOwner.publishReport(report)
+        val details = exportWarnings(context, report.readFailures, report.issues)
+        val body = if (details.isEmpty()) location else "$location\n$details"
+        val toast = if (report.needsAttention) context.getString(R.string.backup_report_partial) else location
+        Toast.makeText(context, toast, Toast.LENGTH_SHORT).show()
+        notifier.notifyWorkCompleted(tag = tag, title = title, body = body)
+    }
+
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json"),
     ) { uri: Uri? ->
@@ -702,12 +724,11 @@ fun BackupSettingsScreen(
                 // [T-backup-streaming-export] Stream the document straight
                 // into the picked file: on a heavy install the in-memory
                 // String variant OOMs at the final toString (payload×2 UTF-16
-                // on a 512MB heap). readFailures comes back from exportToWriter.
-                var readFailures = 0
-                withContext(Dispatchers.IO) {
+                // on a 512MB heap).
+                val report = withContext(Dispatchers.IO) {
                     context.contentResolver.openOutputStream(uri)?.use { out ->
                         java.io.OutputStreamWriter(out, Charsets.UTF_8).use { w ->
-                            readFailures = ConfigBackup.exportToWriter(
+                            ConfigBackup.exportToWriter(
                                 providerRepo = providerRepository,
                                 includeSecrets = request.includeSecrets,
                                 envVarRepo = envVarRepository,
@@ -725,25 +746,9 @@ fun BackupSettingsScreen(
                     } ?: throw IllegalStateException("no output stream")
                 }
                 withContext(Dispatchers.Main) {
-                    // [T-backup-readfailures] exportToWriter counts fields that
-                    // failed to serialize (readFailures); surface it so the
-                    // user knows the backup may be incomplete.
-                    val failures = readFailures
-                    val body = buildString {
-                        append(uri.lastPathSegment ?: savedToast)
-                        if (failures > 0) {
-                            append("\n")
-                            append(context.getString(R.string.backup_export_incomplete, failures))
-                        }
-                    }
-                    // [audit-0917] Show the body (it carries the incomplete-backup
-                    // warning when fields failed to serialize), not just the
-                    // success string.
-                    Toast.makeText(context, body, Toast.LENGTH_SHORT).show()
-                    notifier.notifyWorkCompleted(
-                        tag = "local-export",
-                        title = context.getString(R.string.backup_saved),
-                        body = body,
+                    reportExport(
+                        report, uri.lastPathSegment ?: savedToast,
+                        "local-export", context.getString(R.string.backup_saved),
                     )
                 }
             } catch (t: Throwable) {
@@ -1458,17 +1463,16 @@ fun BackupSettingsScreen(
                         // a local temp file first, then PUT the file bytes —
                         // the in-memory String variant OOMs at the final
                         // toString on a heavy install (payload×2 UTF-16 on a
-                        // 512MB heap). readFailures comes back directly.
+                        // 512MB heap).
                         val tempFile = java.io.File(
                             context.cacheDir,
                             "webdav-upload-${System.currentTimeMillis()}.json",
                         )
-                        var readFailures = 0
                         try {
-                            withContext(Dispatchers.IO) {
+                            val report = withContext(Dispatchers.IO) {
                                 java.io.FileOutputStream(tempFile).use { fos ->
                                     java.io.OutputStreamWriter(fos, Charsets.UTF_8).use { w ->
-                                        readFailures = ConfigBackup.exportToWriter(
+                                        ConfigBackup.exportToWriter(
                                             providerRepo = providerRepository,
                                             includeSecrets = withSecrets,
                                             envVarRepo = envVarRepository,
@@ -1515,23 +1519,9 @@ fun BackupSettingsScreen(
                                     )
                                 }
                                 withContext(Dispatchers.Main) {
-                                    // [T-backup-readfailures] exportToWriter counts
-                                    // fields that failed to serialize into the
-                                    // payload (readFailures); surface it so the
-                                    // user knows the backup may be incomplete.
-                                    val failures = readFailures
-                                    val msg = if (failures > 0) {
-                                        context.getString(R.string.webdav_uploaded) +
-                                            "\n" +
-                                            context.getString(R.string.backup_export_incomplete, failures)
-                                    } else {
-                                        context.getString(R.string.webdav_uploaded)
-                                    }
-                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                                    notifier.notifyWorkCompleted(
-                                        tag = "webdav-upload",
-                                        title = context.getString(R.string.webdav_notify_title),
-                                        body = msg,
+                                    reportExport(
+                                        report, context.getString(R.string.webdav_uploaded),
+                                        "webdav-upload", context.getString(R.string.webdav_notify_title),
                                     )
                                 }
                             }
@@ -2066,6 +2056,49 @@ fun BackupSettingsScreen(
                     Text(stringResource(R.string.cancel))
                 }
             },
+        )
+    }
+
+    exportReport?.let { report ->
+        val dismiss = { backupTaskOwner.dismissReport(report) }
+        AlertDialog(
+            onDismissRequest = dismiss,
+            title = { Text(stringResource(R.string.backup_report_partial)) },
+            text = {
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    item {
+                        Text(
+                            stringResource(R.string.backup_report_counts, report.sessionCount, report.messageCount),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                    if (report.readFailures > 0) {
+                        item {
+                            Text(
+                                stringResource(R.string.backup_export_incomplete, report.readFailures),
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
+                    items(report.issues, key = { it.sessionId }) { issue ->
+                        Column {
+                            Text(
+                                text = issue.title ?: issue.sessionId,
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 2,
+                            )
+                            Text(
+                                text = exportWarnings(context, 0, listOf(issue)),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = dismiss) { Text(stringResource(R.string.backup_ok)) } },
         )
     }
 
@@ -2868,3 +2901,23 @@ private sealed interface MinisbakImport {
     /** 明文包（或口令确认后），[json] 是转换完成的 RikkaMinis 备份文档。 */
     data class Plain(val json: String) : MinisbakImport
 }
+
+/** The notification uses aggregate counts only. A dialog row uses the same wording for one session. */
+private fun exportWarnings(
+    context: Context,
+    readFailures: Int,
+    issues: List<BackupExportReport.SessionIssue>,
+): String = buildList {
+    if (readFailures > 0) add(context.getString(R.string.backup_export_incomplete, readFailures))
+    fun count(label: Int, n: Int) {
+        if (n > 0) add(context.getString(label, n))
+    }
+    count(R.string.backup_report_limit, issues.sumOf { it.overMessageLimit })
+    count(R.string.backup_report_bytes, issues.sumOf { it.overByteBudget })
+    count(R.string.backup_report_omitted, issues.count { it.sessionOmitted })
+    count(R.string.backup_report_unreadable, issues.sumOf { it.unreadableMessages })
+    count(R.string.backup_report_failed, issues.count { it.sessionReadFailed })
+    count(R.string.backup_report_shortened, issues.sumOf { it.shortenedMessages })
+    count(R.string.backup_report_events, issues.count { it.eventLimitReached })
+    count(R.string.backup_report_coverage, issues.count { it.priorCoverageIncomplete })
+}.joinToString("\n")

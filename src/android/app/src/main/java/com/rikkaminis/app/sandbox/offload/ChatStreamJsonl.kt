@@ -1,5 +1,9 @@
 package com.rikkaminis.app.sandbox.offload
 
+import com.rikkaminis.app.data.model.LLMError
+import com.rikkaminis.app.data.model.isContextCapacityError
+import com.rikkaminis.app.data.model.reportedContextWindow
+
 import com.rikkaminis.app.data.model.AnthropicReplayCodec
 import com.rikkaminis.app.data.model.LLMMediaAttachment
 import com.rikkaminis.app.data.model.LLMStreamChunk
@@ -121,6 +125,42 @@ object ChatStreamJsonl {
     fun errorLine(message: String, kind: String?): String =
         JSONObject().put("t", "error").put("m", message)
             .putOpt("k", kind?.takeIf { it.isNotBlank() }).toString()
+
+    /** Keep the legacy kind and outer message. Never copy nested provider bodies into a frame. */
+    internal fun providerErrorLine(t: Throwable): String {
+        val kind = ChatStreamErrorPolicyKind.of(t)
+        val obj = JSONObject(errorLine(t.message ?: "stream_failed", kind))
+        val failure = generateSequence(t) { it.cause }.take(6).filterIsInstance<LLMError>().firstOrNull()
+        if (kind == ChatStreamErrorPolicyKind.KIND_RATE_LIMITED && failure is LLMError.RateLimited) {
+            failure.retryAfterMs?.takeIf { it >= 0L }?.let { obj.put("retryAfterMs", it) }
+            if (failure.quotaExhausted) obj.put("quotaExhausted", true)
+        }
+        if (kind == ChatStreamErrorPolicyKind.KIND_PROVIDER && failure is LLMError.ProviderError &&
+            isContextCapacityError(failure.detail)) {
+            obj.put("contextExceeded", true)
+            reportedContextWindow(failure.detail)?.let { obj.put("windowTokens", it) }
+        }
+        return obj.toString()
+    }
+
+    internal fun streamFailure(line: String, hadChunks: Boolean): ModelStreamErrorException {
+        val obj = JSONObject(line)
+        val kind = errorKind(line)
+        val rateLimit = if (kind == ChatStreamErrorPolicyKind.KIND_RATE_LIMITED) {
+            LLMError.RateLimited(
+                retryAfterMs = obj.opt("retryAfterMs")?.toString()?.toLongOrNull()?.takeIf { it >= 0L },
+                quotaExhausted = obj.optBoolean("quotaExhausted", false),
+            )
+        } else null
+        val contextExceeded = kind == ChatStreamErrorPolicyKind.KIND_PROVIDER &&
+            obj.optBoolean("contextExceeded", false)
+        return ModelStreamErrorException(
+            errorMessage(line), hadChunks, kind, rateLimit, contextExceeded,
+            reportedWindowTokens = if (contextExceeded) {
+                obj.opt("windowTokens")?.toString()?.toIntOrNull()?.takeIf { it >= 1000 }
+            } else null,
+        )
+    }
 
     /** Decode a single line back into a chunk, or null if unparseable. */
     fun decode(line: String): LLMStreamChunk? {

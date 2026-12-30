@@ -131,7 +131,7 @@ internal fun ChatViewModel.retryLast() {
             streamJob = launch(Dispatchers.IO) {
                 AppLogger.info(ChatViewModel.TAG_STREAM, "retryLast streamJob ENTER sid=$activeSessionId")
                 try {
-                    SessionConcurrencyManager.acquireSlot(activeSessionId)
+                    val slotRunId = SessionConcurrencyManager.acquireSlot(activeSessionId)
                     AppLogger.debug(ChatViewModel.TAG_STREAM, "retryLast streamJob slot acquired")
 
                     try {
@@ -194,7 +194,7 @@ internal fun ChatViewModel.retryLast() {
                                 SessionActivityTracker.setInactive(activeSessionId, _canResume.value)
                             }
                         }
-                        SessionConcurrencyManager.releaseSlot(activeSessionId)
+                        SessionConcurrencyManager.releaseSlot(activeSessionId, slotRunId)
                         AppLogger.info(ChatViewModel.TAG_STREAM, "retryLast streamJob FINALLY exit")
                     }
                 } catch (e: CancellationException) {

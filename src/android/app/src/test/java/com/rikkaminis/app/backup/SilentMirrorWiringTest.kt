@@ -323,6 +323,9 @@ class SilentMirrorWiringTest {
         )
         val parkAt = migrate.indexOf("legacy.renameTo(")
         val rowsAt = migrate.indexOf("deleteLegacyRows(app)")
+        val enabledGuard = "if (!isEnabled(app)) return false"
+        assertTrue("check the switch before parking the old tree", migrate.indexOf(enabledGuard) in 0 until parkAt)
+        assertTrue("check again before dropping its rows", migrate.lastIndexOf(enabledGuard) in parkAt until rowsAt)
         assertTrue(
             "the tree must be parked BEFORE the rows are dropped: deleting a MediaStore row " +
                 "also deletes its backing file, which would destroy what we are preserving",

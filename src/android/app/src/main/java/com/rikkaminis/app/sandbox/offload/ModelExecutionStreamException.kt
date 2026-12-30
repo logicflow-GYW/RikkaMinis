@@ -84,4 +84,8 @@ class ModelStreamErrorException(
      * [ChatStreamErrorPolicy] — the engine never string-matches messages.
      */
     val kind: String? = null,
+    val rateLimit: com.rikkaminis.app.data.model.LLMError.RateLimited? =
+        if (kind == ChatStreamErrorPolicyKind.KIND_RATE_LIMITED) com.rikkaminis.app.data.model.LLMError.RateLimited() else null,
+    val contextExceeded: Boolean = false,
+    val reportedWindowTokens: Int? = null,
 ) : ModelExecutionStreamException(message, null, hadChunks)

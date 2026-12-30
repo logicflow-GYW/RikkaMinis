@@ -111,12 +111,14 @@ class SubagentSkillTest {
     fun `timeout is a failure that tells the caller how to recover`() {
         val r = SubagentSkill.resultOf(
             status = "Timeout", text = "", sessionId = "s2", timedOut = true,
-            timeoutSeconds = 42,
+            timeoutSeconds = 42, dispatchId = "d2",
         )
         assertFalse("a timeout must never read as an answer", r.success)
         assertTrue(r.output.contains("42s"))
         assertTrue(r.output.contains("minis-sessions-cli messages --id s2"))
-        assertTrue(r.output.contains("--session s2"))
+        assertTrue(r.output.contains("minis-sessions-cli status --id d2"))
+        assertTrue(r.output.contains("Do not redispatch"))
+        assertFalse(r.output.contains("minis-sessions-cli send"))
     }
 
     @Test
@@ -132,6 +134,21 @@ class SubagentSkillTest {
         assertTrue(r.output.contains("Do not redispatch"))
         assertTrue(r.output.contains("session: s-paused"))
         assertFalse(r.output.contains("not delivered"))
+    }
+
+    @Test
+    fun `budget and provider pauses explain their own recovery paths`() {
+        fun paused(reason: String, action: Boolean = true) = SubagentSkill.resultOf(
+            "Paused", reason, "s", false, dispatchId = "d", requiresUserAction = action,
+        ).output
+        assertTrue(paused("run_budget_turn_limit").contains("fresh budget"))
+        assertTrue(paused("rate_manual_1234").contains("Resume when allowed"))
+        assertTrue(paused("rate_wait_invalid").contains("no valid deadline"))
+        val waiting = paused("rate_wait_1234", action = false)
+        assertTrue(waiting.contains("requiresUserAction=false"))
+        assertTrue(waiting.contains("status --id d"))
+        assertTrue(waiting.contains("Do not redispatch"))
+        assertFalse(waiting.contains("context capacity"))
     }
 
     @Test

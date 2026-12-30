@@ -14,17 +14,8 @@ import java.io.File
  * - [buildLlmMessagesFromParsed] + [buildSingleLlmMessage] are the
  *   DB-rows → LLM history transform, with the media base dir parameterized
  *   (the only impure dependency the original had).
- * - [stripDisplayOnlyArtifacts] composes the two display-only strips that
- *   already live in ChatViewModelUtils.kt.
- *
- * Behavior is byte-for-byte identical to the inline logic they replace.
+ * - [stripDisplayOnlyArtifacts] shares the search projection's display cleanup.
  */
-
-// NOTE (FE-5): friendlyToolTitle / parseToolParams / stripSystemReminders /
-// stripAttachedFilesXml / systemReminderRegex were ALREADY top-level internal
-// functions in ChatViewModelUtils.kt — the ChatViewModel private copies deleted
-// in this extraction were historical duplicates from an earlier FE-4 partial
-// split. Only the composition helper + the LLM-history builders are new here.
 
 /** Share the decoded string for single-part messages. Only a second
  * nonempty part needs a buffer, including when the first part is huge. */
@@ -47,11 +38,8 @@ internal class RestoredText {
     override fun toString(): String = joined?.toString() ?: first
 }
 
-/** Merge the two display strips; trim only when something was actually stripped. */
-internal fun stripDisplayOnlyArtifacts(text: String): String {
-    val out = stripAttachedFilesXml(stripSystemReminders(text))
-    return if (out != text) out.trim() else out
-}
+internal fun stripDisplayOnlyArtifacts(text: String): String =
+    com.rikkaminis.app.data.MessageDisplayText.clean(text)
 
 /**
  * DB rows → [LLMMessage] history, from the single parse pass

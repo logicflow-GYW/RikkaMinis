@@ -401,57 +401,65 @@ object ScheduledTaskRunner {
         activeRun = ActiveRun(selected)
         var sessionId: String? = null
         try {
-            val sid = prepareSession(app, task)
-            val run = selected.copy(sessionId = sid)
-            sessionId = sid
-            activeRun = ActiveRun(run)
-            AgentRunBudgetCeilings.register(
-                sid,
-                AgentRunBudgetCeilings.Ceiling(task.deadlineSec * 1000L, task.maxTurns, task.maxEstimatedTokens),
-            )
-            val marked = ScheduledTasksStore.markRunning(app, run, System.currentTimeMillis())
-            if (!ScheduledTaskStorePolicy.markerLanded(marked.file, task.id) ||
-                marked.disposition != ScheduledTaskWriteDisposition.PERSISTED ||
-                marked.file.running?.sessionId != sid
-            ) {
-                dropNewSession(app, sid)
-                releaseActiveRun(run)
-                AgentRunBudgetCeilings.clear(sid)
-                return
-            }
-            dispatched[sid] = Dispatch(
-                run = run,
-                deadlineSec = task.deadlineSec,
-                startedAtMs = System.currentTimeMillis(),
-                scheduledDate = scheduledDate,
-            )
-            AppLogger.info(TAG, "fire task=${task.id} session=$sid")
-            MemorySpikeRecorder.onEvent(TAG, "fire task=${task.id}")
             val result = ChatMutationMethods.prompt(
                 app,
                 JSONObject().apply {
                     put("prompt", buildDispatchText(task))
-                    put("sessionId", sid)
                     put("wait", false)
                 },
+                prepareScheduled = prepare@{ reservedId ->
+                    val sid = prepareSession(app, task, reservedId)
+                    val run = selected.copy(sessionId = sid)
+                    sessionId = sid
+                    activeRun = ActiveRun(run)
+                    AgentRunBudgetCeilings.register(
+                        sid,
+                        AgentRunBudgetCeilings.Ceiling(task.deadlineSec * 1000L, task.maxTurns, task.maxEstimatedTokens),
+                    )
+                    val marked = ScheduledTasksStore.markRunning(app, run, System.currentTimeMillis())
+                    if (!ScheduledTaskStorePolicy.markerLanded(marked.file, task.id) ||
+                        marked.disposition != ScheduledTaskWriteDisposition.PERSISTED ||
+                        marked.file.running?.sessionId != sid
+                    ) {
+                        dropNewSession(app, sid)
+                        releaseActiveRun(run)
+                        AgentRunBudgetCeilings.clear(sid)
+                        return@prepare false
+                    }
+                    dispatched[sid] = Dispatch(
+                        run = run,
+                        deadlineSec = task.deadlineSec,
+                        startedAtMs = System.currentTimeMillis(),
+                        scheduledDate = scheduledDate,
+                    )
+                    AppLogger.info(TAG, "fire task=${task.id} session=$sid")
+                    MemorySpikeRecorder.onEvent(TAG, "fire task=${task.id}")
+                    true
+                },
             )
-            if (result.optString("status", "") != "Running" && dispatched.remove(sid) != null) {
-                finalizeLocked(app, run, if (result.optString("status") == "Paused") ScheduledTask.RESULT_PAUSED else ScheduledTask.RESULT_ERROR, scheduledDate)
+            val sid = sessionId
+            if (sid == null) {
+                // Capacity was refused before any session or marker existed.
+                finalizeLocked(app, selected, ScheduledTask.RESULT_ERROR, scheduledDate)
+            } else if (result.optString("status", "") != "Running" && dispatched.remove(sid) != null) {
+                val outcome = if (result.optString("status") == "Paused") ScheduledTask.RESULT_PAUSED else ScheduledTask.RESULT_ERROR
+                finalizeLocked(app, selected.copy(sessionId = sid), outcome, scheduledDate)
             }
         } catch (t: Throwable) {
             if (t is kotlinx.coroutines.CancellationException) {
                 val run = selected.copy(sessionId = sessionId)
-                val wasDispatched = sessionId?.let { dispatched.remove(it) } != null
+                val sid = sessionId
+                val wasDispatched = sid?.let { dispatched.remove(it) } != null
                 withContext(kotlinx.coroutines.NonCancellable) {
-                    if (sessionId == null) {
+                    if (sid == null) {
                         releaseActiveRun(run)
                     } else {
                         when (ScheduledTasksStore.clearRunningMarker(app, run)) {
-                            ScheduledTaskWriteDisposition.WRITE_FAILED -> pendingMarkerClears[sessionId] = run
+                            ScheduledTaskWriteDisposition.WRITE_FAILED -> pendingMarkerClears[sid] = run
                             ScheduledTaskWriteDisposition.NO_CHANGE,
                             ScheduledTaskWriteDisposition.PERSISTED -> {
-                                AgentRunBudgetCeilings.clear(sessionId)
-                                if (!wasDispatched) dropNewSession(app, sessionId)
+                                AgentRunBudgetCeilings.clear(sid)
+                                if (!wasDispatched) dropNewSession(app, sid)
                                 releaseActiveRun(run)
                             }
                         }
@@ -467,8 +475,8 @@ object ScheduledTaskRunner {
         }
     }
 
-    private suspend fun prepareSession(app: MinisApp, task: ScheduledTask): String {
-        val sessionId = HeadlessChatRunner.ensureSession(app)
+    private suspend fun prepareSession(app: MinisApp, task: ScheduledTask, reservedId: java.util.UUID): String {
+        val sessionId = HeadlessChatRunner.ensureSession(app, newSessionId = reservedId)
         // [R5-B2 C-06①] `ensureSession` has already INSERTED the row. If either
         // presentation step below throws, [fire]'s catch block cannot name the
         // session (its `sessionId` local is still null), so the empty

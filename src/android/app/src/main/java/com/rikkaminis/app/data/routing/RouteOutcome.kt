@@ -25,7 +25,7 @@ sealed class RouteOutcome {
      * null when the provider didn't send one (router falls back to the
      * cooldown default).
      */
-    data class RateLimited(val retryAfterMs: Long?) : RouteOutcome()
+    data class RateLimited(val retryAfterMs: Long?, val quotaExhausted: Boolean = false) : RouteOutcome()
 
     /** HTTP 5xx (ProviderError). Counts toward the circuit breaker. */
     object ServerError : RouteOutcome()

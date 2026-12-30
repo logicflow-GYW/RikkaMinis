@@ -1691,7 +1691,6 @@ class ModelExecutionService : Service() {
             // surfacing a hard banner. kindForLlmError walks the cause chain,
             // so provider-layer `cancel("Stream error", cause=NetworkError)`
             // still resolves to "network" after unwrapping.
-            val errKind = ChatStreamErrorPolicyKind.of(t)
             // [TF-B cancel contract] Acknowledge a cancel before the client may
             // delete the dir.
             if (cancelled) {
@@ -1699,7 +1698,7 @@ class ModelExecutionService : Service() {
             }
             try {
                 output?.let { out ->
-                    out.append(ChatStreamJsonl.errorLine(t.message ?: "stream_failed", errKind)).append('\n')
+                    out.append(ChatStreamJsonl.providerErrorLine(t)).append('\n')
                     out.flush()
                 }
             } catch (_: Throwable) {}

@@ -239,22 +239,35 @@ class HeadlessChatRunnerSessionReadyBarrierTest {
         )
     }
 
+    // A provider can resolve before the transcript has finished loading.
+    // A headless send must not append into the pending history replacement.
+    private fun rejectsUnloadedPrompt(prompt: String): Boolean {
+        val wait = prompt.indexOf("withTimeoutOrNull(5000L) { vm.sessionLoaded.first { it } }")
+        val branch = prompt.indexOf("if (sessionReady == null) {", wait)
+        if (wait < 0 || branch < 0) return false
+        val end = matchingBrace(prompt, prompt.indexOf('{', branch))
+        val admission = prompt.indexOf("vm.backgroundRefusal()")
+        val send = prompt.indexOf("vm.sendMessage(")
+        return end > branch && end < admission && admission < send &&
+            prompt.substring(branch, end).contains(
+                """return@withContext PromptResult("Error", "session_not_loaded_in_5s", false)"""
+            )
+    }
+
     @Test
-    fun `prompt keeps its warning-only five second dispatch barrier`() {
-        // prompt()'s barrier is deliberately NON-fatal (pre-fix behavior is
-        // the floor for dispatch, per [fix/send-dispatch-race]); the four
-        // mutation entries are the opposite (structured failure). This arm
-        // pins that distinction so neither half drifts into the other.
+    fun `prompt rejects a session still loading after five seconds before admission`() {
         val prompt = fnBody(source(runnerFile), "suspend fun prompt(")
-        assertTrue(
-            "prompt's barrier must keep its warning-only stance " +
-                "(proceed on timeout, never a hard error)",
-            prompt.contains("sessionLoaded not observed in 5s"),
+        assertTrue("a cold prompt must fail before changing the VM", rejectsUnloadedPrompt(prompt))
+    }
+
+    @Test
+    fun `negative control - a timeout that only warns cannot dispatch`() {
+        val prompt = fnBody(source(runnerFile), "suspend fun prompt(")
+        val warnOnly = prompt.replace(
+            """return@withContext PromptResult("Error", "session_not_loaded_in_5s", false)""",
+            """AppLogger.warning(TAG, "sessionLoaded not observed in 5s")""",
         )
-        assertTrue(
-            "prompt's barrier must precede the dispatch",
-            prompt.indexOf("vm.sessionLoaded.first") < prompt.indexOf("vm.sendMessage("),
-        )
+        assertTrue(warnOnly != prompt && !rejectsUnloadedPrompt(warnOnly))
     }
 
     // ── negative controls — each mutates a copy of the real source and

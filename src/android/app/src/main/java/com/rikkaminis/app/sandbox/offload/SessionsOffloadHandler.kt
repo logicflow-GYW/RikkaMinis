@@ -1,10 +1,13 @@
 package com.rikkaminis.app.sandbox.offload
 
 import com.rikkaminis.app.data.repository.ChatRepository
+import com.rikkaminis.app.data.repository.messageSearchKeywords
 import com.rikkaminis.app.logging.AppLogger
 import com.rikkaminis.app.sandbox.NativeOffloadHandler
 import com.rikkaminis.app.sandbox.NativeOffloadRequest
 import com.rikkaminis.app.sandbox.NativeOffloadResult
+import com.rikkaminis.app.service.DispatchTask
+import com.rikkaminis.app.ui.chat.ChatViewModelStore
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -17,8 +20,9 @@ import java.util.TimeZone
 /**
  * T188 — `minis-sessions-cli` offload handler. Lets the in-shell agent
  * query historical chat sessions and messages without round-tripping
- * back through the LLM. Three subcommands:
+ * back through the LLM. Read-only examples:
  *
+ *   rounds     Read the session ledger without loading chat messages.
  *   list       List recent sessions, optionally filtered by id, keyword,
  *              and date range. Default if no subcommand is given.
  *   search     Search message content across sessions; --keywords
@@ -87,10 +91,12 @@ class SessionsOffloadHandler(
             when (sub) {
                 "candidates" -> emit("candidates", runBlocking { SessionHistoryAccess(context, repo).candidates(args, request) }, args)
                 "delete" -> cmdHistoryDelete(args, request)
+                "rounds" -> cmdRounds(args, request)
                 "list" -> cmdList(args)
                 "search" -> cmdSearch(args)
                 "messages" -> cmdMessages(args)
-                "send" -> cmdSend(args)
+                "send" -> cmdSend(args, request.sessionId?.let(ChatViewModelStore::resolveSessionId))
+                "status" -> cmdStatus(args, request)
                 else -> {
                     // [da1032-C] ISSUE-08: the list is built from SUBCOMMANDS —
                     // the same table the dispatch above covers — so the message
@@ -148,6 +154,52 @@ class SessionsOffloadHandler(
         }
     }
 
+    private fun cmdStatus(args: OffloadArgs, request: NativeOffloadRequest): NativeOffloadResult {
+        val id = args.get("id")
+        if (args.positional.size != 1 || id.isNullOrBlank() ||
+            request.argv.drop(1).count { it == "--id" || it.startsWith("--id=") } != 1
+        ) {
+            val err = errorEnvelope("status", "INVALID_ARGS", "Use status --id <dispatch_id>.")
+            return NativeOffloadResult(EXIT_INVALID_ARGS, OffloadOutput.formatBody(err.toString(2), args) + "\n")
+        }
+        val store = com.rikkaminis.app.service.DispatchTasks
+        store.load(context)
+        val task = statusTask(store.tasks.value, id, request.sessionId?.let(ChatViewModelStore::resolveSessionId))
+        if (task == null) {
+            val err = errorEnvelope("status", "DISPATCH_NOT_FOUND", "Unknown or expired dispatch id.")
+            return NativeOffloadResult(EXIT_FAILURE, OffloadOutput.formatBody(err.toString(2), args) + "\n")
+        }
+        val data = task.json()
+        if (task.outstanding && com.rikkaminis.app.service.SessionConcurrencyManager.isSuspended(task.sessionId)) {
+            data.put("status", "Queued")
+        }
+        return emit("status", data, args)
+    }
+
+    private fun cmdRounds(args: OffloadArgs, request: NativeOffloadRequest): NativeOffloadResult {
+        fun reject(exit: Int, code: String, message: String) = NativeOffloadResult(
+            exit, OffloadOutput.formatBody(errorEnvelope("rounds", code, message).toString(2), args) + "\n",
+        )
+        val id = args.get("id") ?: request.sessionId
+        if (args.positional.size != 1 || id.isNullOrBlank() ||
+            request.argv.drop(1).count { it == "--id" || it.startsWith("--id=") } > 1
+        ) {
+            return reject(EXIT_INVALID_ARGS, "INVALID_ARGS", "Use rounds [--id <session_id>]. Outside a chat, --id is required.")
+        }
+        val execution = repo.execution
+            ?: return reject(EXIT_FAILURE, "LEDGER_UNAVAILABLE", "Session ledger is unavailable.")
+        val stats = runBlocking { execution.statsIfPresent(id) }
+            ?: return reject(EXIT_FAILURE, "SESSION_NOT_FOUND", "Session not found.")
+        // Same convention as Token Usage. Zero is meaningful only with complete coverage.
+        val rounds = stats.recordedRounds.takeIf { stats.complete || it > 0L }
+        val data = JSONObject()
+            .put("session_id", id)
+            .put("recorded_rounds", rounds ?: JSONObject.NULL)
+            .put("coverage_complete", stats.complete)
+            .put("coverage_reason", stats.reason ?: JSONObject.NULL)
+        return emit("rounds", data, args)
+    }
+
     private fun cmdHistoryDelete(args: OffloadArgs, request: NativeOffloadRequest): NativeOffloadResult {
         val ids = com.rikkaminis.app.data.SessionHistoryPolicy.ids(args.get("ids")!!)
         val call = com.rikkaminis.app.sandbox.NativeOffloadServer.currentCallContext()
@@ -198,7 +250,7 @@ class SessionsOffloadHandler(
     }
 
     private fun cmdSearch(args: OffloadArgs): NativeOffloadResult {
-        val kws = parseKeywords(args).orEmpty()
+        val kws = messageSearchKeywords(args.get("keywords").orEmpty())
         if (kws.isEmpty()) {
             val err = errorEnvelope(
                 "search",
@@ -307,7 +359,7 @@ class SessionsOffloadHandler(
      * (the capability that makes `task-dispatch`'s manual copy-paste step
      * redundant and lets `spawn_agent` graduate to a real independent session).
      *
-     * Gated by [com.rikkaminis.app.data.SubagentPrefs] — OFF (default) returns
+     * Gated by [com.rikkaminis.app.data.SubagentPrefs] — OFF returns
      * a typed error envelope, so the capability is inert until the user flips
      * the switch. When ON it reuses [com.rikkaminis.app.debug.ChatMutationMethods]
      * (the same `chat.prompt` path as the debug RPC): create a session when no
@@ -315,7 +367,7 @@ class SessionsOffloadHandler(
      * blocks for the final assistant text, `--async` returns immediately with
      * the session id so the caller can poll via `messages`.
      */
-    private fun cmdSend(args: OffloadArgs): NativeOffloadResult {
+    private fun cmdSend(args: OffloadArgs, caller: String?): NativeOffloadResult {
         if (!com.rikkaminis.app.data.SubagentPrefs.isEnabled(context)) {
             val err = errorEnvelope(
                 "send",
@@ -342,11 +394,16 @@ class SessionsOffloadHandler(
             )
         }
         val sessionId = args.get("session") ?: args.get("id")
-        val async = args.hasFlag("async")
+        // Native CLI requests may themselves hold a shell slot. Never block
+        // a saturated parent waiting for work only it can let through.
+        val slots = com.rikkaminis.app.service.SessionConcurrencyManager
+        val deferWait = !args.hasFlag("async") && caller != null && slots.saturatedParent(caller)
+        val async = args.hasFlag("async") || deferWait
         val waitTimeoutSec = (args.getInt("wait-timeout") ?: 600).coerceIn(1, 1800)
 
         val params = org.json.JSONObject()
             .put("prompt", prompt)
+            .put("parentSessionId", caller)
             .put("wait", !async)
             .put("waitTimeout", waitTimeoutSec)
         if (!sessionId.isNullOrBlank()) params.put("sessionId", sessionId)
@@ -370,6 +427,12 @@ class SessionsOffloadHandler(
             val status = result.optString("status")
             val data = JSONObject()
                 .put("session_id", result.optString("sessionId"))
+                .put("dispatch_id", result.optString("dispatchId"))
+                .put("wait_deferred", deferWait)
+                .put("accepted", sendSucceeded(status))
+                .put("user_message_id", result.opt("userMessageId"))
+                .put("assistant_message_id", result.opt("assistantMessageId"))
+                .put("run_id", result.opt("runId"))
                 .put("is_new_session", result.optBoolean("isNewSession"))
                 .put("status", status)
                 .put("model", result.opt("modelName"))
@@ -511,6 +574,13 @@ class SessionsOffloadHandler(
         private const val TOOL_NAME = "minis-sessions-cli"
         private const val EXIT_FAILURE = 1
 
+        /** In-chat status requests are scoped to that dispatch's participants.
+         * A standalone terminal can query by exact ID, without a foreground fallback. */
+        internal fun statusTask(rows: List<DispatchTask>, id: String, caller: String?): DispatchTask? =
+            rows.firstOrNull {
+                it.id == id && (caller == null || caller == it.parentId || caller == it.sessionId)
+            }
+
         /**
          * [deep-audit-1044 A-04] The `prompt` statuses that mean the send (or
          * its async dispatch) really happened: `"Completed"` for `--wait`,
@@ -537,6 +607,9 @@ class SessionsOffloadHandler(
         internal fun sendFailureDetail(result: JSONObject): JSONObject = JSONObject().apply {
             val status = result.optString("status")
             put("session_id", result.optString("sessionId"))
+            if (result.has("dispatchId")) put("dispatch_id", result.opt("dispatchId"))
+            if (result.has("userMessageId")) put("user_message_id", result.opt("userMessageId"))
+            if (result.has("runId")) put("run_id", result.opt("runId"))
             put("is_new_session", result.optBoolean("isNewSession"))
             put("status", status)
             if (result.has("modelName")) put("model", result.opt("modelName"))
@@ -545,7 +618,7 @@ class SessionsOffloadHandler(
                 val reason = if (!result.isNull("pauseReason")) result.optString("pauseReason")
                     else sendErrorReason(status, if (result.isNull("responseText")) null else result.optString("responseText"))
                 put("pauseReason", reason)
-                put("requiresUserAction", true)
+                put("requiresUserAction", result.optBoolean("requiresUserAction", true))
             }
         }
 
@@ -587,7 +660,7 @@ class SessionsOffloadHandler(
          * message still lists an older, shorter set (`send` was dispatchable
          * while the text said "list, search, messages").
          */
-        private val SUBCOMMANDS = listOf("list", "search", "messages", "send") + listOf("candidates", "delete")
+        private val SUBCOMMANDS = listOf("list", "search", "messages", "send") + listOf("candidates", "delete", "rounds", "status")
 
         private const val HELP_TEXT = """minis-sessions-cli - Query historical chat sessions and messages
 
@@ -604,6 +677,10 @@ COMMANDS:
               Results: deleted/already_absent/skipped/partial/failed; inspect db_deleted/files/session_cleanup.
               exit 0 complete, 1 protected/partial/failed, 2 invalid args (zero deletion).
               Message-attached usage disappears with messages; internal usage ledger is retained.
+  status    Read task status by dispatch_id (no prompt, no new session)
+            In a chat, only its own tasks and direct children are visible.
+  rounds    Read recorded main-chat rounds. Defaults to the calling chat.
+            Same-round retries count once. No provider quota or billing data.
   list      List recent sessions (default: 50, max: 100)
   search    Search message content across sessions (requires --keywords)
   messages  Read messages from a specific session (requires --id)
@@ -613,7 +690,7 @@ COMMANDS:
 OPTIONS:
   --keywords <words>    Space-separated keywords (AND logic, required for search)
   --ids <id1,id2,...>   Filter by comma-separated session IDs (list/search)
-  --id <session_id>     Session ID to read messages from (messages)
+  --id <session_id>     Session ID (messages or rounds), dispatch ID (status)
   --full                (messages only) Return full message text up to 50000 chars
   --offset <n>          Skip first n messages, 0-based (default: 0)
   --start <YYYY-MM-DD>  Filter results after this date (inclusive)
@@ -622,8 +699,11 @@ OPTIONS:
                         a usage error, exit 2)
   --prompt <text>       (send only) The prompt to send
   --session <id>        (send only) Continue an existing session (default: new)
+                        An active child cannot send another task.
   --async               (send only) Return immediately with the session id
   --wait                (send only) Block until the reply completes (default; --async wins)
+                        At capacity an agent shell receives Running with
+                        wait_deferred=true. Check status later using dispatch_id.
   --wait-timeout <sec>  (send only) Max wait for --wait completion (default 600)
   --help, -h            Show this help message
   --compact             Minimize JSON output
@@ -633,6 +713,10 @@ OPTIONS ARE PER COMMAND: an option this command does not implement — including
 value option spelled without its value — is a usage error (exit 2), never
 silently ignored. 'list --kewords x' answering every session is precisely the
 silent wrong answer this rule exists to prevent.
+
+OUTPUT (rounds):
+  session_id, recorded_rounds (null if no rounds were recorded and coverage is
+  incomplete), coverage_complete, coverage_reason. Partial counts are lower bounds.
 
 OUTPUT (list):
   Each session includes: session_id, title, preview (first user message,
@@ -656,6 +740,8 @@ WORKFLOW:
   4. Use --offset to paginate through long conversations
 
 EXAMPLES:
+  minis-sessions-cli rounds --compact
+  minis-sessions-cli rounds --id <session_id>
   minis-sessions-cli list
   minis-sessions-cli list --limit 10
   minis-sessions-cli list --keywords python flask
