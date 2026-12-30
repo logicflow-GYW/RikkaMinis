@@ -53,6 +53,33 @@ class HeadlessPromptDropContractTest {
         assertNotNull(b.responseText)
     }
 
+    @Test
+    fun `context pause returns an explicit user-action result`() {
+        val r = pausedPromptResult("image_budget")
+        assertEquals("Paused", r.status)
+        assertEquals("image_budget", r.pauseReason)
+        assertTrue(r.requiresUserAction)
+        assertFalse(r.timedOut)
+        assertEquals(0, r.deletedMessageCount)
+    }
+
+    @Test
+    fun `a paused queue settles the headless handoff without waiting forever`() {
+        val body = fnBody(codeOnly(readRunner()), "suspend fun prompt(")
+        assertTrue("the queued wait must observe a context pause", pauseSettlesQueuedWait(body))
+        val pauseAdmission = body.indexOf("admission == SendAdmission.CONTEXT_PAUSED")
+        val rejected = body.indexOf("if (!started)")
+        assertTrue("pause admission must settle before ordinary rejection", pauseAdmission >= 0 && pauseAdmission < rejected)
+    }
+
+    @Test
+    fun `negative control - ignoring pause in the queued wait is caught`() {
+        val original = readRunner()
+        val mutated = original.replace("pause != null || streaming", "streaming")
+        assertFalse("the mutation must apply", original == mutated)
+        assertFalse(pauseSettlesQueuedWait(fnBody(codeOnly(mutated), "suspend fun prompt(")))
+    }
+
     // ── the source shape: prompt() decides before it drains ─────────────────
 
     @Test
@@ -110,6 +137,14 @@ class HeadlessPromptDropContractTest {
     }
 
     // ── helpers ─────────────────────────────────────────────────────────────
+
+    private fun pauseSettlesQueuedWait(body: String): Boolean {
+        val start = body.indexOf("if (admission == SendAdmission.QUEUED")
+        if (start < 0) return false
+        val wait = braceSlice(body, body.indexOf('{', start))
+        return wait.contains("combine(vm.isStreaming, vm.messages, vm.contextPause)") &&
+            wait.contains("pause != null || streaming")
+    }
 
     private fun acceptedAdmissionIncludesQueue(body: String): Boolean =
         body.contains("val started = admission != SendAdmission.REJECTED") &&

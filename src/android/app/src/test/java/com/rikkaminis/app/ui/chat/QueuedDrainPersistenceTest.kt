@@ -51,7 +51,7 @@ class QueuedDrainPersistenceTest {
         val body = drainBody()
         assertTrue(
             "drain must bind the appended entity: the id is what the UI row and the agentHistory entry carry",
-            body.contains("val userEntity = chatRepository.appendMessage(sid, \"user\", userPartsJson)"),
+            bindsStableUserEntity(body),
         )
     }
 
@@ -128,7 +128,7 @@ class QueuedDrainPersistenceTest {
         val inject = injectBody()
         assertTrue(
             "the twin must keep binding the appended entity",
-            inject.contains("val userEntity = chatRepository.appendMessage("),
+            bindsStableUserEntity(inject),
         )
         assertTrue(
             "the twin must keep sending the persisted id",
@@ -171,6 +171,34 @@ class QueuedDrainPersistenceTest {
     }
 
     // ── helpers ────────────────────────────────────────────────────────────
+
+    // Context-pause recovery can revisit a queue item after process death.
+    // The repository now owns stable receipt reuse: a separate DAO lookup can
+    // race the append and bypasses tolerant reads. The original probe pinned
+    // that superseded spelling. Keep the binding and explicit reuse contract,
+    // including negative controls for dropped receipts and disabled reuse.
+    private fun bindsStableUserEntity(body: String): Boolean = Regex(
+        """val\s+userEntity\s*=\s*chatRepository\.appendMessage\(\s*sid,\s*"user",\s*userPartsJson,\s*stableId\s*=\s*stableQueuedRowId,\s*reuseExistingStableId\s*=\s*true,?\s*\)""",
+    ).containsMatchIn(body)
+
+    @Test
+    fun `stable binding probe rejects an append whose entity is dropped`() {
+        assertFalse(bindsStableUserEntity(
+            """chatRepository.appendMessage(sid, "user", userPartsJson, stableId = stableQueuedRowId, reuseExistingStableId = true)""",
+        ))
+        assertFalse(bindsStableUserEntity(
+            """val userEntity = chatRepository.appendMessage(sid, "user", userPartsJson, stableId = stableQueuedRowId, reuseExistingStableId = false)""",
+        ))
+    }
+
+    @Test
+    fun `stable binding probe accepts only the durable receipt expression`() {
+        assertTrue(bindsStableUserEntity(
+            """val userEntity = chatRepository.appendMessage(
+                sid, "user", userPartsJson, stableId = stableQueuedRowId, reuseExistingStableId = true,
+            )""",
+        ))
+    }
 
     private fun slice(relative: String, startMarker: String, endMarker: String): String {
         val text = readRepoFile(relative)

@@ -57,7 +57,11 @@ class CompactCancelOnStopTest {
     @Test
     fun `cancelStream kills stream compact and send shell in order`() {
         val vm = readRepoFile("app/src/main/java/com/rikkaminis/app/ui/chat/ChatViewModel.kt")
+        // The idle context-pause arm has no stream or send shell. Bound the
+        // active-run ordering pin to its own synchronized teardown branch.
         val cancelBody = vm.substringAfter("fun cancelStream() {")
+            .substringBefore("fun resume() {")
+            .substringAfter("synchronized(_isStreaming) {")
         val atStream = cancelBody.indexOf("streamJob?.cancel()")
         val atCompact = cancelBody.indexOf("compactJob?.cancel()")
         val atShell = cancelBody.indexOf("sendShellJob?.cancel()")
@@ -74,10 +78,13 @@ class CompactCancelOnStopTest {
         val vm = readRepoFile("app/src/main/java/com/rikkaminis/app/ui/chat/ChatViewModel.kt")
         // The send shell: only the sendMessage launch (the one that awaits
         // the auto-compact before streamJob is assigned) stores the shell job.
-        val shellAssign = vm.indexOf("sendShellJob = viewModelScope.launch(Dispatchers.IO)")
+        val sendBody = vm.substringAfter("fun sendMessage(rawText: String")
+            .substringBefore("internal suspend fun runAgentLoop(")
+        val shellAssign = sendBody.indexOf("sendShellJob = viewModelScope.launch(Dispatchers.IO)")
         assertTrue("sendMessage shell job not stored", shellAssign >= 0)
         // The shell assignment must precede the compact wait it guards.
-        val awaitWait = vm.indexOf("awaitAutoCompactIfNeeded()")
+        val awaitWait = sendBody.indexOf("awaitAutoCompactIfNeeded()")
+        assertTrue("sendMessage compact wait missing", awaitWait >= 0)
         assertTrue(shellAssign < awaitWait)
 
         val lifecycle = readRepoFile(

@@ -27,32 +27,39 @@ class R5C3EditToolGatesWiringTest {
     // ── C-C-05: edit sends skip the context gates ───────────────────────────
 
     @Test
-    fun `edit sends skip all three context gates`() {
-        val probe = vm.indexOf("val editingSend = _editingMessageId.value != null")
+    fun `edit sends skip old-history context gates`() {
+        val body = vm.substringAfter("fun sendMessage(rawText: String")
+            .substringBefore("internal suspend fun runAgentLoop(")
+        val probe = body.indexOf("val editingSend = _editingMessageId.value != null")
         assertTrue("edit-send probe missing", probe > 0)
-        assertTrue(
-            "the pre-send context check must be guarded by the edit probe",
-            vm.contains("if (!editingSend && !checkContextBeforeSend())"),
-        )
-        val compact = vm.indexOf("if (!editingSend) maybeTriggerAutoCompact()")
-        val await = vm.indexOf("if (!editingSend) awaitAutoCompactIfNeeded()")
+        assertTrue("old usage cannot reject an edit before its new projection exists",
+            !body.contains("checkContextBeforeSend()"))
+        assertTrue("an edit must bypass the old context-pause queue admission",
+            body.contains("if (_contextPause.value != null && !editingSend)"))
+        val compact = body.indexOf("if (!editingSend) maybeTriggerAutoCompact()")
+        val await = body.indexOf("if (!editingSend) awaitAutoCompactIfNeeded()")
         assertTrue("auto-compact trigger must be skipped for edits ($compact > $probe)", compact > probe)
         assertTrue("auto-compact await must be skipped for edits ($await > $probe)", await > probe)
     }
 
     @Test
-    fun `a refused send cannot leave edit state behind`() {
-        val stash = vm.indexOf("pendingExhaustedText = trimmed")
-        assertTrue("EXHAUSTED stash missing", stash > 0)
-        val window = vm.substring(maxOf(0, stash - 700), stash)
-        assertTrue(
-            "a refused send must clear the edit id",
-            window.contains("_editingMessageId.value = null"),
-        )
-        assertTrue(
-            "a refused send must clear the pre-edit attachments",
-            window.contains("_preEditAttachments.value = null"),
-        )
+    fun `only a claimed edit consumes its editor state before rewriting history`() {
+        val body = vm.substringAfter("fun sendMessage(rawText: String")
+            .substringBefore("internal suspend fun runAgentLoop(")
+        val claim = body.indexOf("if (!claimed) {")
+        val clear = body.indexOf("_editingMessageId.value = null")
+        val rewrite = body.indexOf("truncateBeforeEdit(editingId)")
+        assertTrue("claim refusal and edit consumption must exist", claim >= 0 && clear > claim)
+        val refusal = body.substring(claim, clear)
+        assertTrue("a losing edit must return the composer text",
+            refusal.contains("restoreComposerAfterRefusal(text)"))
+        assertTrue("a losing edit must refuse before consuming editor state",
+            refusal.contains("return SendAdmission.REJECTED"))
+        assertTrue("the edit must clear its attachment snapshot before truncation",
+            body.indexOf("_preEditAttachments.value = null", clear) in clear until rewrite)
+        assertTrue("the edit must clear its paste snapshot before truncation",
+            body.indexOf("_preEditPastes.value = null", clear) in clear until rewrite)
+        assertTrue("history rewrite must follow edit consumption", rewrite > clear)
     }
 
     // ── C-C-04①: in-place sub-message cut clears an anchored marker ─────────

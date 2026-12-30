@@ -23,6 +23,18 @@ import org.junit.Test
  */
 class ImageElisionPlanTest {
 
+    @Test fun legacyOnlyImagesKeepTheirProseAndReceiveReadableReferences() {
+        val bytes = byteArrayOf(1, 2, 3)
+        val original = LLMMessage(LLMMessage.Role.USER, "original prose",
+            imageParts = listOf(LLMMessage.ImagePart(bytes, "image/png")))
+        val out = planImageElision(listOf(original), setOf(hash(bytes)), ::placeholder) { "/saved.png" }
+        assertEquals(listOf(AgentContentPart.Text("original prose"), AgentContentPart.Text("ELIDED[/saved.png]")),
+            out.messages.single().contentParts)
+        assertTrue(out.messages.single().imageParts.isEmpty())
+        assertEquals(1, original.imageParts.size)
+        assertEquals(setOf(hash(bytes)), out.droppedIdsByMessage.single())
+    }
+
     private fun placeholder(path: String?): String = "ELIDED[$path]"
 
     private fun userMsg(

@@ -36,6 +36,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.rikkaminis.app.config.PrefsWriteBus
 import com.rikkaminis.app.data.AgentRuntimeLimitsPrefs
 import com.rikkaminis.app.data.ConcurrencyPrefs
 import com.rikkaminis.app.data.SubagentPrefs
@@ -70,9 +71,10 @@ import com.rikkaminis.app.ui.components.pollWhileStarted
  *   - a knob's edit can no longer roll back another knob captured at page-open
  *     (the batched Save had to snapshot all 40 values to stay honest, and the
  *     [dv22-b1] listener arms below existed to survive that reset);
- *   - effective-when is unchanged and deliberately NOT immediate-in-run: the
- *     agent-loop limits are read at the next run, worker-scoped limits at the
- *     next worker spawn, the /tmp sweep knobs at the next sweep.
+ *   - numeric agent-loop limits are read at the next run, worker-scoped
+ *     limits at the next worker spawn, and /tmp sweep knobs at the next sweep;
+ *   - the context-management switches are read at every new operation
+ *     boundary, and leave already-started operations free to commit.
  *
  * [ui/runtime-page-adjust-1006] The pinned compaction-model picker moved to
  * ModelGroupsScreen (Settings → Model Groups): it is a model-routing role
@@ -82,6 +84,7 @@ import com.rikkaminis.app.ui.components.pollWhileStarted
 @Composable
 fun RuntimeLimitsScreen(onBack: () -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
+    val limits = remember(context) { AgentRuntimeLimitsPrefs.also { it.prime(context) } }
 
     // ── Group 1 state ──
     var subagentEnabled by remember { mutableStateOf(SubagentPrefs.isEnabled(context)) }
@@ -120,6 +123,9 @@ fun RuntimeLimitsScreen(onBack: () -> Unit) {
     var providerSlots by remember { mutableStateOf(AgentRuntimeLimitsPrefs.providerSlots()) }
     var queueAdmission by remember { mutableStateOf(AgentRuntimeLimitsPrefs.queueAdmission()) }
     // [feat/chat-tuning-panel-b] Group 5 + 6.
+    var autoContextOffloadEnabled by remember { mutableStateOf(limits.autoContextOffloadEnabled()) }
+    var autoCompactEnabled by remember { mutableStateOf(limits.autoCompactEnabled()) }
+    var autoContextTrimEnabled by remember { mutableStateOf(limits.autoContextTrimEnabled()) }
     var autoCompactMinTailTokens by remember { mutableStateOf(AgentRuntimeLimitsPrefs.autoCompactMinTailTokens()) }
     var autoCompactMinIntervalMin by remember { mutableStateOf(AgentRuntimeLimitsPrefs.autoCompactMinIntervalMin()) }
     // [feat/compact-model-pin-1005 → ui/runtime-page-adjust-1006] The picker
@@ -234,6 +240,12 @@ fun RuntimeLimitsScreen(onBack: () -> Unit) {
                     providerSlots = AgentRuntimeLimitsPrefs.providerSlots()
                 AgentRuntimeLimitsPrefs.KEY_QUEUE_ADMISSION ->
                     queueAdmission = AgentRuntimeLimitsPrefs.queueAdmission()
+                AgentRuntimeLimitsPrefs.KEY_AUTO_CONTEXT_OFFLOAD_ENABLED ->
+                    autoContextOffloadEnabled = AgentRuntimeLimitsPrefs.autoContextOffloadEnabled()
+                AgentRuntimeLimitsPrefs.KEY_AUTO_COMPACT_ENABLED ->
+                    autoCompactEnabled = AgentRuntimeLimitsPrefs.autoCompactEnabled()
+                AgentRuntimeLimitsPrefs.KEY_AUTO_CONTEXT_TRIM_ENABLED ->
+                    autoContextTrimEnabled = AgentRuntimeLimitsPrefs.autoContextTrimEnabled()
                 AgentRuntimeLimitsPrefs.KEY_AUTO_COMPACT_MIN_TAIL_TOKENS ->
                     autoCompactMinTailTokens = AgentRuntimeLimitsPrefs.autoCompactMinTailTokens()
                 AgentRuntimeLimitsPrefs.KEY_AUTO_COMPACT_MIN_INTERVAL_MIN ->
@@ -278,6 +290,19 @@ fun RuntimeLimitsScreen(onBack: () -> Unit) {
                     heavyGateTimeoutSec = AgentRuntimeLimitsPrefs.heavyGateTimeoutSec()
             }
         }
+        // Field writes actively deliver their own handle as well. This keeps
+        // the three live policies visible even if a passive callback is delayed.
+        val policySink = PrefsWriteBus.Sink { written, key ->
+            when (key) {
+                AgentRuntimeLimitsPrefs.KEY_AUTO_CONTEXT_OFFLOAD_ENABLED ->
+                    autoContextOffloadEnabled = written.getBoolean(key, AgentRuntimeLimitsPrefs.DEFAULT_AUTO_CONTEXT_OFFLOAD_ENABLED)
+                AgentRuntimeLimitsPrefs.KEY_AUTO_COMPACT_ENABLED ->
+                    autoCompactEnabled = written.getBoolean(key, AgentRuntimeLimitsPrefs.DEFAULT_AUTO_COMPACT_ENABLED)
+                AgentRuntimeLimitsPrefs.KEY_AUTO_CONTEXT_TRIM_ENABLED ->
+                    autoContextTrimEnabled = written.getBoolean(key, AgentRuntimeLimitsPrefs.DEFAULT_AUTO_CONTEXT_TRIM_ENABLED)
+            }
+        }
+        PrefsWriteBus.register(policySink)
         val limitsPrefs = app.getSharedPreferences(AgentRuntimeLimitsPrefs.PREFS, Context.MODE_PRIVATE)
         val concurrencyPrefs = app.getSharedPreferences(ConcurrencyPrefs.PREFS, Context.MODE_PRIVATE)
         val subagentPrefs = app.getSharedPreferences(SubagentPrefs.PREFS, Context.MODE_PRIVATE)
@@ -285,6 +310,7 @@ fun RuntimeLimitsScreen(onBack: () -> Unit) {
         concurrencyPrefs.registerOnSharedPreferenceChangeListener(listener)
         subagentPrefs.registerOnSharedPreferenceChangeListener(listener)
         onDispose {
+            PrefsWriteBus.unregister(policySink)
             limitsPrefs.unregisterOnSharedPreferenceChangeListener(listener)
             concurrencyPrefs.unregisterOnSharedPreferenceChangeListener(listener)
             subagentPrefs.unregisterOnSharedPreferenceChangeListener(listener)
@@ -516,8 +542,35 @@ fun RuntimeLimitsScreen(onBack: () -> Unit) {
             }
             LimitsSectionFooter(stringResource(R.string.runtime_limits_network_footer))
 
-            // ── [feat/chat-tuning-panel-b] 5. Context & memory budget ─────
+            // ── Context management ────────────────────────────────────
             LimitsSectionCard(title = stringResource(R.string.runtime_limits_section_context)) {
+                LimitsSwitchRow(
+                    title = stringResource(R.string.runtime_auto_context_offload),
+                    subtitle = stringResource(R.string.runtime_auto_context_offload_desc),
+                    checked = autoContextOffloadEnabled,
+                    onCheckedChange = {
+                        autoContextOffloadEnabled = it
+                        AgentRuntimeLimitsPrefs.saveAutoContextOffloadEnabled(context, it)
+                    },
+                )
+                LimitsSwitchRow(
+                    title = stringResource(R.string.runtime_auto_compact),
+                    subtitle = stringResource(R.string.runtime_auto_compact_desc),
+                    checked = autoCompactEnabled,
+                    onCheckedChange = {
+                        autoCompactEnabled = it
+                        AgentRuntimeLimitsPrefs.saveAutoCompactEnabled(context, it)
+                    },
+                )
+                LimitsSwitchRow(
+                    title = stringResource(R.string.runtime_auto_context_trim),
+                    subtitle = stringResource(R.string.runtime_auto_context_trim_desc),
+                    checked = autoContextTrimEnabled,
+                    onCheckedChange = {
+                        autoContextTrimEnabled = it
+                        AgentRuntimeLimitsPrefs.saveAutoContextTrimEnabled(context, it)
+                    },
+                )
                 LimitsSliderRow(
                     title = stringResource(R.string.runtime_limits_compact_tail),
                     subtitle = stringResource(R.string.runtime_limits_compact_tail_desc),
@@ -537,7 +590,14 @@ fun RuntimeLimitsScreen(onBack: () -> Unit) {
                     max = AgentRuntimeLimitsPrefs.COMPACT_INTERVAL_MAX_MIN,
                     onCommit = { autoCompactMinIntervalMin = it },
                     onCommitFinished = { AgentRuntimeLimitsPrefs.save(context, autoCompactMinIntervalMin = autoCompactMinIntervalMin) },
+                    enabled = autoCompactEnabled,
+                    showDivider = false,
                 )
+            }
+            LimitsSectionFooter(stringResource(R.string.runtime_context_management_desc))
+            LimitsSectionFooter(stringResource(R.string.runtime_context_tool_limits_desc))
+
+            LimitsSectionCard(title = stringResource(R.string.runtime_limits_section_memory)) {
                 LimitsSliderRow(
                     title = stringResource(R.string.runtime_limits_memory_inject),
                     subtitle = stringResource(R.string.runtime_limits_memory_inject_desc),
@@ -807,6 +867,9 @@ fun RuntimeLimitsScreen(onBack: () -> Unit) {
                         firstChunkProxySec = AgentRuntimeLimitsPrefs.FIRST_CHUNK_PROXY_DEFAULT_SEC,
                         providerSlots = AgentRuntimeLimitsPrefs.PROVIDER_SLOTS_DEFAULT,
                         queueAdmission = AgentRuntimeLimitsPrefs.QUEUE_ADMISSION_DEFAULT,
+                        autoContextOffloadEnabled = AgentRuntimeLimitsPrefs.DEFAULT_AUTO_CONTEXT_OFFLOAD_ENABLED,
+                        autoCompactEnabled = AgentRuntimeLimitsPrefs.DEFAULT_AUTO_COMPACT_ENABLED,
+                        autoContextTrimEnabled = AgentRuntimeLimitsPrefs.DEFAULT_AUTO_CONTEXT_TRIM_ENABLED,
                         autoCompactMinTailTokens = AgentRuntimeLimitsPrefs.COMPACT_TAIL_TOKENS_DEFAULT,
                         autoCompactMinIntervalMin = AgentRuntimeLimitsPrefs.COMPACT_INTERVAL_DEFAULT_MIN,
                         memoryInjectLines = AgentRuntimeLimitsPrefs.MEMORY_INJECT_LINES_DEFAULT,
@@ -1074,6 +1137,7 @@ internal fun LimitsSliderRow(
     onCommit: (Int) -> Unit,
     onCommitFinished: (() -> Unit)? = null,
     showDivider: Boolean = true,
+    enabled: Boolean = true,
 ) {
     Column(
         modifier = Modifier
@@ -1107,6 +1171,7 @@ internal fun LimitsSliderRow(
             )
         }
         Slider(
+            enabled = enabled,
             value = value.toFloat(),
             // [T-slider-visible-snap] roundToInt, not toInt(): with the
             // non-exact slot fallback the Slider hands back fractional slot

@@ -568,6 +568,9 @@ internal class ChatAgentTraceObserver(
             AgentTerminalReason.DEADLINE_EXCEEDED -> "deadline_reached"
             AgentTerminalReason.PROCESS_INTERRUPTED -> "process_interrupted"
             AgentTerminalReason.PERSISTENCE_FAILED -> "persistence_failed"
+            AgentTerminalReason.CONTEXT_LIMIT_REACHED -> "context_limit_reached"
+            AgentTerminalReason.IMAGE_BUDGET_EXCEEDED -> "image_budget_exceeded"
+            AgentTerminalReason.CONTEXT_COMPACTION_PENDING -> "context_compaction_pending"
             // schema 无 outcome_unknown 枚举；结果未知最接近"执行未确认完成"语义
             AgentTerminalReason.OUTCOME_UNKNOWN -> "process_interrupted"
         }

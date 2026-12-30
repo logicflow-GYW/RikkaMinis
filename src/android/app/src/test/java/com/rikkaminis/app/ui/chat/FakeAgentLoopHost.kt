@@ -77,6 +77,38 @@ internal class FakeAgentLoopHost(
     seedUserPrompt: String? = "harness user prompt",
 ) : AgentLoopHost {
 
+    override var contextManagementPolicy = ContextManagementPolicy(true, true, true)
+    override var isContextCompacting = false
+    override var pendingContextLogicalRoundId: String? = null
+    var contextWindow = 200_000
+    var awaitCompactAction: (() -> Unit)? = null
+    var offloadAction: (() -> Unit)? = null
+    var compactAction: (() -> Unit)? = null
+    var trimAction: (() -> Unit)? = null
+    var pauseFailure: Exception? = null
+    var dispatchFailure: Exception? = null
+    var modelProjection: ((List<LLMMessage>) -> List<LLMMessage>)? = null
+    var providerSwitchAction: ((LLMProvider) -> Unit)? = null
+    val contextPauses = mutableListOf<ContextPauseDescriptor>()
+    data class Dispatch(val roundId: String, val attemptId: String, val runId: String, val modelId: String)
+    val modelDispatches = mutableListOf<Dispatch>()
+    override suspend fun awaitContextCompaction(): Boolean {
+        record("awaitContextCompaction")
+        awaitCompactAction?.invoke()
+        return !isContextCompacting
+    }
+    override suspend fun pauseForContext(descriptor: ContextPauseDescriptor) {
+        pauseFailure?.let { throw it }
+        contextPauses.add(descriptor)
+        record("pauseForContext")
+    }
+    override suspend fun onContextRequestReady() { record("onContextRequestReady") }
+    override suspend fun recordModelDispatch(logicalRoundId: String, attemptId: String, runId: String, modelId: String) {
+        dispatchFailure?.let { throw it }
+        modelDispatches.add(Dispatch(logicalRoundId, attemptId, runId, modelId))
+        record("recordModelDispatch")
+    }
+
     // ── ordered ground-truth log ──
     val calls = mutableListOf<String>()
     private fun record(label: String) { calls.add(label) }
@@ -181,7 +213,9 @@ internal class FakeAgentLoopHost(
     // ── history / context ──
     override val agentHistory: MutableList<LLMMessage> get() = history
     override fun sanitizeAgentHistory() { record("sanitizeAgentHistory") }
-    override fun effectiveContextWindowTokens(): Int? = 200_000
+    override fun effectiveContextWindowTokens(): Int? = contextWindow
+    override fun projectMessagesForModel(messages: List<LLMMessage>): List<LLMMessage> =
+        modelProjection?.invoke(messages) ?: messages
     override fun effectiveAgentHistory(): List<LLMMessage> = history.toList()
     override fun applyRequestImageBudget(messages: List<LLMMessage>): List<LLMMessage> = messages
     override fun checkContextBeforeSend(): Boolean = true
@@ -189,15 +223,18 @@ internal class FakeAgentLoopHost(
     override fun offloadContextIfNeeded(contextWindow: Int, lastContextTokens: Int, force: Boolean): Int? {
         offloadCalls.add(Triple(contextWindow, lastContextTokens, force))
         record("offloadContextIfNeeded(force=$force)")
+        offloadAction?.invoke()
         return offloadResultTokens
     }
     override fun trimContextHistoryWindow(contextWindow: Int, lastContextTokens: Int) {
         trimCalls.add(contextWindow to lastContextTokens)
         record("trimContextHistoryWindow")
+        trimAction?.invoke()
     }
     override suspend fun maybeAutoCompactInLoop(contextWindow: Int, lastContextTokens: Int): Boolean {
         compactCalls.add(contextWindow to lastContextTokens)
         record("maybeAutoCompactInLoop")
+        compactAction?.invoke()
         return autoCompactVerdict
     }
     override fun unavailableGroupMembers(): List<String> = emptyList()
@@ -419,6 +456,7 @@ internal class FakeAgentLoopHost(
     }
     override fun setCurrentProvider(provider: LLMProvider) {
         providerSwitches.add(provider.name)
+        providerSwitchAction?.invoke(provider)
         record("setCurrentProvider(${provider.name})")
     }
     override fun setProviderName(label: String) { record("setProviderName($label)") }

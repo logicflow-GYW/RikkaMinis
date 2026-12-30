@@ -1,7 +1,7 @@
 package com.rikkaminis.app.debug
 
 import java.io.File
-import org.junit.Assert.assertFalse
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -210,20 +210,33 @@ class HeadlessChatRunnerSessionLoadedSelectModelTest {
         // The explicit admission result is captured synchronously on Main so
         // queued sends are not lost in the stream preemption hand-off.
         val prompt = fnBody(source(mutationFile), "suspend fun uiPrompt(")
-        val call = prompt.indexOf("vm.sendMessage(")
-        val admission = prompt.indexOf("SendAdmission.REJECTED")
+        // Context pauses now accept durable queued input while intentionally
+        // keeping the run idle. The old literal `put("isStreaming", started)`
+        // is no longer correct: acceptance must remain synchronous, and the
+        // response must gate streaming plus name the paused user-action state.
+        assertEquals("uiPrompt admission/paused response contract", emptySet<String>(), admissionViolations(prompt))
+    }
+
+    private fun admissionViolations(prompt: String): Set<String> = buildSet {
+        val qualified = "(?:[A-Za-z_]\\w*\\.)*"
+        val accepted = Regex(
+            "val\\s+accepted\\s*=\\s*${qualified}withContext\\(\\s*${qualified}Dispatchers\\.Main\\s*\\)\\s*\\{\\s*" +
+                "vm\\.sendMessage\\(text\\)\\s*!=\\s*${qualified}SendAdmission\\.REJECTED\\s*}",
+        )
+        if (!accepted.containsMatchIn(prompt)) add("synchronous_admission")
+        if (!Regex("(?m)^\\s*val\\s+started\\s*=\\s*accepted\\s*$").containsMatchIn(prompt)) add("forward_acceptance")
+        if (!Regex("put\\(\"isStreaming\",\\s*started\\s*&&\\s*vm\\.contextPause\\.value\\s*==\\s*null\\s*\\)")
+                .containsMatchIn(prompt)) add("streaming_response")
+        val pauseStart = prompt.indexOf("vm.contextPause.value?.let { pause ->")
+        val pauseOpen = if (pauseStart >= 0) prompt.indexOf('{', pauseStart) else -1
+        val pauseEnd = if (pauseOpen >= 0) matchingBrace(prompt, pauseOpen) else -1
+        val pauseBody = if (pauseEnd >= 0) prompt.substring(pauseOpen + 1, pauseEnd) else ""
+        if (!pauseBody.contains("put(\"status\", \"Paused\")") ||
+            !pauseBody.contains("put(\"pauseReason\", pause.reason)") ||
+            !pauseBody.contains("put(\"requiresUserAction\", true)")) add("paused_response")
+        val dispatch = prompt.indexOf("vm.sendMessage(")
         val read = prompt.indexOf("vm.isStreaming.value")
-        assertTrue("uiPrompt must dispatch", call >= 0)
-        assertTrue("uiPrompt must inspect explicit admission", admission > call)
-        assertTrue(
-            "uiPrompt must report accepted queued prompts even during the preempt hand-off",
-            prompt.contains("val started = accepted"),
-        )
-        assertTrue(
-            "uiPrompt must put the measured acceptance into the response",
-            prompt.substring(admission).contains("put(\"isStreaming\", started)"),
-        )
-        assertTrue("uiPrompt must not rely on a post-call global streaming sample", read < 0 || read < admission)
+        if (read >= 0 && read > dispatch) add("post_call_streaming_sample")
     }
 
     @Test
@@ -328,10 +341,25 @@ class HeadlessChatRunnerSessionLoadedSelectModelTest {
         assertTrue("explicit admission check must exist", original in prompt)
         val mutated = prompt.replace(original, "false")
         assertTrue("the mutation must apply", mutated != prompt)
-        assertFalse(
-            "a queued prompt must not be reported as dropped",
-            mutated.contains("SendAdmission.REJECTED") ||
-                mutated.contains("val started = accepted || vm.isStreaming.value"),
+        assertEquals("a queued prompt must not be reported as dropped",
+            setOf("synchronous_admission"), admissionViolations(mutated))
+    }
+
+    @Test
+    fun `negative controls - each acceptance and pause response decision is required`() {
+        val prompt = fnBody(source(mutationFile), "suspend fun uiPrompt(")
+        val mutations = listOf(
+            Triple("val started = accepted", "val started = false", "forward_acceptance"),
+            Triple("put(\"isStreaming\", started && vm.contextPause.value == null)", "put(\"isStreaming\", true)", "streaming_response"),
+            Triple("put(\"isStreaming\", started && vm.contextPause.value == null)", "put(\"isStreaming\", started)", "streaming_response"),
+            Triple("put(\"status\", \"Paused\")", "put(\"status\", \"Completed\")", "paused_response"),
+            Triple("put(\"pauseReason\", pause.reason)", "put(\"pauseReason\", \"unknown\")", "paused_response"),
+            Triple("put(\"requiresUserAction\", true)", "put(\"requiresUserAction\", false)", "paused_response"),
+            Triple("val started = accepted", "val started = accepted\n        val stale = vm.isStreaming.value", "post_call_streaming_sample"),
         )
+        for ((before, after, arm) in mutations) {
+            assertEquals("mutation anchor must occur exactly once: $before", 1, Regex(Regex.escape(before)).findAll(prompt).count())
+            assertEquals("mutation must fail exactly its intended arm: $before", setOf(arm), admissionViolations(prompt.replace(before, after)))
+        }
     }
 }

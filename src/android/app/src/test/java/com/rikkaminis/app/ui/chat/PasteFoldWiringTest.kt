@@ -157,7 +157,8 @@ class PasteFoldWiringTest {
         )
         val expand = body.indexOf("expandPastedText(rawText)")
         assertTrue("sendMessage must expand the folded pastes", expand >= 0)
-        val firstUse = body.indexOf("if (_isStreaming.value)")
+        val firstUse = body.indexOf("enqueuePromptIfStreaming(text)")
+        assertTrue("the streaming queue call must remain visible to this pin", firstUse >= 0)
         assertTrue("the expansion must precede the enqueue branch", expand < firstUse)
     }
 

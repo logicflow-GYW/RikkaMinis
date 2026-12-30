@@ -16,6 +16,13 @@ class SessionRunOutcomeTest {
     }
 
     @Test
+    fun `context pause has its own outcome and explicit stop still wins`() {
+        assertEquals(SessionRunOutcome.CONTEXT_PAUSED, SessionRunOutcome.fromFlags(false, false, true))
+        assertEquals(SessionRunOutcome.CONTEXT_PAUSED, SessionRunOutcome.fromFlags(true, false, true))
+        assertEquals(SessionRunOutcome.CANCELLED, SessionRunOutcome.fromFlags(true, true, true))
+    }
+
+    @Test
     fun `a manual stop overrides a pending failure`() {
         val errors = StreamErrorFlags()
         val cancellations = StreamCancellationFlags()

@@ -77,7 +77,7 @@ class AgentLoopProtocolTerminalTest {
                 .map { ChatStreamJsonl.decode(ChatStreamJsonl.encode(it))!! }
             val h = FakeAgentLoopHost(agentTools = listOf(tool))
             h.scripts.add(TurnScript(chunks)); h.scripts.add(done())
-            engine(h).runAgentLoop(provider("first"), null)
+            assertTrue(engine(h).runAgentLoop(provider("first"), null) is AgentLoopRunResult.ContextPaused)
             assertTrue(h.toolExecutions.isEmpty())
             val parts = h.agentHistory.flatMap { it.contentParts }
             assertEquals(1, parts.filterIsInstance<AgentContentPart.ToolUse>().count { it.id == "fixture-id" })
@@ -85,7 +85,10 @@ class AgentLoopProtocolTerminalTest {
             assertEquals(tool.name, result.name)
             assertTrue(result.isError)
             assertTrue(result.content.contains("context window"))
-            assertEquals(2, h.streamRequests.size)
+            assertEquals(1, h.streamRequests.size)
+            assertEquals(1, h.persistedTurns.size)
+            assertEquals(1, h.persistedToolResults.size)
+            assertEquals(ContextPauseDescriptor.CONTEXT_LIMIT, h.contextPauses.single().reason)
         }
     }
 

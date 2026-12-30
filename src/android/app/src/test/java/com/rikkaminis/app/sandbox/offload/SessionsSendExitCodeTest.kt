@@ -82,6 +82,49 @@ class SessionsSendExitCodeTest {
         assertEquals("error", SessionsOffloadHandler.sendErrorReason("Error", null))
     }
 
+    @Test
+    fun `a pause retains non-success exit and explicit action diagnostics`() {
+        val detail = SessionsOffloadHandler.sendFailureDetail(org.json.JSONObject()
+            .put("sessionId", "s-paused").put("isNewSession", false)
+            .put("status", "Paused").put("pauseReason", "image_budget")
+            .put("responseText", "image_budget").put("requiresUserAction", true))
+        assertEquals(1, SessionsOffloadHandler.sendExitFor("Paused"))
+        assertFalse(SessionsOffloadHandler.sendSucceeded("Paused"))
+        assertEquals("Paused", detail.getString("status"))
+        assertEquals("s-paused", detail.getString("session_id"))
+        assertEquals("image_budget", detail.getString("pauseReason"))
+        assertTrue(detail.getBoolean("requiresUserAction"))
+        assertFalse("a pause reason is not an assistant answer", detail.has("response_text"))
+    }
+
+    @Test
+    fun `ordinary refusal detail does not acquire pause metadata`() {
+        val detail = SessionsOffloadHandler.sendFailureDetail(org.json.JSONObject()
+            .put("sessionId", "s-error").put("status", "Error")
+            .put("responseText", "provider disabled").put("timedOut", false))
+        assertEquals("Error", detail.getString("status"))
+        assertFalse(detail.has("pauseReason"))
+        assertFalse(detail.has("requiresUserAction"))
+        assertFalse(detail.getBoolean("timed_out"))
+        assertFalse(detail.has("response_text"))
+    }
+
+    @Test
+    fun `paused detail can read an older response with only responseText`() {
+        val detail = SessionsOffloadHandler.sendFailureDetail(org.json.JSONObject()
+            .put("status", "Paused").put("responseText", "compact_in_flight"))
+        assertEquals("compact_in_flight", detail.getString("pauseReason"))
+        assertTrue(detail.getBoolean("requiresUserAction"))
+    }
+
+    @Test
+    fun `cmdSend uses the tested failure detail mapping`() {
+        assertTrue(cmdSendBody(readHandler()).contains("val detail = sendFailureDetail(result)"))
+        val mutated = readHandler().replace("sendFailureDetail(result)", "JSONObject()")
+        assertFalse("negative control must apply", mutated == readHandler())
+        assertFalse(cmdSendBody(mutated).contains("val detail = sendFailureDetail(result)"))
+    }
+
     // ── the source shape: cmdSend routes through the decision ────────────────
 
     @Test

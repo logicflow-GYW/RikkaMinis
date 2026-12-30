@@ -119,6 +119,11 @@ enum class AgentTerminalReason {
     /** 必需持久化失败。 */
     PERSISTENCE_FAILED,
 
+    /** Capacity pauses preserve saved progress and require explicit user continuation. */
+    CONTEXT_LIMIT_REACHED,
+    IMAGE_BUDGET_EXCEEDED,
+    CONTEXT_COMPACTION_PENDING,
+
     /** 存在 OutcomeUnknown 的工具结果，不能证明副作用安全。 */
     OUTCOME_UNKNOWN,
 }
@@ -167,7 +172,7 @@ data class AgentRunState(
      * （契约 4.1：Succeeded = 回答、工具结果和必要的持久化全部完成）。
      */
     val persistenceFailed: Boolean = false,
-    /** 进入终态时记录的原因；运行中为 null。 */
+    /** Pending capacity pause reason in FINALIZING, or the finalized terminal reason. */
     val terminalReason: AgentTerminalReason? = null,
 ) {
     /** 是否为终态。 */

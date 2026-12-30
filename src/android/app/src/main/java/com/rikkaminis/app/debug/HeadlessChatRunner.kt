@@ -526,6 +526,9 @@ internal object HeadlessChatRunner {
         // used to report SEND_FAILED even though the queued message was later
         // delivered and answered.
         val admission = vm.sendMessage(text)
+        if (admission == SendAdmission.CONTEXT_PAUSED || vm.contextPause.value != null) {
+            return@withContext pausedPromptResult(vm.contextPause.value?.reason ?: "context_limit")
+        }
         // Keep the `started` guard required by the session-id binding gate;
         // it now means accepted, including a prompt accepted into the queue.
         val started = admission != SendAdmission.REJECTED
@@ -575,8 +578,8 @@ internal object HeadlessChatRunner {
                 // or until a newly-created assistant row proves it started and
                 // already failed/completed quickly; then wait for its end.
                 if (admission == SendAdmission.QUEUED && !vm.isStreaming.value) {
-                    combine(vm.isStreaming, vm.messages) { streaming, messages ->
-                        streaming || messages.any { it.role == "assistant" && it.id !in priorAssistantUiIds }
+                    combine(vm.isStreaming, vm.messages, vm.contextPause) { streaming, messages, pause ->
+                        pause != null || streaming || messages.any { it.role == "assistant" && it.id !in priorAssistantUiIds }
                     }.first { it }
                 }
                 if (vm.isStreaming.value) vm.isStreaming.first { !it }
@@ -592,6 +595,7 @@ internal object HeadlessChatRunner {
         // [deep-audit-1048 A-07] `answerIdx` is -1 when the turn wrote no
         // assistant row of its own — settleTurn turns that into a structured
         // error instead of replaying an earlier turn.
+        vm.contextPause.value?.let { return@withContext pausedPromptResult(it.reason) }
         val msgs = app.chatRepository.loadMessages(sessionId)
         val answerIdx = turnAnswerIndex(msgs.map { TurnAnswerRow(it.id, it.role) }, priorAnswerIds)
         val answer = if (answerIdx >= 0) msgs[answerIdx] else null
@@ -721,6 +725,7 @@ internal object HeadlessChatRunner {
                 true
             } ?: false
         }
+        vm.contextPause.value?.let { return@withContext pausedPromptResult(it.reason) }
         val msgs = app.chatRepository.loadMessages(sessionId)
         val answerIdx = turnAnswerIndex(msgs.map { TurnAnswerRow(it.id, it.role) }, priorAnswerIds)
         val answer = if (answerIdx >= 0) msgs[answerIdx] else null
@@ -850,6 +855,7 @@ internal object HeadlessChatRunner {
                 true
             } ?: false
         }
+        vm.contextPause.value?.let { return@withContext pausedPromptResult(it.reason) }
         val msgs = app.chatRepository.loadMessages(sessionId)
         val answerIdx = turnAnswerIndex(msgs.map { TurnAnswerRow(it.id, it.role) }, priorAnswerIds)
         val answer = if (answerIdx >= 0) msgs[answerIdx] else null
@@ -1290,6 +1296,8 @@ internal object HeadlessChatRunner {
         val timedOut: Boolean,
         val deletedMessageCount: Int = 0,
         val retriedMessageId: String? = null,
+        val pauseReason: String? = null,
+        val requiresUserAction: Boolean = false,
     )
 
     data class CompactResult(
@@ -1325,4 +1333,11 @@ internal fun droppedSendResult(): HeadlessChatRunner.PromptResult =
         status = "Error",
         responseText = "send_dropped_before_stream",
         timedOut = false,
+    )
+
+/** A frozen queue is a settled user-action state, never an indefinitely running RPC. */
+internal fun pausedPromptResult(reason: String): HeadlessChatRunner.PromptResult =
+    HeadlessChatRunner.PromptResult(
+        status = "Paused", responseText = reason, timedOut = false,
+        pauseReason = reason, requiresUserAction = true,
     )

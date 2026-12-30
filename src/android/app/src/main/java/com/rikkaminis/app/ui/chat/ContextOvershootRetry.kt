@@ -58,6 +58,13 @@ package com.rikkaminis.app.ui.chat
  * free space.
  */
 internal class ContextOvershootRetry {
+    /** A final projection check already established the change and capacity.
+     * This also permits an output-only shrink with a short input history. */
+    fun claimChangedRequestRetry(changed: Boolean): Boolean {
+        if (!changed || alreadyShrunk) return false
+        alreadyShrunk = true
+        return true
+    }
     /** True once the shrink-and-retry has been spent for this turn. */
     var alreadyShrunk: Boolean = false
         private set

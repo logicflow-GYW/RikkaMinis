@@ -355,13 +355,15 @@ object ImageBudget {
             }
         }
         val file = java.io.File(spilloverDir, "$sha.$ext")
-        if (!file.exists()) {
+        if (!file.isFile || file.length() != data.size.toLong()) {
+            val temporary = java.io.File(spilloverDir, "$sha.${java.util.UUID.randomUUID()}.tmp")
             try {
-                file.writeBytes(data)
+                temporary.outputStream().use { output -> output.write(data); output.fd.sync() }
+                check(temporary.renameTo(file)) { "Cannot commit spillover" }
             } catch (e: Exception) {
                 AppLogger.warning(TAG, "ensureSpillover write failed: ${e.message}")
                 return null
-            }
+            } finally { temporary.delete() }
         }
         // Mirrors uploads mount (see ChatViewModel.prepareUserAttachments).
         return "/var/minis/attachments/spillover/$sha.$ext"

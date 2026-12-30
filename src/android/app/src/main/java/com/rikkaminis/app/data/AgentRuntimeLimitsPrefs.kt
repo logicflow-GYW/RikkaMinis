@@ -2,6 +2,7 @@ package com.rikkaminis.app.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.rikkaminis.app.config.PrefsWriteBus
 
 /**
  * [feat/runtime-limits-panel] User-tunable agent runtime limits — the single
@@ -26,6 +27,10 @@ import android.content.SharedPreferences
  *     process sizes its pool — i.e. when the NEXT worker process spawns
  *     (minutes-scale; the current worker finishes its in-flight runs on the
  *     old limits, which is the safe handoff).
+ *
+ * The three context-management policies are live exceptions: each new
+ * offload, summary or trim operation reads its own switch at the boundary.
+ * Existing operations may finish committing after the switch is disabled.
  *
  * Every key is also registered in ConfigBuiltins (runtime.* paths) so
  * minis-config can read/write them and the in-app backup carries them.
@@ -161,6 +166,15 @@ object AgentRuntimeLimitsPrefs {
     // ── Group 5: context & memory budget ─────────────────────────────────
     // [feat/chat-tuning-panel-b] Previously hard-coded in ContextCompactor /
     // MemoryRepository; the literals become the DEFAULTs below.
+
+    // These global policies are re-read at each operation boundary, unlike
+    // the per-run numeric budgets. Turning one off never cancels existing work.
+    const val KEY_AUTO_CONTEXT_OFFLOAD_ENABLED = "autoContextOffloadEnabled"
+    const val KEY_AUTO_COMPACT_ENABLED = "autoCompactEnabled"
+    const val KEY_AUTO_CONTEXT_TRIM_ENABLED = "autoContextTrimEnabled"
+    const val DEFAULT_AUTO_CONTEXT_OFFLOAD_ENABLED = true
+    const val DEFAULT_AUTO_COMPACT_ENABLED = true
+    const val DEFAULT_AUTO_CONTEXT_TRIM_ENABLED = true
 
     const val KEY_AUTO_COMPACT_MIN_TAIL_TOKENS = "autoCompactMinTailTokens"
     const val KEY_AUTO_COMPACT_MIN_INTERVAL_MIN = "autoCompactMinIntervalMin"
@@ -322,6 +336,9 @@ object AgentRuntimeLimitsPrefs {
     @Volatile private var cachedQueueAdmission = QUEUE_ADMISSION_DEFAULT
 
     // [feat/chat-tuning-panel-b] Group 5 + 6 caches.
+    @Volatile private var cachedAutoContextOffloadEnabled = DEFAULT_AUTO_CONTEXT_OFFLOAD_ENABLED
+    @Volatile private var cachedAutoCompactEnabled = DEFAULT_AUTO_COMPACT_ENABLED
+    @Volatile private var cachedAutoContextTrimEnabled = DEFAULT_AUTO_CONTEXT_TRIM_ENABLED
     @Volatile private var cachedCompactTailTokens = COMPACT_TAIL_TOKENS_DEFAULT
     @Volatile private var cachedCompactIntervalMin = COMPACT_INTERVAL_DEFAULT_MIN
     @Volatile private var cachedCompactModelEntryId = COMPACT_MODEL_ENTRY_DEFAULT
@@ -370,12 +387,26 @@ object AgentRuntimeLimitsPrefs {
             loadFromPreferences(changed)
         }
 
+    // CLI and backup writes actively deliver their own handle, so these live
+    // policies also update when a passive SharedPreferences callback is delayed.
+    private val contextPolicyWriteSink = PrefsWriteBus.Sink { written, key ->
+        when (key) {
+            KEY_AUTO_CONTEXT_OFFLOAD_ENABLED ->
+                cachedAutoContextOffloadEnabled = written.getBoolean(key, DEFAULT_AUTO_CONTEXT_OFFLOAD_ENABLED)
+            KEY_AUTO_COMPACT_ENABLED ->
+                cachedAutoCompactEnabled = written.getBoolean(key, DEFAULT_AUTO_COMPACT_ENABLED)
+            KEY_AUTO_CONTEXT_TRIM_ENABLED ->
+                cachedAutoContextTrimEnabled = written.getBoolean(key, DEFAULT_AUTO_CONTEXT_TRIM_ENABLED)
+        }
+    }
+
     private fun prefs(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     /** Capture the app context and warm every cached limit. Call from MinisApp.onCreate. */
     fun prime(context: Context) {
         val p = prefs(context)
+        PrefsWriteBus.register(contextPolicyWriteSink)
         if (!listenerRegistered) {
             synchronized(this) {
                 if (!listenerRegistered) {
@@ -432,6 +463,9 @@ object AgentRuntimeLimitsPrefs {
         cachedQueueAdmission = p.getInt(KEY_QUEUE_ADMISSION, QUEUE_ADMISSION_DEFAULT)
             .coerceIn(QUEUE_ADMISSION_MIN, QUEUE_ADMISSION_MAX)
         // [feat/chat-tuning-panel-b] Group 5 + 6.
+        cachedAutoContextOffloadEnabled = p.getBoolean(KEY_AUTO_CONTEXT_OFFLOAD_ENABLED, DEFAULT_AUTO_CONTEXT_OFFLOAD_ENABLED)
+        cachedAutoCompactEnabled = p.getBoolean(KEY_AUTO_COMPACT_ENABLED, DEFAULT_AUTO_COMPACT_ENABLED)
+        cachedAutoContextTrimEnabled = p.getBoolean(KEY_AUTO_CONTEXT_TRIM_ENABLED, DEFAULT_AUTO_CONTEXT_TRIM_ENABLED)
         cachedCompactTailTokens = p.getInt(KEY_AUTO_COMPACT_MIN_TAIL_TOKENS, COMPACT_TAIL_TOKENS_DEFAULT)
             .coerceIn(COMPACT_TAIL_TOKENS_MIN, COMPACT_TAIL_TOKENS_MAX)
         cachedCompactIntervalMin = p.getInt(KEY_AUTO_COMPACT_MIN_INTERVAL_MIN, COMPACT_INTERVAL_DEFAULT_MIN)
@@ -508,6 +542,17 @@ object AgentRuntimeLimitsPrefs {
     fun queueAdmission(): Int = cachedQueueAdmission
 
     // ── Group 5: context & memory budget [feat/chat-tuning-panel-b] ──────
+    fun autoContextOffloadEnabled(): Boolean = cachedAutoContextOffloadEnabled
+    fun autoCompactEnabled(): Boolean = cachedAutoCompactEnabled
+    fun autoContextTrimEnabled(): Boolean = cachedAutoContextTrimEnabled
+
+    fun saveAutoContextOffloadEnabled(context: Context, enabled: Boolean) =
+        save(context, autoContextOffloadEnabled = enabled)
+    fun saveAutoCompactEnabled(context: Context, enabled: Boolean) =
+        save(context, autoCompactEnabled = enabled)
+    fun saveAutoContextTrimEnabled(context: Context, enabled: Boolean) =
+        save(context, autoContextTrimEnabled = enabled)
+
     /** Auto-compaction keeps at least this many tail tokens uncompacted. */
     fun autoCompactMinTailTokens(): Int = cachedCompactTailTokens
     /** Minimum interval between auto-compactions, in minutes. */
@@ -605,6 +650,9 @@ object AgentRuntimeLimitsPrefs {
         providerSlots: Int? = null,
         queueAdmission: Int? = null,
         // [feat/chat-tuning-panel-b] Group 5 + 6.
+        autoContextOffloadEnabled: Boolean? = null,
+        autoCompactEnabled: Boolean? = null,
+        autoContextTrimEnabled: Boolean? = null,
         autoCompactMinTailTokens: Int? = null,
         autoCompactMinIntervalMin: Int? = null,
         compactModelEntryId: String? = null,
@@ -689,6 +737,18 @@ object AgentRuntimeLimitsPrefs {
             e.putInt(KEY_QUEUE_ADMISSION, cachedQueueAdmission)
         }
         // [feat/chat-tuning-panel-b] Group 5 + 6.
+        autoContextOffloadEnabled?.let {
+            cachedAutoContextOffloadEnabled = it
+            e.putBoolean(KEY_AUTO_CONTEXT_OFFLOAD_ENABLED, it)
+        }
+        autoCompactEnabled?.let {
+            cachedAutoCompactEnabled = it
+            e.putBoolean(KEY_AUTO_COMPACT_ENABLED, it)
+        }
+        autoContextTrimEnabled?.let {
+            cachedAutoContextTrimEnabled = it
+            e.putBoolean(KEY_AUTO_CONTEXT_TRIM_ENABLED, it)
+        }
         autoCompactMinTailTokens?.let {
             cachedCompactTailTokens = it.coerceIn(COMPACT_TAIL_TOKENS_MIN, COMPACT_TAIL_TOKENS_MAX)
             e.putInt(KEY_AUTO_COMPACT_MIN_TAIL_TOKENS, cachedCompactTailTokens)

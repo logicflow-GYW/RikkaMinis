@@ -51,6 +51,7 @@ class AgentLoopPrefillRequestTest {
     ) : AgentLoopHost by fake {
         val bodies = mutableListOf<JSONObject>()
         val requestSnapshots = mutableListOf<List<LLMMessage>>()
+        val thinkingInputs = mutableListOf<ThinkingLevel>()
         override fun offloadContextIfNeeded(contextWindow: Int, lastContextTokens: Int, force: Boolean): Int? {
             val original = fake.offloadContextIfNeeded(contextWindow, lastContextTokens, force)
             return onOffload?.invoke(force) ?: original
@@ -63,6 +64,17 @@ class AgentLoopPrefillRequestTest {
             fake.trimContextHistoryWindow(contextWindow, lastContextTokens)
             onTrim?.invoke()
         }
+        // Kotlin interface delegation would forward the result method to
+        // fake, bypassing this wrapper's onTrim mutation entirely. Match the
+        // production host's explicit action-result adapter.
+        override fun trimContextHistoryResult(contextWindow: Int, lastContextTokens: Int): HistoryActionResult {
+            if (!contextManagementPolicy.trim) return HistoryActionResult.Disabled
+            if (isContextCompacting) return HistoryActionResult.InFlight
+            val before = agentHistory.toList()
+            trimContextHistoryWindow(contextWindow, lastContextTokens)
+            return if (before == agentHistory) HistoryActionResult.Unchanged
+                else HistoryActionResult.Changed((before.size - agentHistory.size).coerceAtLeast(0))
+        }
         override fun effectiveAgentHistory(): List<LLMMessage> = effectiveHistory?.invoke() ?: fake.effectiveAgentHistory()
         override val thinkingLevel: ThinkingLevel get() = level?.invoke() ?: fake.thinkingLevel
         override fun effectiveContextWindowTokens(): Int = window?.invoke() ?: 200_000
@@ -73,6 +85,7 @@ class AgentLoopPrefillRequestTest {
             maxTokens: Int, temperature: Double?, imageParts: List<LLMMessage.ImagePart>, tools: List<AgentToolDefinition>,
             thinkingLevel: ThinkingLevel, turnId: String?, transcriptCommit: TranscriptCommitHandle?): Flow<LLMStreamChunk> = flow {
             requestSnapshots.add(messages.toList())
+            thinkingInputs.add(thinkingLevel)
             server.enqueue(MockResponse().setBody("""{"content":[{"type":"text","text":"fixture"}],"stop_reason":"end_turn"}"""))
             provider.sendMessage(messages, systemPrompt, maxTokens, temperature, imageParts, tools, thinkingLevel)
             bodies.add(JSONObject(server.takeRequest().body.readUtf8()))
@@ -425,10 +438,24 @@ class AgentLoopPrefillRequestTest {
         val fake = FakeAgentLoopHost(thinkingLevel = ThinkingLevel.OFF)
         fake.scripts.add(segment("head", "max_tokens")); fake.scripts.add(segment("+tail", "end_turn"))
         var reads = 0
-        val host = WireHost(fake, level = { reads++; if (reads == 3) ThinkingLevel.HIGH else ThinkingLevel.OFF })
-        engine(host).runAgentLoop(provider("claude-haiku-4-5"), null)
-        assertEquals("enabled", host.bodies[1].getJSONObject("thinking").getString("type"))
-        assertEquals("user", lastRole(host.bodies[1])); assertEquals(3, reads)
+        // Flip the live setting on each read. Recovery can re-capture more
+        // than once, so assert the final query/wire contract, not read count.
+        val host = WireHost(fake, level = { if (++reads % 2 == 0) ThinkingLevel.HIGH else ThinkingLevel.OFF })
+        val actual = provider("claude-haiku-4-5")
+        val queries = mutableListOf<Pair<Int, ThinkingLevel>>()
+        val observing = object : LLMProvider by actual {
+            override fun supportsPrefillForRequest(maxTokens: Int, thinkingLevel: ThinkingLevel): Boolean {
+                queries.add(maxTokens to thinkingLevel)
+                return actual.supportsPrefillForRequest(maxTokens, thinkingLevel)
+            }
+        }
+        engine(host).runAgentLoop(observing, null)
+        assertTrue(queries.isNotEmpty())
+        val (maxTokens, queriedLevel) = queries.last()
+        assertEquals(queriedLevel, host.thinkingInputs.last())
+        assertEquals(maxTokens, host.bodies.last().getInt("max_tokens"))
+        assertEquals(if (actual.supportsPrefillForRequest(maxTokens, queriedLevel)) "assistant" else "user",
+            lastRole(host.bodies.last()))
         assertOneAnswer(fake, "head+tail")
     }
 

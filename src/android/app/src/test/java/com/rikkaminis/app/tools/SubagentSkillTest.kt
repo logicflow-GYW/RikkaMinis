@@ -120,6 +120,32 @@ class SubagentSkillTest {
     }
 
     @Test
+    fun `a paused dispatch names saved progress and requires user action`() {
+        val r = SubagentSkill.resultOf(
+            status = "Paused", text = "image_budget", sessionId = "s-paused", timedOut = false,
+        )
+        assertFalse("paused work is not a completed answer", r.success)
+        assertTrue(r.output.contains("progress is saved"))
+        assertTrue(r.output.contains("status=Paused"))
+        assertTrue(r.output.contains("pauseReason=image_budget"))
+        assertTrue(r.output.contains("requiresUserAction=true"))
+        assertTrue(r.output.contains("Do not redispatch"))
+        assertTrue(r.output.contains("session: s-paused"))
+        assertFalse(r.output.contains("not delivered"))
+    }
+
+    @Test
+    fun `paused empty reason has a default and does not suggest resending`() {
+        val r = SubagentSkill.resultOf(
+            status = "Paused", text = "", sessionId = "", timedOut = false,
+        )
+        assertFalse(r.success)
+        assertTrue(r.output.contains("pauseReason=context_limit"))
+        assertFalse(r.output.contains("minis-sessions-cli send"))
+        assertFalse(r.output.contains("session:"))
+    }
+
+    @Test
     fun `a refused dispatch is a failure carrying the status and reason`() {
         val r = SubagentSkill.resultOf(
             status = "Error", text = "provider disabled", sessionId = "s3", timedOut = false,

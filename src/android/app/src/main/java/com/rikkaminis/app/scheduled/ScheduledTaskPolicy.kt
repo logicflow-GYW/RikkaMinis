@@ -222,6 +222,7 @@ object ScheduledTaskTransitions {
         }
         val ok = outcome == ScheduledTask.RESULT_OK
         val cancelled = outcome == ScheduledTask.RESULT_CANCELLED
+        val paused = outcome == ScheduledTask.RESULT_PAUSED
         val updated = file.tasks[idx].let { t ->
             when {
                 ok -> t.copy(
@@ -232,6 +233,11 @@ object ScheduledTaskTransitions {
                 cancelled -> t.copy(
                     lastRunDate = today,
                     lastResult = ScheduledTask.RESULT_CANCELLED,
+                )
+                paused -> t.copy(
+                    lastRunDate = today,
+                    lastResult = ScheduledTask.RESULT_PAUSED,
+                    lastPausedSessionId = file.running?.sessionId,
                 )
                 else -> {
                     val streak = t.failStreak + 1
@@ -251,7 +257,7 @@ object ScheduledTaskTransitions {
         return Result(
             file = next,
             task = updated,
-            fuseTripped = !ok && !cancelled && updated.failStreak >= ScheduledTaskPolicy.FUSE_THRESHOLD,
+            fuseTripped = !ok && !cancelled && !paused && updated.failStreak >= ScheduledTaskPolicy.FUSE_THRESHOLD,
         )
     }
 
@@ -411,6 +417,7 @@ object ScheduledTaskTransitions {
             enabled = fresh.enabled,
             lastRunDate = fresh.lastRunDate,
             lastResult = fresh.lastResult,
+            lastPausedSessionId = fresh.lastPausedSessionId,
             failStreak = fresh.failStreak,
             suspendedByFuse = fresh.suspendedByFuse,
         )

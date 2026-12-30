@@ -4,11 +4,13 @@ package com.rikkaminis.app.service
 enum class SessionRunOutcome {
     SUCCESS,
     ERROR,
-    CANCELLED;
+    CANCELLED,
+    CONTEXT_PAUSED;
 
     companion object {
-        fun fromFlags(wasError: Boolean, wasCancelled: Boolean): SessionRunOutcome = when {
+        fun fromFlags(wasError: Boolean, wasCancelled: Boolean, wasContextPaused: Boolean = false): SessionRunOutcome = when {
             wasCancelled -> CANCELLED
+            wasContextPaused -> CONTEXT_PAUSED
             wasError -> ERROR
             else -> SUCCESS
         }

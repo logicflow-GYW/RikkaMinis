@@ -89,6 +89,16 @@ internal fun planImageElision(
             newParts[i] = replaced
             if (replaced !== original) droppedHere.add(id)
         }
+        val structuredIds = msg.contentParts.mapNotNull(::imageIdOf).toHashSet()
+        for (image in msg.imageParts) {
+            val id = System.identityHashCode(image.data)
+            if (id !in droppedIds || id in structuredIds || id in droppedHere) continue
+            // Legacy-only media still needs both a readable reference and
+            // its original prose when converted to structured content.
+            if (newParts.isEmpty() && msg.content.isNotEmpty()) newParts.add(AgentContentPart.Text(msg.content))
+            newParts.add(AgentContentPart.Text(placeholder(pathFor(id))))
+            droppedHere.add(id)
+        }
         droppedByMessage.add(droppedHere)
         if (droppedHere.isEmpty()) {
             out.add(msg)

@@ -93,7 +93,12 @@ internal object ChatMutationMethods {
         return JSONObject().apply {
             put("ok", true)
             put("sessionId", sessionId)
-            put("isStreaming", started)
+            put("isStreaming", started && vm.contextPause.value == null)
+            vm.contextPause.value?.let { pause ->
+                put("status", "Paused")
+                put("pauseReason", pause.reason)
+                put("requiresUserAction", true)
+            }
         }
     }
 
@@ -148,6 +153,10 @@ internal object ChatMutationMethods {
             put("responseText", result.responseText ?: JSONObject.NULL)
             put("userMessageId", userMsg?.id ?: JSONObject.NULL)
             if (result.timedOut) put("timedOut", true)
+            if (result.requiresUserAction) {
+                put("requiresUserAction", true)
+                put("pauseReason", result.pauseReason ?: JSONObject.NULL)
+            }
         }
     }
 
@@ -187,6 +196,10 @@ internal object ChatMutationMethods {
             put("modelName", displayedModelName ?: JSONObject.NULL)
             put("responseText", result.responseText ?: JSONObject.NULL)
             if (result.timedOut) put("timedOut", true)
+            if (result.requiresUserAction) {
+                put("requiresUserAction", true)
+                put("pauseReason", result.pauseReason ?: JSONObject.NULL)
+            }
         }
     }
 
@@ -224,6 +237,10 @@ internal object ChatMutationMethods {
             put("deletedMessageCount", result.deletedMessageCount)
             put("responseText", result.responseText ?: JSONObject.NULL)
             if (result.timedOut) put("timedOut", true)
+            if (result.requiresUserAction) {
+                put("requiresUserAction", true)
+                put("pauseReason", result.pauseReason ?: JSONObject.NULL)
+            }
         }
     }
 
@@ -236,6 +253,8 @@ internal object ChatMutationMethods {
             ?: throw RPCException(-32602, "Session not found")
         val msgs = app.chatRepository.loadMessages(sessionId)
         val lastMsg = msgs.lastOrNull()
+        // Read durable pause state without materialising a VM or resuming work.
+        val pause = app.chatRepository.execution?.pause(sessionId)
         return JSONObject().apply {
             put("sessionId", sessionId)
             put("title", s.title ?: JSONObject.NULL)
@@ -244,6 +263,7 @@ internal object ChatMutationMethods {
             put("messageCount", msgs.size)
             put("lastMessageRole", lastMsg?.role ?: JSONObject.NULL)
             put("updatedAt", s.updatedAt)
+            putContextPauseStatus(pause?.reason)
         }
     }
 
@@ -579,5 +599,14 @@ internal object ChatMutationMethods {
         // accept) resolved to the raw id here while `chat.sessions.get`
         // resolved the display name — same session, two answers.
         return ChatDebugMethods.resolveModelDisplay(app(context).providerRepository, modelId)
+    }
+}
+
+/** Additive RPC metadata: an inactive paused run is not a completed reply. */
+internal fun JSONObject.putContextPauseStatus(reason: String?): JSONObject = apply {
+    if (reason != null && !optBoolean("isRunning", false)) {
+        put("status", "Paused")
+        put("pauseReason", reason)
+        put("requiresUserAction", true)
     }
 }

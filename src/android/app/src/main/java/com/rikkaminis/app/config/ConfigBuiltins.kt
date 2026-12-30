@@ -148,7 +148,8 @@ internal object ConfigBuiltins {
     // cap previously lived in a standalone prefs file that ConfigBackup never
     // walked, so a restore silently reset it to the default.
 
-    private fun registerRuntime(r: ConfigRegistry, context: Context) {
+    // Internal entry is shared with runtime registry contract tests.
+    internal fun registerRuntime(r: ConfigRegistry, context: Context) {
         val prefs = context.getSharedPreferences(
             com.rikkaminis.app.data.ConcurrencyPrefs.PREFS,
             Context.MODE_PRIVATE,
@@ -366,11 +367,12 @@ internal object ConfigBuiltins {
             prefs = limits, key = L.KEY_QUEUE_ADMISSION,
             defaultValue = L.QUEUE_ADMISSION_DEFAULT, minValue = L.QUEUE_ADMISSION_MIN, maxValue = L.QUEUE_ADMISSION_MAX,
         ))
+        runtimeContextManagementFields(limits).forEach(r::register)
         // ── [feat/chat-tuning-panel-b] Group 5: context & memory budget ──
         r.register(PrefsIntField(
             path = "runtime.autoCompactMinTailTokens",
             displayName = "Auto-compact tail-token floor",
-            description = "Auto-compaction never cuts below this many tail tokens — the newest conversation stays verbatim. Higher = more context kept per compaction, larger requests. Default 8000.",
+            description = "Auto-compaction never cuts below this many tail tokens — the newest conversation stays verbatim. Also used by some manual-compaction fallbacks. Higher = more context kept per compaction, larger requests. Default 8000.",
             prefs = limits, key = L.KEY_AUTO_COMPACT_MIN_TAIL_TOKENS,
             defaultValue = L.COMPACT_TAIL_TOKENS_DEFAULT, minValue = L.COMPACT_TAIL_TOKENS_MIN, maxValue = L.COMPACT_TAIL_TOKENS_MAX,
         ))

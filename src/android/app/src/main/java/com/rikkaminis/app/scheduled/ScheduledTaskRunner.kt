@@ -142,6 +142,7 @@ object ScheduledTaskRunner {
                     SessionRunOutcome.SUCCESS -> ScheduledTask.RESULT_OK
                     SessionRunOutcome.ERROR -> ScheduledTask.RESULT_ERROR
                     SessionRunOutcome.CANCELLED -> ScheduledTask.RESULT_CANCELLED
+                    SessionRunOutcome.CONTEXT_PAUSED -> ScheduledTask.RESULT_PAUSED
                 },
                 scheduledDate = dispatch.scheduledDate,
             )
@@ -251,12 +252,22 @@ object ScheduledTaskRunner {
                 admission.globalGeneration,
                 admission.documentGeneration,
             )
-            val recovery = ScheduledTasksStore.crashFailure(app, crashRun)
+            // The process may have died after committing the pause but before
+            // the tracker settled the scheduler. Preserve that durable outcome.
+            val savedPause = app.chatRepository.execution?.pause(marker.sessionId)
+            val recovery = if (savedPause != null) {
+                val scheduledDate = java.time.Instant.ofEpochMilli(marker.startedAt)
+                    .atZone(java.time.ZoneId.systemDefault()).toLocalDate().toString()
+                persistPendingSettlement(app, PendingSettlement(crashRun, ScheduledTask.RESULT_PAUSED, scheduledDate))
+            } else ScheduledTasksStore.crashFailure(app, crashRun)
             if (recovery.disposition != ScheduledTaskWriteDisposition.PERSISTED) return@withLock
             current = recovery.transition.file
-            AppLogger.info(TAG, "abort task=${marker.taskId} reason=process-restart")
-            MemorySpikeRecorder.onEvent(TAG, "abort task=${marker.taskId} reason=process-restart")
-            maybeNotifyFuse(app, recovery.transition, marker.sessionId)
+            if (savedPause != null) AppLogger.info(TAG, "paused task=${marker.taskId} reason=restored-context-pause")
+            else {
+                AppLogger.info(TAG, "abort task=${marker.taskId} reason=process-restart")
+                MemorySpikeRecorder.onEvent(TAG, "abort task=${marker.taskId} reason=process-restart")
+                maybeNotifyFuse(app, recovery.transition, marker.sessionId)
+            }
         }
         val now = LocalDateTime.now()
         val today = now.toLocalDate().toString()
@@ -341,6 +352,9 @@ object ScheduledTaskRunner {
         } else if (pending.outcome == ScheduledTask.RESULT_CANCELLED) {
             AppLogger.info(TAG, "cancel task=${pending.run.taskId} result=cancelled")
             MemorySpikeRecorder.onEvent(TAG, "cancel task=${pending.run.taskId} result=cancelled")
+        } else if (pending.outcome == ScheduledTask.RESULT_PAUSED) {
+            AppLogger.info(TAG, "paused task=${pending.run.taskId} session=${pending.run.sessionId} requiresUserAction=true")
+            MemorySpikeRecorder.onEvent(TAG, "paused task=${pending.run.taskId} result=paused")
         } else {
             AppLogger.info(TAG, "fail task=${pending.run.taskId} result=${pending.outcome} streak=${result.task?.failStreak ?: 0}")
             MemorySpikeRecorder.onEvent(TAG, "fail task=${pending.run.taskId} result=${pending.outcome}")
@@ -359,7 +373,8 @@ object ScheduledTaskRunner {
             MemorySpikeRecorder.onEvent(TAG, "abort task=${d.run.taskId} reason=stale-dispatch")
             // Already under checkMutex (called from checkAndFireToday) — the
             // locked body, not the locking entry point ([FIX-R3-E F-04A]).
-            finalizeLocked(app, d.run, ScheduledTask.RESULT_ERROR, d.scheduledDate)
+            val outcome = if (app.chatRepository.execution?.pause(sid) != null) ScheduledTask.RESULT_PAUSED else ScheduledTask.RESULT_ERROR
+            finalizeLocked(app, d.run, outcome, d.scheduledDate)
         }
     }
 
@@ -421,7 +436,7 @@ object ScheduledTaskRunner {
                 },
             )
             if (result.optString("status", "") != "Running" && dispatched.remove(sid) != null) {
-                finalizeLocked(app, run, ScheduledTask.RESULT_ERROR, scheduledDate)
+                finalizeLocked(app, run, if (result.optString("status") == "Paused") ScheduledTask.RESULT_PAUSED else ScheduledTask.RESULT_ERROR, scheduledDate)
             }
         } catch (t: Throwable) {
             if (t is kotlinx.coroutines.CancellationException) {

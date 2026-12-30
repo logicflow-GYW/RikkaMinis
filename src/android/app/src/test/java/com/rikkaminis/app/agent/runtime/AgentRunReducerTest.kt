@@ -294,6 +294,7 @@ class AgentRunReducerTest {
             AgentRunEvent.UserCancelled(),
             AgentRunEvent.DeadlineReached(),
             AgentRunEvent.ProcessInterrupted(),
+            AgentRunEvent.ContextPaused(AgentTerminalReason.CONTEXT_LIMIT_REACHED),
             AgentRunEvent.PersistenceFailed(),
         )) {
             val t = AgentRunReducer.reduce(terminal, event)

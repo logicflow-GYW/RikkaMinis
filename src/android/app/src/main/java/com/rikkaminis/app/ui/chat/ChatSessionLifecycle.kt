@@ -987,6 +987,12 @@ internal fun ChatViewModel.loadSession() {
         // after switching sessions.
         _streamingById.value = emptyMap()
 
+        // Durable pause state is authoritative even for a pure-text tail.
+        _contextPause.value = chatRepository.execution?.pause(activeSessionId)
+        _contextPause.value?.let { restoreContextWorkingHistory(it, messages) }
+        if (_contextPause.value != null) _canResume.value = true
+        restoreContextQueuedInputs()
+
         // [fix/same-class-cleanup] The rebuild above is the ROOT of the
         // queued-bubble drop (queued prompts are UI-only — they never
         // persist), so the re-attach lives HERE rather than in the

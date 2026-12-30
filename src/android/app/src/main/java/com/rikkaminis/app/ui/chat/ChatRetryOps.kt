@@ -22,6 +22,7 @@ import kotlinx.coroutines.CancellationException
 
 internal fun ChatViewModel.retryLast() {
         if (_isStreaming.value) return
+        if (_contextPause.value != null) { resume(); return }
         // A deliberate retry owns this failure now; clear the explicit
         // continuation affordance synchronously before rollback/launch so a
         // second tap cannot enqueue another run or leave a stale Resume row.
@@ -151,14 +152,16 @@ internal fun ChatViewModel.retryLast() {
                         }
                         val fallbackProviders = buildFallbackProviders(provider)
                         AppLogger.info(ChatViewModel.TAG_STREAM, "retryLast runAgentLoop CALL")
-                        runAgentLoop(
+                        val loopResult = runAgentLoop(
                             provider = provider,
                             systemPrompt = systemPrompt,
                             fallbackProviders = fallbackProviders,
                             fallbackStrategy = activeFallbackStrategy,
                         )
-                        AppLogger.info(ChatViewModel.TAG_STREAM, "retryLast runAgentLoop RETURN normal")
-                        drainQueuedPrompts(provider, systemPrompt, activeFallbackStrategy)
+                        AppLogger.info(ChatViewModel.TAG_STREAM, "retryLast runAgentLoop RETURN $loopResult")
+                        if (loopResult is AgentLoopRunResult.Completed) {
+                            drainQueuedPrompts(provider, systemPrompt, activeFallbackStrategy)
+                        }
                         AppLogger.info(ChatViewModel.TAG_STREAM, "retryLast drainQueuedPrompts RETURN")
                     } catch (e: CancellationException) {
                         AppLogger.info(ChatViewModel.TAG_STREAM, "retryLast runAgentLoop CANCELLED")

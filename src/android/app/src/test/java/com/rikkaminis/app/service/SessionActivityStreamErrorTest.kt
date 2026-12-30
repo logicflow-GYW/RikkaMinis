@@ -272,7 +272,8 @@ class SessionActivityStreamErrorTest {
      * banner onto the previous turn's row. Each real site is named by its
      * call and owning control-flow block below: adding another site must not
      * compensate for losing one. Production and mutation assertions share
-     * that exact manifest, including the deferred context-window banner.
+     * that exact manifest. Context capacity now has a separate persisted pause
+     * outcome; it must never enter this terminal-error funnel.
      */
     @Test
     fun `the engine keeps a single error funnel and no bypass channel`() {
@@ -368,6 +369,10 @@ class SessionActivityStreamErrorTest {
                     audience = "setActive cancellation (mutated)",
                 )
             },
+            "setActive pause drop" to { src: String ->
+                assertWiring(setActiveDropsStale(bodyOf(src, SET_ACTIVE_SIG, TRACKER_FILE)),
+                    audience = "setActive pause (mutated)")
+            },
             "setInactive consume" to { src: String ->
                 assertWiring(
                     setInactiveConsumes(bodyOf(src, SET_INACTIVE_SIG, TRACKER_FILE)),
@@ -379,6 +384,10 @@ class SessionActivityStreamErrorTest {
                     setInactiveConsumes(bodyOf(src, SET_INACTIVE_SIG, TRACKER_FILE)),
                     audience = "setInactive cancellation (mutated)",
                 )
+            },
+            "setInactive pause consume" to { src: String ->
+                assertWiring(setInactiveConsumes(bodyOf(src, SET_INACTIVE_SIG, TRACKER_FILE)),
+                    audience = "setInactive pause (mutated)")
             },
             "setInactive outcome resolution" to { src: String ->
                 assertWiring(
@@ -425,6 +434,10 @@ class SessionActivityStreamErrorTest {
                 "pendingCancellationFlag.clear(sessionId)",
                 "/* cancellation clear removed */",
             ),
+            "setActive pause drop" to trackerSource().replace(
+                "pendingContextPauseFlag.clear(sessionId)",
+                "/* pause clear removed */",
+            ),
             "setInactive consume" to trackerSource().replace(
                 "val wasError = pendingErrorFlag.consume(sessionId)",
                 "val wasError = false",
@@ -433,9 +446,13 @@ class SessionActivityStreamErrorTest {
                 "val wasCancelled = pendingCancellationFlag.consume(sessionId)",
                 "val wasCancelled = false",
             ),
+            "setInactive pause consume" to trackerSource().replace(
+                "val wasContextPaused = pendingContextPauseFlag.consume(sessionId)",
+                "val wasContextPaused = false",
+            ),
             "setInactive outcome resolution" to trackerSource().replace(
-                "SessionRunOutcome.fromFlags(wasError, wasCancelled)",
-                "SessionRunOutcome.fromFlags(wasError, false)",
+                "SessionRunOutcome.fromFlags(wasError, wasCancelled, wasContextPaused)",
+                "SessionRunOutcome.fromFlags(wasError, wasCancelled, false)",
             ),
             "markStreamError store write" to trackerSource().replace(
                 "if (pendingErrorFlag.mark(sessionId)) {",
@@ -552,15 +569,49 @@ class SessionActivityStreamErrorTest {
                 assertFunnelRejected(head + decoy + tail, "decoy ${site.name}")
             }
         }
-        val context = engineFunnelSites().single { it.name == "context-window exhaustion" }
-        val owner = context.owners.last()
+        val guarded = engineFunnelSites().single { it.name == "deterministic empty wall" }
+        val owner = guarded.owners.last()
         val inertOwner = body.replace(owner, "if (false) { /* $owner */")
-        assertFunnelRejected(inertOwner, "commented owning context guard")
+        assertFunnelRejected(inertOwner, "commented owning deterministic-empty guard")
         val decoys = "/* outer /* nested */ end */\nval s = " + quote + "URL // " + '$' +
             "{" + quote + "x" + quote + "} /* text */" + quote
         assertFalse("literal content must not become code", engineCode(decoys).contains("URL"))
-        assertWiring(engineFunnelIntact(body + "\n/* ${context.call} */\n" + quote + context.call + quote),
+        assertWiring(engineFunnelIntact(body + "\n/* ${guarded.call} */\n" + quote + guarded.call + quote),
             "harmless non-code duplicates")
+    }
+
+    @Test
+    fun `context capacity persists a pause instead of a terminal error`() {
+        val source = engineSource()
+        assertWiring(contextPauseIntact(source), "context pause")
+        for (call in listOf("persistTranscriptRow(", "contextPause = ContextPauseDescriptor(")) {
+            val guard = "if (TruncatedToolCallPolicy.isContextWindowTruncated(turnFinishReason)) {"
+            val start = source.indexOf(guard)
+            val at = source.indexOf(call, start)
+            assertTrue("context branch must contain $call", at > start)
+            val mutated = source.replaceRange(at, at + call.length, "removedContextBoundary(")
+            assertTrue("removing $call must reject the pause boundary", contextPauseIntact(mutated) != null)
+        }
+        val leaked = source.replace(
+            "contextPause = ContextPauseDescriptor(",
+            "host.setInlineError(host.string(R.string.error_context_window_exceeded))\ncontextPause = ContextPauseDescriptor(",
+        )
+        assertTrue("capacity pause cannot also settle as a provider error", contextPauseIntact(leaked) != null)
+    }
+
+    private fun contextPauseIntact(source: String): String? {
+        val branch = bodyOf(source,
+            "if (TruncatedToolCallPolicy.isContextWindowTruncated(turnFinishReason))", ENGINE_FILE)
+        return when {
+            !contains(branch, "persistTranscriptRow(") -> "context pause lost transcript persistence"
+            !contains(branch, "contextPause = ContextPauseDescriptor(") -> "context pause lost its descriptor"
+            indexOf(branch, "persistTranscriptRow(") > indexOf(branch, "contextPause = ContextPauseDescriptor(") ->
+                "context pause must save before claiming progress is safe"
+            contains(branch, "host.setInlineError(") || contains(branch, "loopState.pendingInlineError =") ->
+                "capacity pause must not enter the terminal-error funnel"
+            !contains(branch, "break@turnLoop") -> "context pause must stop the next dispatch"
+            else -> null
+        }
     }
 
     private fun assertFunnelRejected(source: String, audience: String) {
@@ -605,6 +656,8 @@ class SessionActivityStreamErrorTest {
             "setActive must drop the previous run's flag: no pendingErrorFlag.clear(sessionId)"
         !contains(body, "pendingCancellationFlag.clear(sessionId)") ->
             "setActive must also drop a cancellation left by the previous run"
+        !contains(body, "pendingContextPauseFlag.clear(sessionId)") ->
+            "setActive must also drop a pause outcome left by the previous run"
         else -> null
     }
 
@@ -613,8 +666,10 @@ class SessionActivityStreamErrorTest {
             "setInactive must consume the terminal error flag"
         !contains(body, "val wasCancelled = pendingCancellationFlag.consume(sessionId)") ->
             "setInactive must consume the explicit cancellation flag"
-        !contains(body, "SessionRunOutcome.fromFlags(wasError, wasCancelled)") ->
-            "setInactive must resolve both flags into the completion outcome"
+        !contains(body, "val wasContextPaused = pendingContextPauseFlag.consume(sessionId)") ->
+            "setInactive must consume the explicit context pause flag"
+        !contains(body, "SessionRunOutcome.fromFlags(wasError, wasCancelled, wasContextPaused)") ->
+            "setInactive must resolve all three flags into the completion outcome"
         else -> null
     }
 
@@ -692,8 +747,6 @@ class SessionActivityStreamErrorTest {
                 listOf(errorFinish), listOf(errorPartial)),
             FunnelSite("content-filter refusal", "host.setInlineError(host.string(R.string.error_content_filtered))",
                 listOf("if (blockedEmptyReply) {")),
-            FunnelSite("context-window exhaustion", deferred + "error_context_window_exceeded)",
-                listOf(noTools, "if (TruncatedToolCallPolicy.isContextWindowTruncated(turnFinishReason)) {")),
             FunnelSite("deterministic empty wall", outputWall, listOf(noTools, length, emptyWall, deterministic)),
             FunnelSite("empty wall retry ceiling", outputWall, listOf(noTools, length, emptyWall), listOf(deterministic)),
             FunnelSite("repetition-dominated wall", outputWall, listOf(noTools, length, "if (isRepetitionDominated(turnText)) {")),
@@ -815,8 +868,8 @@ class SessionActivityStreamErrorTest {
     private fun originalSourceFor(name: String): String = when (name) {
         "setInlineError mark" -> inlineErrorSource()
         "clearInlineError clear" -> promptToolsSource()
-        "setActive stale drop", "setActive cancellation drop", "setInactive consume",
-        "setInactive cancellation consume", "setInactive outcome resolution",
+        "setActive stale drop", "setActive cancellation drop", "setActive pause drop", "setInactive consume",
+        "setInactive cancellation consume", "setInactive pause consume", "setInactive outcome resolution",
         "markStreamError store write", "clearStreamError store write" -> trackerSource()
         "cancel-is-not-error" -> chatViewModelSource()
         "engine funnel", "engine deferred site", "engine tail drain" -> engineSource()

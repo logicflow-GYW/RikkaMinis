@@ -52,6 +52,7 @@ import com.rikkaminis.app.offload.OffloadPermissionManager
 import com.rikkaminis.app.service.SessionActivityTracker
 import com.rikkaminis.app.service.SessionConcurrencyManager
 import com.rikkaminis.app.util.Utf16Sanitizer
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -100,6 +101,7 @@ internal enum class SendAdmission {
     REJECTED,
     STARTED,
     QUEUED,
+    CONTEXT_PAUSED,
 }
 
 class ChatViewModel(
@@ -1243,6 +1245,11 @@ class ChatViewModel(
     internal val _canResume = MutableStateFlow(false)
     val canResume: StateFlow<Boolean> = _canResume.asStateFlow()
 
+    internal val _contextPause = MutableStateFlow<com.rikkaminis.app.data.db.ContextPauseEntity?>(null)
+    val contextPause: StateFlow<com.rikkaminis.app.data.db.ContextPauseEntity?> = _contextPause.asStateFlow()
+    @Volatile internal var pendingContextSend: com.rikkaminis.app.data.db.ContextPauseEntity? = null
+    internal val contextQueuePersistenceMutex = kotlinx.coroutines.sync.Mutex()
+
     // ── [gpt62-chat-state S2] live bubble → persisted row identity ──────────
     /**
      * The DB row ids each LIVE assistant bubble actually stands for.
@@ -1592,6 +1599,7 @@ class ChatViewModel(
     // harmless "UI catches up on reload".
     @Volatile
     internal var compactJob: Job? = null
+    @Volatile internal var compactOperationToken: Any? = null
     // [fix/compact-cancel-on-stop-1002] sendMessage's outer shell job. The
     // shell awaits the auto-compact BEFORE streamJob is assigned, so during
     // that window (up to AUTO_COMPACT_MAX_WAIT_MS = 120s) streamJob is
@@ -1711,6 +1719,19 @@ class ChatViewModel(
      */
     private inner class LoopHostAdapter : AgentLoopHost {
         override val activeSessionId: String get() = this@ChatViewModel.activeSessionId
+        override val pendingContextLogicalRoundId: String? get() = (_contextPause.value ?: pendingContextSend)?.logicalRoundId
+        override val pendingContextContinuationTail: String? get() = _contextPause.value?.continuationTail
+        override val pendingContextWindowTokens: Int? get() = _contextPause.value
+            ?.takeIf { it.modelId == currentProvider?.model?.id }?.providerWindowTokens
+        override val isContextCompacting: Boolean get() = _isCompacting.value || compactJob?.isActive == true
+        override suspend fun awaitContextCompaction(): Boolean = this@ChatViewModel.awaitAutoCompactIfNeeded()
+        override fun contextConditionFingerprint(): String = this@ChatViewModel.contextConditionFingerprint()
+        override suspend fun pauseForContext(descriptor: ContextPauseDescriptor) = this@ChatViewModel.pauseForContext(descriptor)
+        override suspend fun onContextRequestReady() = this@ChatViewModel.onContextRequestReady()
+        override suspend fun recordModelDispatch(logicalRoundId: String, attemptId: String, runId: String, modelId: String) {
+            requireNotNull(chatRepository.execution) { "Model interaction storage is unavailable" }
+                .recordDispatch(activeSessionId, logicalRoundId, attemptId, runId, modelId)
+        }
         override fun string(resId: Int, vararg args: Any): String = context.getString(resId, *args)
         override fun emitFallbackToast(text: String) { _fallbackToastEvent.tryEmit(text) }
         override fun updateSessionPreview(text: String) {
@@ -1726,6 +1747,8 @@ class ChatViewModel(
         override fun effectiveContextWindowTokens(): Int? = this@ChatViewModel.effectiveContextWindowTokens()
         override fun effectiveAgentHistory(): List<LLMMessage> =
             this@ChatViewModel.guardEffectiveAnthropicReplayHistory(this@ChatViewModel.effectiveAgentHistory())
+        override fun projectMessagesForModel(messages: List<LLMMessage>): List<LLMMessage> =
+            redactToolHistoryForModel(messages)
         override fun applyRequestImageBudget(messages: List<LLMMessage>): List<LLMMessage> =
             this@ChatViewModel.applyRequestImageBudget(messages)
         override fun checkContextBeforeSend(): Boolean = this@ChatViewModel.checkContextBeforeSend()
@@ -3321,7 +3344,12 @@ class ChatViewModel(
         // so a cancelled compact never writes twice; the next turn re-evaluates
         // context pressure from live state and re-fires a fresh compact if
         // still needed.
+        val compactAtClear = compactOperationToken
         compactJob?.cancel()
+        if (compactOperationToken === compactAtClear) {
+            _isCompacting.value = false
+            compactOperationToken = null
+        }
         val sid = activeSessionId
         // T-streaming-side-channel: ensure no stale stream delta survives a
         // session wipe; the messages list is about to be cleared, so any
@@ -3353,6 +3381,9 @@ class ChatViewModel(
         // just cleared came straight back on the new chat's first send.
         resetContextPressureState()
         _canResume.value = false
+        _contextPause.value = null
+        // release-ok: explicit user clear invalidates all pending sends; not an async finalizer.
+        pendingContextSend = null
         _fallbackContinue.value = _fallbackContinue.value.clear()
         _attachments.value = emptyList()
         // [incr1118 D1-F06] The paste chips are composer content, exactly like
@@ -3399,8 +3430,16 @@ class ChatViewModel(
         // Persist: drop messages + compact markers. Files (workspace,
         // attachments, offloads) intentionally retained.
         viewModelScope.launch {
-            chatRepository.dao.deleteMessages(sid)
-            chatRepository.dao.deleteCompactMarkers(sid)
+            contextQueuePersistenceMutex.withLock {
+                val execution = chatRepository.execution
+                if (execution != null) execution.clearConversationContents(sid)
+                else {
+                    chatRepository.dao.deleteMessages(sid)
+                    chatRepository.dao.deleteCompactMarkers(sid)
+                }
+                contextWorkingDirectory(sid).deleteRecursively()
+                java.io.File(context.filesDir, "minis-sessions/$sid/attachments/pending").deleteRecursively()
+            }
             Log.i(TAG, "clearChat: session=$sid wiped (files preserved)")
         }
     }
@@ -4153,7 +4192,9 @@ class ChatViewModel(
     private fun enqueuePromptIfStreaming(text: String): Boolean {
         val trimmed = text.trim()
         val pendingAttachments = _attachments.value
-        if ((trimmed.isBlank() && pendingAttachments.isEmpty()) || !_isStreaming.value) return false
+        if ((trimmed.isBlank() && pendingAttachments.isEmpty()) ||
+            (!_isStreaming.value && _contextPause.value == null)
+        ) return false
 
         val prompt = QueuedPrompt(
             id = "queued_${System.currentTimeMillis()}_${(Math.random() * 1_000_000).toInt()}",
@@ -4168,6 +4209,21 @@ class ChatViewModel(
         // two can't drift.
         _messages.value = _messages.value + queuedPromptBubble(prompt)
         clearAttachments()
+        if (_contextPause.value != null || pendingContextSend != null) {
+            viewModelScope.launch(Dispatchers.IO) {
+                try { persistContextQueuedInputs() }
+                catch (e: CancellationException) { throw e }
+                catch (e: Exception) {
+                    withContext(Dispatchers.Main.immediate) {
+                        if (_contextPause.value != null) {
+                            // Saving a newly queued input failed; the original
+                            // saved pause still owns its Resume actions.
+                            _error.value = e.message?.takeIf { it.isNotBlank() } ?: context.getString(R.string.error_empty_response_generic)
+                        } else reportAgentLoopError(e)
+                    }
+                }
+            }
+        }
         // [incr1117-B F-05] Handing the draft to the running agent loop consumes
         // it — the share arm is spent too, otherwise the "Move to…" capsule
         // stays armed and reappears over the next draft the user types.
@@ -4178,6 +4234,8 @@ class ChatViewModel(
 
     /** Remove a queued prompt and its chat message by prompt id. */
     fun removeQueuedPrompt(promptId: String) {
+        val queuedSessionId = activeSessionId
+        viewModelScope.launch(Dispatchers.IO) { deleteContextQueuedInputs(queuedSessionId, listOf(promptId)) }
         _promptQueue.value = _promptQueue.value.filterNot { it.id == promptId }
         _messages.value = _messages.value.filterNot { it.queuedPromptId == promptId }
     }
@@ -4187,6 +4245,8 @@ class ChatViewModel(
         val msg = _messages.value.firstOrNull { it.id == messageId } ?: return
         if (!msg.isQueued) return
         val pid = msg.queuedPromptId ?: return
+        val queuedSessionId = activeSessionId
+        viewModelScope.launch(Dispatchers.IO) { deleteContextQueuedInputs(queuedSessionId, listOf(pid)) }
         _promptQueue.value = _promptQueue.value.filterNot { it.id == pid }
         _messages.value = _messages.value.filterNot { it.id == messageId }
         Log.i(TAG, "Withdrew queued message, queue=${_promptQueue.value.size}")
@@ -4337,7 +4397,7 @@ class ChatViewModel(
             (at - lead).takeIf { it in 1 until trimmed.length }
         }
         // While streaming, enqueue instead of silently dropping (iOS: send vs enqueuePrompt).
-        if (_isStreaming.value) {
+        if (_isStreaming.value && _contextPause.value == null) {
             // [FIX-R4-P F-13] An edit is a REWRITE of the transcript, not a new
             // turn. Queueing it — the branch below — appends the edited text as
             // a fresh message at the tail, never runs the truncation the edit
@@ -4358,7 +4418,12 @@ class ChatViewModel(
                 return SendAdmission.REJECTED
             }
             val queued = enqueuePromptIfStreaming(text)
-            if (!queued) return SendAdmission.REJECTED
+            if (!queued) {
+                // The old stream can finish between the busy read and the
+                // queue's admission check. The caller already cleared its field.
+                restoreComposerAfterRefusal(text)
+                return SendAdmission.REJECTED
+            }
             // [T-user-message-preempts-agent] User messages win over the
             // running agent task: immediately cancel the in-flight stream so
             // the queued prompt drains as a fresh turn (cancelStream() ->
@@ -4383,60 +4448,15 @@ class ChatViewModel(
         // an empty text + non-empty attachments still produces a valid user
         // message. Without this an image-only "look at this" send dropped.
         if (trimmed.isBlank() && _attachments.value.isEmpty()) return SendAdmission.REJECTED
-        if (_isCompacting.value) {
-            appendSystemInfo(
-                text = context.getString(R.string.sysmsg_wait_compact),
-                iconKind = "compact",
-            )
-            // [incr1118 D1-F04] A refused send must hand the composer back.
-            // ChatInputArea clears the field (and the paste buffer) BEFORE it
-            // calls us — that is the send contract, and every other early
-            // return honours it by re-stashing ([R5-C C-C-05] edit, the
-            // context-exhausted dialog's pending stash, the queued-prompt
-            // path). This branch returned bare, so a wall of text the user just
-            // typed (or a paste it had already expanded) was dropped in
-            // exchange for an inline "wait for compaction" notice.
-            restoreComposerAfterRefusal(text)
-            return SendAdmission.REJECTED
-        }
-        // Context pressure check — warns at the needsCompact threshold but
-        // BLOCKS the send at the exhausted threshold (mirroring iOS's
-        // compact-before-send dialog). /compact folds history to continue.
-        // [T-context-exhausted-dialog] On EXHAUSTED we don't just drop the
-        // send: stash the pending message and ask the user via dialog whether
-        // to start a new session / clear chat / cancel (iOS 'Context Full'
-        // alert parity) instead of leaving them stranded behind an inline
-        // "Send blocked" notice.
-        //
-        // [R5-C C-C-05] An edit send REWRITES the transcript tail, so the
-        // pressure these gates read (`_lastTurnContextTokens` from the last
-        // turn of the FULL history) describes turns this send is about to
-        // delete. Running them first blocked a shortening edit behind the
-        // context-full dialog — and the dialog's Cancel left
-        // `_editingMessageId` alive, so the NEXT plain send consumed it and
-        // ran truncateBeforeEdit against a message the user was no longer
-        // editing (visible history silently deleted). And at NEEDS_COMPACT it
-        // fired a full compaction over the very history the edit discards.
-        // The edit path truncates first and calls resetContextPressureState()
-        // inside the shell, so pressure re-derives from the post-edit
-        // transcript on the next send — skip all three gates for edits.
+        // Admission uses the final request projection in AgentLoopEngine. Old usage
+        // cannot reject a shorter edit, a manual summary or a larger model.
         val editingSend = _editingMessageId.value != null
-        if (!editingSend && !checkContextBeforeSend()) {
-            // [R5-C C-C-05] Structural invariant for this stash path: a refused
-            // send must never leave edit state owned by a send that never
-            // happened. With the edit-skip above this branch cannot see an edit
-            // today; the clear keeps the invariant if the gate order is ever
-            // re-tightened (the stale-edit chain it guards against is the
-            // data-loss arm of this finding).
-            if (_editingMessageId.value != null) {
-                _editingMessageId.value = null
-                _preEditAttachments.value = null
-                _preEditPastes.value = null
+        if (_contextPause.value != null && !editingSend) {
+            if (!enqueuePromptIfStreaming(text)) {
+                restoreComposerAfterRefusal(text)
+                return SendAdmission.REJECTED
             }
-            pendingExhaustedText = trimmed
-            pendingExhaustedHasAttachments = _attachments.value.isNotEmpty()
-            _showContextExhaustedDialog.value = true
-            return SendAdmission.REJECTED
+            return SendAdmission.CONTEXT_PAUSED
         }
         val initialProvider = currentProvider
         if (initialProvider == null) {
@@ -4509,6 +4529,7 @@ class ChatViewModel(
         // and then sent the message anyway ("zombie send").
         sendShellJob = viewModelScope.launch(Dispatchers.IO) {
             var streamLaunched = false
+            var sendUserPersisted = false
             try {
             // [T5-auto-compact] If maybeTriggerAutoCompact() fired a compact
             // above, wait for it to finish so the persisted user message is
@@ -4518,7 +4539,6 @@ class ChatViewModel(
             // compact (gate skipped above), so awaiting one here would either
             // no-op or — if a compact was queued from elsewhere — run it over
             // the pre-edit transcript the shell is about to truncate.
-            if (!editingSend) awaitAutoCompactIfNeeded()
             // Ensure session exists in DB (creates on first message for draft sessions)
             val activeSessionId = ensureSession()
 
@@ -4550,6 +4570,7 @@ class ChatViewModel(
                 pasteStartIndex = pasteSplitInTrimmed,
             )
             val persistedUser = chatRepository.appendMessage(activeSessionId, "user", userPartsJson)
+            sendUserPersisted = true
 
             // [feat/tool-loop-guard] A new user turn is a new chance: the session's loop ladders
             // (repeat / no-effect / reread / failure) and its outward-pacing history start from
@@ -4606,6 +4627,13 @@ class ChatViewModel(
                 contentParts = userContentParts,
                 dbMessageId = persistedUser.id,
             ))
+
+            stageContextPendingSend()
+
+            // The user row and app-managed attachment files are durable BEFORE
+            // waiting for a shared summary. A process death here cannot lose the send.
+            // compactAll captured its old-history anchor before this append.
+            if (!editingSend) awaitAutoCompactIfNeeded()
 
             // Build system prompt
             val baseSystemPrompt = systemPromptForSession()
@@ -4666,16 +4694,18 @@ class ChatViewModel(
                             val fallbackProviders = buildFallbackProviders(provider)
 
                             AppLogger.info(TAG_STREAM, "send runAgentLoop CALL")
-                            runAgentLoop(
+                            val loopResult = runAgentLoop(
                                 provider = provider,
                                 systemPrompt = systemPrompt,
                                 fallbackProviders = fallbackProviders,
                                 fallbackStrategy = activeFallbackStrategy,
                             )
-                            AppLogger.info(TAG_STREAM, "send runAgentLoop RETURN normal")
+                            AppLogger.info(TAG_STREAM, "send runAgentLoop RETURN $loopResult")
                             // Drain any prompts the user queued while this loop was running.
                             // Skipped on cancel: cancelled job won't reach here.
-                            drainQueuedPrompts(provider, systemPrompt, activeFallbackStrategy)
+                            if (loopResult is AgentLoopRunResult.Completed) {
+                                drainQueuedPrompts(provider, systemPrompt, activeFallbackStrategy)
+                            }
                             AppLogger.info(TAG_STREAM, "send drainQueuedPrompts RETURN")
                         } catch (e: CancellationException) {
                             AppLogger.info(TAG_STREAM, "send runAgentLoop CANCELLED")
@@ -4737,6 +4767,24 @@ class ChatViewModel(
                 }
                 streamJob?.start()
             }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                // Setup includes real attachment, Room and resume-snapshot I/O.
+                // It runs before streamJob's guarded body and owns its failures.
+                withContext(Dispatchers.Main.immediate) {
+                    if (sendEpoch == streamingClaimEpoch && claimToken === streamingClaimToken) {
+                        reportAgentLoopError(failure)
+                        if (sendUserPersisted) {
+                            // The user row/attachments are already durable. Resume
+                            // must consume that row, never resend a restored draft.
+                            _canResume.value = true
+                        } else {
+                            _attachments.value = (currentAttachments + _attachments.value).distinctBy { it.id }
+                            requestComposerCommand(ComposerCommand.AppendText(text, separator = "\n\n", trailingSpace = false))
+                        }
+                    }
+                }
             } finally {
                 if (!streamLaunched) {
                     // [T-stale-finally-vs-new-claim] Only clear under our own claim.
@@ -4768,12 +4816,12 @@ class ChatViewModel(
         systemPrompt: String?,
         fallbackProviders: List<FallbackCandidate> = emptyList(),
         fallbackStrategy: com.rikkaminis.app.data.model.FallbackStrategy = com.rikkaminis.app.data.model.FallbackStrategy.default,
-    ) {
+    ): AgentLoopRunResult {
         // [FE-5 route C step 3] The ~1940-line loop body now lives in
         // AgentLoopEngine (verbatim lift; VM member refs became host calls).
         // The VM stays the AgentLoopHost implementation so UI state,
         // persistence and routing semantics are unchanged.
-        AgentLoopEngine(host = loopHost, traceObserver = traceObserver)
+        return AgentLoopEngine(host = loopHost, traceObserver = traceObserver)
             .runAgentLoop(provider, systemPrompt, fallbackProviders, fallbackStrategy)
     }
 
@@ -4821,6 +4869,28 @@ class ChatViewModel(
     }
 
     fun cancelStream() {
+        val compactAtStop = compactOperationToken
+        val pausedAtStop = _contextPause.value
+        val preparingAtStop = pendingContextSend
+        val contextOnlyStop = !_isStreaming.value && pausedAtStop != null
+        _contextPause.value = null
+        pendingContextSend = null
+        if (pausedAtStop != null) _canResume.value = false
+        listOfNotNull(pausedAtStop, preparingAtStop).distinct().forEach { owned ->
+            viewModelScope.launch(Dispatchers.IO) {
+                chatRepository.execution?.clearPauseIfOwned(owned.sessionId, owned.runId, owned.logicalRoundId)
+                discardContextWorkingHistory(owned)
+            }
+        }
+        if (contextOnlyStop) {
+            compactJob?.cancel()
+            if (compactOperationToken === compactAtStop) {
+                _isCompacting.value = false
+                compactOperationToken = null
+            }
+            SessionActivityTracker.setInactive(activeSessionId, canResumeAtEnd = false)
+            return
+        }
         synchronized(_isStreaming) {
             AppLogger.info(TAG_STREAM, "cancelStream invoked _isStreaming=false (sid=$activeSessionId)")
             val epochAtCancel = streamEpoch
@@ -4841,6 +4911,10 @@ class ChatViewModel(
             // compactJob KDoc) — the next turn re-evaluates context pressure from live
             // state and re-fires a fresh compact if still needed.
             compactJob?.cancel()
+            if (compactOperationToken === compactAtStop) {
+                _isCompacting.value = false
+                compactOperationToken = null
+            }
             sendShellJob?.cancel()
             // [audit-0917] Guard the flag with the same epoch discipline every
             // other clear site uses (rerunFromToolBlock / retry / resume finally
@@ -4911,6 +4985,12 @@ class ChatViewModel(
 
     fun resume() {
         if (_isStreaming.value || !_canResume.value) return
+        val contextPauseAtResume = _contextPause.value
+        // An unchanged failed projection is a read-only no-op: no budget,
+        // reminder, placeholder, queue claim or secondary model call.
+        if (contextPauseAtResume != null &&
+            contextPauseAtResume.conditionFingerprint == contextConditionFingerprint()
+        ) return
         val provider = currentProvider ?: run {
             _error.value = "No provider configured"
             return
@@ -4925,7 +5005,7 @@ class ChatViewModel(
                 _isStreaming.value = true
             }
         ) return
-        _canResume.value = false
+        if (contextPauseAtResume == null) _canResume.value = false
         _fallbackContinue.value = _fallbackContinue.value.clear()
         _error.value = null
         // [T-error-persist-android] resume() follows finalizeAtTurnLimit's
@@ -5036,7 +5116,7 @@ class ChatViewModel(
                                 AppLogger.info(TAG_STREAM, "resume streamJob aborted after slot (claim revoked; sid=$activeSessionId)")
                                 return@launch
                             }
-                            if (agentHistory.lastOrNull()?.role == LLMMessage.Role.ASSISTANT) {
+                            if (contextPauseAtResume == null && agentHistory.lastOrNull()?.role == LLMMessage.Role.ASSISTANT) {
                                 val reminder = CONTINUATION_REMINDER_TEXT
                                 val parts = listOf<AgentContentPart>(AgentContentPart.Text(reminder))
                                 // [FIX-DEFERRED-1119 F-21] `runCatching` also
@@ -5081,14 +5161,16 @@ class ChatViewModel(
                             }
                             val fallbackProviders = buildFallbackProviders(provider)
                             AppLogger.info(TAG_STREAM, "resume runAgentLoop CALL")
-                            runAgentLoop(
+                            val loopResult = runAgentLoop(
                                 provider = provider,
                                 systemPrompt = systemPrompt,
                                 fallbackProviders = fallbackProviders,
                                 fallbackStrategy = activeFallbackStrategy,
                             )
-                            AppLogger.info(TAG_STREAM, "resume runAgentLoop RETURN normal")
-                            drainQueuedPrompts(provider, systemPrompt, activeFallbackStrategy)
+                            AppLogger.info(TAG_STREAM, "resume runAgentLoop RETURN $loopResult")
+                            if (loopResult is AgentLoopRunResult.Completed) {
+                                drainQueuedPrompts(provider, systemPrompt, activeFallbackStrategy)
+                            }
                             AppLogger.info(TAG_STREAM, "resume drainQueuedPrompts RETURN")
                         } catch (e: CancellationException) {
                             AppLogger.info(TAG_STREAM, "resume runAgentLoop CANCELLED")

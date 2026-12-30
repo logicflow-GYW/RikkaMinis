@@ -103,6 +103,8 @@ internal suspend fun ChatViewModel.truncateBeforeEdit(messageId: String) {
     revokeMemoryWritesInDeletedMessages(deletedMessages)
 
     chatRepository.deleteMessagesAfter(sid, cutoffSortOrder)
+    chatRepository.execution?.clearPause(sid)
+    _contextPause.value = null
     agentHistory.clear()
     toolLoopDetector.reset()
     // [dv1101-review F-01] Edit-and-truncate rebuilds the conversation exactly
@@ -293,6 +295,9 @@ internal suspend fun ChatViewModel.deleteUserTurn(messageId: String) {
     toolLoopDetector.reset()
     ToolLoopScope.onUserTurn(sid)
     val remaining = chatRepository.loadMessages(sid)
+    if (_contextPause.value?.historyAnchor?.let { anchor -> remaining.none { it.id == anchor } } == true) {
+        clearContextPauseForHistoryRewrite()
+    }
     val fromDb = remaining.map { it.toLLMMessage() }
     agentHistory.addAll(
         rebuildHistoryPreservingInFlight(historyBeforeRebuild, fromDb) { it.dbMessageId },
@@ -346,9 +351,8 @@ internal suspend fun ChatViewModel.injectQueuedPromptsAsNewTurn(
     finishedAccumulatedText: String,
     finishedAllToolBlocks: List<AssistantBlock>,
 ): InjectedTurn? {
-    if (_promptQueue.value.isEmpty()) return null
-    val queued = _promptQueue.value
-    _promptQueue.value = emptyList()
+    if (_contextPause.value != null || _promptQueue.value.isEmpty()) return null
+    val queued = _promptQueue.value.take(1)
 
     // [T-android-queued-message-duplicated-on-inject] REMOVE the queued
     // placeholder bubbles (the ones enqueuePrompt added with
@@ -395,6 +399,8 @@ internal suspend fun ChatViewModel.injectQueuedPromptsAsNewTurn(
         // placeholder bubbles must go too - otherwise they stay on screen
         // as dashed rows with no queue entry behind them: never drained,
         // never withdrawable (the withdraw button lives on the bubble).
+        _promptQueue.value = _promptQueue.value.filterNot { it.id in queuedIds }
+        chatRepository.execution?.deleteQueued(sid, queued.map { it.id })
         withContext(Dispatchers.Main) {
             removeQueuedPlaceholders(queuedIds)
         }
@@ -421,7 +427,12 @@ internal suspend fun ChatViewModel.injectQueuedPromptsAsNewTurn(
     // agentHistory so the next API call carries it.
     val userText = combinedText.toString()
     val userPartsJson = buildUserPartsJson(userText, prepared.mediaRefPartsJson, prepared.attachedFilesXml)
-    val userEntity = chatRepository.appendMessage(sid, "user", userPartsJson)
+    val stableQueuedRowId = "queued-user:${sid}:${queued.first().id}"
+    val userEntity = chatRepository.appendMessage(
+        sid, "user", userPartsJson, stableId = stableQueuedRowId, reuseExistingStableId = true,
+    )
+    _promptQueue.value = _promptQueue.value.filterNot { it.id in queuedIds }
+    chatRepository.execution?.deleteQueued(sid, queued.map { it.id })
     // [dv1101-review F-01] Mid-stream injection IS the user speaking: the guard's
     // contract ("a new user round clears the ladders") has to hold on this entry
     // too — otherwise the redirect the user typed to unstick a stopped run starts
@@ -528,9 +539,8 @@ internal suspend fun ChatViewModel.drainQueuedPrompts(
     systemPrompt: String?,
     fallbackStrategy: com.rikkaminis.app.data.model.FallbackStrategy,
 ): String? {
-    while (_promptQueue.value.isNotEmpty()) {
-        val queued = _promptQueue.value
-        _promptQueue.value = emptyList()
+    while (_contextPause.value == null && _promptQueue.value.isNotEmpty()) {
+        val queued = _promptQueue.value.take(1)
         Log.i(ChatViewModel.TAG, "📨[DRAIN] Draining ${queued.size} queued prompt(s): " +
             queued.joinToString(", ") { "${it.id}=\"${it.text.take(20)}...\"" })
 
@@ -580,6 +590,8 @@ internal suspend fun ChatViewModel.drainQueuedPrompts(
                 ChatViewModel.TAG_STREAM,
                 "drainQueuedPrompts: ${queued.size} queued prompt(s) produced no content, skipping",
             )
+            _promptQueue.value = _promptQueue.value.filterNot { it.id in queuedIds }
+            chatRepository.execution?.deleteQueued(sid, queued.map { it.id })
             withContext(Dispatchers.Main) {
                 removeQueuedPlaceholders(queuedIds)
             }
@@ -591,7 +603,12 @@ internal suspend fun ChatViewModel.drainQueuedPrompts(
         // [B-04 deep-audit-1037] Bind the appended entity: its id is what the
         // user bubble and the agentHistory entry carry, so the retry/edit
         // cutoff walk and the compaction anchors can resolve this turn.
-        val userEntity = chatRepository.appendMessage(sid, "user", userPartsJson)
+        val stableQueuedRowId = "queued-user:${sid}:${queued.first().id}"
+        val userEntity = chatRepository.appendMessage(
+            sid, "user", userPartsJson, stableId = stableQueuedRowId, reuseExistingStableId = true,
+        )
+        _promptQueue.value = _promptQueue.value.filterNot { it.id in queuedIds }
+        chatRepository.execution?.deleteQueued(sid, queued.map { it.id })
 
         // [dv1101-review F-01] Same contract as the mid-stream injection: a drained
         // queued prompt is its own user turn and must not inherit the previous
@@ -669,12 +686,13 @@ internal suspend fun ChatViewModel.drainQueuedPrompts(
                 "drain re-entry anchored provider=${drainedProvider.model.id} " +
                     "entryId=${_activeEntryId.value} staleSnapshot=${provider.model.id} candidates=${drainFallbacks.map { it.entryId }}",
             )
-            runAgentLoop(
+            val loopResult = runAgentLoop(
                 provider = drainedProvider,
                 systemPrompt = systemPrompt,
                 fallbackProviders = drainFallbacks,
                 fallbackStrategy = fallbackStrategy,
             )
+            if (loopResult is AgentLoopRunResult.ContextPaused) return null
         } catch (e: CancellationException) {
             Log.d(ChatViewModel.TAG, "Agent loop (queued-drain) cancelled")
             // Cancel mid-drain: cancelStream() will check _promptQueue
@@ -755,7 +773,7 @@ internal fun ChatViewModel.resumeQueueAfterCancel() {
     val drainToken = Any()
     viewModelScope.launch(Dispatchers.IO) {
         kotlinx.coroutines.delay(200)
-        if (_promptQueue.value.isEmpty()) return@launch
+        if (_contextPause.value != null || _promptQueue.value.isEmpty()) return@launch
         // [fullscan-1119 F-07] ADVISORY fast path only — it is not the
         // protection. The authoritative check-and-claim is
         // [claimStreamingSlot] below (one monitor across check + mint + flag
@@ -780,9 +798,7 @@ internal fun ChatViewModel.resumeQueueAfterCancel() {
 
         val initialProvider = currentProvider
         if (initialProvider == null) {
-            AppLogger.warning(ChatViewModel.TAG, "resumeQueueAfterCancel: no provider, dropping queue")
-            _promptQueue.value = emptyList()
-            _messages.value = _messages.value.filterNot { it.isQueued }
+            AppLogger.warning(ChatViewModel.TAG, "resumeQueueAfterCancel: no provider, preserving pending queue")
             return@launch
         }
         var provider: LLMProvider = initialProvider
@@ -794,7 +810,7 @@ internal fun ChatViewModel.resumeQueueAfterCancel() {
         // Resolve the blocking prompt on IO, then arbitrate the claim on Main
         // too, so even the split-out synchronous entry windows cannot interleave.
         withContext(Dispatchers.Main.immediate) {
-            if (_promptQueue.value.isEmpty() || !isActive) return@withContext
+            if (_contextPause.value != null || _promptQueue.value.isEmpty() || !isActive) return@withContext
             var launchEpoch = -1L
             val claimToken = drainToken
             val claimed = claimStreamingSlot(_isStreaming) {

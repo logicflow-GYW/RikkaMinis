@@ -383,12 +383,7 @@ class SessionsOffloadHandler(
                 // caller reads as "the assistant's answer". The diagnostic
                 // fields that are genuinely diagnostic (session id / status /
                 // timeout flag / model) stay, under `detail`.
-                val detail = JSONObject()
-                    .put("session_id", data.optString("session_id"))
-                    .put("is_new_session", data.optBoolean("is_new_session"))
-                    .put("status", status)
-                if (data.has("model")) detail.put("model", data.opt("model"))
-                if (data.has("timed_out")) detail.put("timed_out", data.optBoolean("timed_out"))
+                val detail = sendFailureDetail(result)
                 val err = errorEnvelope(
                     "send",
                     sendErrorCode(status),
@@ -536,6 +531,23 @@ class SessionsOffloadHandler(
          */
         internal fun sendExitFor(status: String): Int =
             if (sendSucceeded(status)) 0 else EXIT_FAILURE
+
+        /** Preserve pause diagnostics inside the existing failure envelope.
+         * Exit/error codes and the assistant-answer slot keep their contract. */
+        internal fun sendFailureDetail(result: JSONObject): JSONObject = JSONObject().apply {
+            val status = result.optString("status")
+            put("session_id", result.optString("sessionId"))
+            put("is_new_session", result.optBoolean("isNewSession"))
+            put("status", status)
+            if (result.has("modelName")) put("model", result.opt("modelName"))
+            if (result.has("timedOut")) put("timed_out", result.optBoolean("timedOut"))
+            if (status == "Paused") {
+                val reason = if (!result.isNull("pauseReason")) result.optString("pauseReason")
+                    else sendErrorReason(status, if (result.isNull("responseText")) null else result.optString("responseText"))
+                put("pauseReason", reason)
+                put("requiresUserAction", true)
+            }
+        }
 
         /** Envelope `error` code, per the file's other subcommands' vocabulary. */
         internal fun sendErrorCode(status: String): String =
