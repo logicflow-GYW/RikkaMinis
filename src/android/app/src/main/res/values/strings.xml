@@ -305,30 +305,17 @@
     <string name="standard_sheet_close">Close</string>
     <string name="token_usage_sheet_title">Session Token Usage</string>
     <string name="token_usage_section_context">Context</string>
-    <string name="token_usage_context_used">Context Used</string>
-    <string name="token_usage_context_window">Context Window</string>
-    <string name="token_usage_context_window_group_limit"> (group limit %1$s)</string>
-    <string name="token_usage_context_window_group_limit_applied"> (set by group limit %1$s)</string>
     <string name="token_usage_context_window_heuristic_warning">Model does not report its real context window — this is an estimate. Correct it in the model details screen.</string>
     <string name="token_usage_max_output">Max Output</string>
     <string name="context_full_dialog_title">Context Full</string>
     <string name="context_full_dialog_body">The conversation context has reached its limit. Start a new chat or clear the chat to continue. Your draft is saved — Cancel restores it.</string>
-    <string name="token_usage_section_thinking">Thinking</string>
-    <string name="token_usage_thinking_label">Thinking</string>
-    <string name="token_usage_thinking_level">Level</string>
-    <string name="token_usage_thinking_supported">Supported</string>
-    <string name="token_usage_section_tokens">Tokens (Session Total)</string>
     <string name="token_usage_input_with_cache">Input (incl. cache)</string>
     <string name="token_usage_output">Output</string>
-    <string name="token_usage_section_cache">Cache (Session Total)</string>
     <string name="token_usage_cache_read">Cache Read</string>
     <string name="token_usage_cache_write">Cache Write</string>
-    <string name="token_usage_section_agent_loop">Agent execution statistics (session total)</string>
     <string name="token_usage_total_loops">Model interaction rounds</string>
     <string name="common_on">On</string>
     <string name="common_off">Off</string>
-    <string name="common_yes">Yes</string>
-    <string name="common_no">No</string>
     <string name="memory_file_empty">Empty</string>
 
     <!-- T172 — components / preview i18n -->

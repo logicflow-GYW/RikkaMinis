@@ -189,30 +189,17 @@
     <string name="standard_sheet_close">关闭</string>
     <string name="token_usage_sheet_title">会话 Token 用量</string>
     <string name="token_usage_section_context">上下文</string>
-    <string name="token_usage_context_used">已用上下文</string>
-    <string name="token_usage_context_window">上下文窗口</string>
-    <string name="token_usage_context_window_group_limit">（组限制 %1$s）</string>
-    <string name="token_usage_context_window_group_limit_applied">（按组限制 %1$s）</string>
     <string name="token_usage_context_window_heuristic_warning">模型未上报真实上下文窗口，此为推测值，可在模型详情页修正</string>
     <string name="token_usage_max_output">最大输出</string>
     <string name="context_full_dialog_title">上下文已满</string>
     <string name="context_full_dialog_body">对话上下文已达上限。请新建对话或清空对话以继续。你的草稿已保存 — 取消可恢复。</string>
-    <string name="token_usage_section_thinking">思考</string>
-    <string name="token_usage_thinking_label">思考</string>
-    <string name="token_usage_thinking_level">级别</string>
-    <string name="token_usage_thinking_supported">已支持</string>
-    <string name="token_usage_section_tokens">Token（会话总计）</string>
     <string name="token_usage_input_with_cache">输入（含缓存）</string>
     <string name="token_usage_output">输出</string>
-    <string name="token_usage_section_cache">缓存（会话总计）</string>
     <string name="token_usage_cache_read">缓存读取</string>
     <string name="token_usage_cache_write">缓存写入</string>
-    <string name="token_usage_section_agent_loop">Agent 执行统计（会话累计）</string>
     <string name="token_usage_total_loops">模型交互轮次</string>
     <string name="common_on">开</string>
     <string name="common_off">关</string>
-    <string name="common_yes">是</string>
-    <string name="common_no">否</string>
     <string name="memory_file_empty">空</string>
 
     <!-- T172 — settings detail screen i18n keys (Appearance, EnvVars, Logs,
