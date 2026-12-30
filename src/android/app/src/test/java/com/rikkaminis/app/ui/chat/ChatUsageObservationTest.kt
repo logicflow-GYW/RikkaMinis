@@ -79,6 +79,19 @@ class ChatUsageObservationTest {
         }
     }
 
+    @Test fun unreportedReplyPreservesKnownTotalsButInvalidatesHitRate() = runBlocking {
+        val report = buildUsageJson(LLMUsage(20, 3, cacheReadInputTokens = 0, latestContextTokens = 20))
+        val totals = observeUsageTotals(
+            flowOf(listOf(report, "{}")), flowOf(ModelInteractionStats(2, true)),
+        ).first()
+        assertEquals(TokenReports(rows = 2, inputs = 1, outputs = 1, reads = 1), totals.reports)
+        assertEquals(20L, totals.reportedInput)
+        assertEquals(3L, totals.reportedOutput)
+        assertEquals(20, totals.lastContext)
+        assertEquals(0L, totals.reportedRead)
+        assertNull(totals.cacheHitPercent)
+    }
+
     @Test fun legacyCacheKeysAreCountedOnceAndExplicitNewValuesWin() = runBlocking {
         val old = """"cacheReadInputTokens":22,"cacheCreationInputTokens":11"""
         suspend fun stats(extra: String) = observeUsageTotals(

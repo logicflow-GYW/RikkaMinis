@@ -53,19 +53,20 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.rikkaminis.app.R
+import com.rikkaminis.app.service.SessionConcurrencyManager
 import com.rikkaminis.app.ui.components.pollWhileStarted
 import com.rikkaminis.app.ui.settings.RuntimeLimitsScreen
 import kotlinx.coroutines.flow.Flow
 
 /** Keep the Room subscription independent of the clock, expansion and settings navigation. */
 @Composable
-fun TokenUsageSheet(viewModel: ChatViewModel, onDismiss: () -> Unit) = key(viewModel) {
+fun TokenUsageSheet(viewModel: ChatViewModel, routeSessionId: String, onDismiss: () -> Unit) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    var persistentId by remember { mutableStateOf(viewModel.realSessionId) }
-    val stats = rememberSessionUsage(persistentId, viewModel::observeSessionTokenStats)
-    var model by remember { mutableStateOf(viewModel.usageModel()) }
-    var status by remember { mutableStateOf(viewModel.usageStatus()) }
-    LaunchedEffect(lifecycle) {
+    var persistentId by remember(viewModel) { mutableStateOf(viewModel.realSessionId) }
+    val stats = key(viewModel) { rememberSessionUsage(persistentId, viewModel::observeSessionTokenStats) }
+    var model by remember(viewModel) { mutableStateOf(viewModel.usageModel()) }
+    var status by remember(viewModel) { mutableStateOf(viewModel.usageStatus()) }
+    LaunchedEffect(viewModel, lifecycle) {
         lifecycle.pollWhileStarted {
             persistentId = viewModel.realSessionId
             model = viewModel.usageModel()
@@ -73,7 +74,8 @@ fun TokenUsageSheet(viewModel: ChatViewModel, onDismiss: () -> Unit) = key(viewM
         }
     }
 
-    SessionUsagePanel(stats, model, status, onDismiss, onSettingsReturn = {
+    // The route survives ViewModel recreation and stays fixed when a draft is promoted.
+    SessionUsagePanel(routeSessionId, stats, model, status, onDismiss, onSettingsReturn = {
         model = viewModel.usageModel()
         status = viewModel.usageStatus()
     })
@@ -97,12 +99,13 @@ internal fun rememberSessionUsage(
 
 @Composable
 internal fun SessionUsagePanel(
+    sessionId: String,
     stats: SessionTokenStats?,
     model: UsageModel,
     status: UsageStatus?,
     onDismiss: () -> Unit,
     onSettingsReturn: () -> Unit,
-) {
+) = key(sessionId) {
     var settings by rememberSaveable { mutableStateOf(false) }
     val scroll = rememberScrollState()
     var showCache by rememberSaveable { mutableStateOf(false) }
@@ -175,6 +178,7 @@ private fun ChatViewModel.usageStatus(): UsageStatus? {
         streaming, traceObserver.activeRunBudget?.displayBudget(), reason,
         cooldown, System.currentTimeMillis(), failed, resumable,
         providerLimited = assistant?.hasProviderLimit(rateEntry()) == true,
+        queued = streaming && SessionConcurrencyManager.isSuspended(activeSessionId),
     )
 }
 
@@ -311,7 +315,8 @@ private fun SettingsLink(open: () -> Unit) {
 
 @Composable
 private fun RunStatus(status: UsageStatus, expanded: Boolean, toggle: () -> Unit) {
-    val warning = status !is UsageStatus.Running || status.budget?.warning == true
+    val queued = status == UsageStatus.Queued
+    val warning = !queued && (status !is UsageStatus.Running || status.budget?.warning == true)
     val colors = MaterialTheme.colorScheme
     val tint = if (warning) colors.error else colors.primary
     val background = if (warning) colors.errorContainer.copy(alpha = 0.45f) else colors.surfaceContainer
@@ -320,7 +325,8 @@ private fun RunStatus(status: UsageStatus, expanded: Boolean, toggle: () -> Unit
             .padding(horizontal = 12.dp),
     ) {
         Row(
-            Modifier.expandable(expanded, toggle), verticalAlignment = Alignment.CenterVertically,
+            if (queued) Modifier.fillMaxWidth().heightIn(min = 48.dp) else Modifier.expandable(expanded, toggle),
+            verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Box(Modifier.size(8.dp).background(tint, CircleShape))
@@ -328,10 +334,11 @@ private fun RunStatus(status: UsageStatus, expanded: Boolean, toggle: () -> Unit
                 statusTitle(status), Modifier.weight(1f), style = MaterialTheme.typography.labelLarge,
                 color = if (warning) tint else colors.onSurface,
             )
-            ExpandIcon(expanded)
+            if (!queued) ExpandIcon(expanded)
         }
         if (expanded) {
             when (status) {
+                UsageStatus.Queued -> return@Column
                 is UsageStatus.Running -> {
                     status.budget?.let { budget ->
                         val low = budget.lowLimits
@@ -373,6 +380,7 @@ private fun RunStatus(status: UsageStatus, expanded: Boolean, toggle: () -> Unit
 
 @Composable
 private fun statusTitle(status: UsageStatus): String = when (status) {
+    UsageStatus.Queued -> stringResource(R.string.task_list_queued)
     is UsageStatus.Running -> {
         val budget = status.budget
         val low = budget?.lowLimits.orEmpty()

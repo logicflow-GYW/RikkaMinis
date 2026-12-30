@@ -217,6 +217,42 @@ class ContextControlsEngineTest {
         assertEquals(2, h.modelDispatches.map { it.roundId }.distinct().size)
     }
 
+    @Test fun streamKeepsInputAndCacheFromTheSameReport() = runTest(dispatcher) {
+        val cached = LLMUsage(20, 1, cacheReadInputTokens = 80, latestContextTokens = 100)
+        val fullHit = LLMUsage(0, 4, cacheReadInputTokens = 100, latestContextTokens = 100)
+        val miss = LLMUsage(100, 4, cacheReadInputTokens = 0, latestContextTokens = 100)
+        suspend fun persisted(last: LLMUsage): LLMUsage? {
+            val h = FakeAgentLoopHost()
+            h.scripts.add(TurnScript(listOf(
+                LLMStreamChunk.Usage(cached), LLMStreamChunk.Text("done"),
+                LLMStreamChunk.Usage(last), LLMStreamChunk.Finished("stop"),
+            )))
+            assertEquals(AgentLoopRunResult.Completed, run(h))
+            return h.persistedTurns.single().usage
+        }
+        assertEquals(cached.copy(outputTokens = 4), persisted(LLMUsage(0, 4, cacheReadInputTokens = 0)))
+        assertEquals(cached.copy(outputTokens = 4), persisted(LLMUsage(100, 4, latestContextTokens = 100)))
+        assertEquals(fullHit, persisted(fullHit))
+        assertEquals(miss, persisted(miss))
+    }
+
+    @Test fun retryDoesNotInheritUsageOrCacheCoverageFromFailedAttempt() = runTest(dispatcher) {
+        val failed = LLMUsage(100, 0, cacheReadInputTokens = 0, latestContextTokens = 100)
+        for (success in listOf(null, LLMUsage(200, 4, latestContextTokens = 200))) {
+            val h = FakeAgentLoopHost()
+            h.scripts.add(TurnScript(
+                listOf(LLMStreamChunk.Usage(failed)),
+                throwAfter = LLMError.NetworkError(java.io.IOException("reset")),
+            ))
+            h.scripts.add(TurnScript(listOfNotNull(
+                success?.let { LLMStreamChunk.Usage(it) }, LLMStreamChunk.Text("done"), LLMStreamChunk.Finished("stop"),
+            )))
+            assertEquals(AgentLoopRunResult.Completed, run(h))
+            assertEquals(2, h.streamRequests.size)
+            assertEquals(success, h.persistedTurns.single().usage)
+        }
+    }
+
     @Test fun internalNetworkRetryKeepsRoundAndAllocatesAnotherAttempt() = runTest(dispatcher) {
         val h = FakeAgentLoopHost()
         h.scripts.add(TurnScript(throwBefore = LLMError.NetworkError(java.io.IOException("reset"))))

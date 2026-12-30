@@ -29,6 +29,7 @@ internal val RunBudgetDisplay.lowLimits: List<UsageLimit>
 internal enum class RateAction { AUTO, MANUAL, RETRY }
 
 internal sealed interface UsageStatus {
+    data object Queued : UsageStatus
     data class Running(val budget: RunBudgetDisplay?) : UsageStatus
     data class BudgetPause(val limit: String) : UsageStatus
     data class RateLimit(val wait: String?, val action: RateAction) : UsageStatus
@@ -48,7 +49,11 @@ internal fun usageStatus(
     failedRequest: Boolean = false,
     resumable: Boolean = false,
     providerLimited: Boolean = false,
+    queued: Boolean = false,
 ): UsageStatus? {
+    // Streaming is claimed before acquiring a slot. The queue is per session,
+    // so a sibling waiter must not hide this run's live budget.
+    if (streaming && queued && budget == null) return UsageStatus.Queued
     if (streaming) return UsageStatus.Running(budget)
     if (reason == null && budget != null) return UsageStatus.Running(budget)
     val ratePause = reason?.isRatePause() == true

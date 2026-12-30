@@ -12,9 +12,11 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -50,7 +52,7 @@ class SessionUsagePanelTest {
         compose.setContent {
             MinisTheme(darkTheme = false) {
                 var live by remember { mutableStateOf(model) }
-                SessionUsagePanel(recorded, live, null, {}, onSettingsReturn = {
+                SessionUsagePanel("summary", recorded, live, null, {}, onSettingsReturn = {
                     live = model.copy(policy = model.policy.copy(compact = false))
                 })
             }
@@ -91,7 +93,7 @@ class SessionUsagePanelTest {
             CompositionLocalProvider(LocalConfiguration provides shortScreen) {
                 MinisTheme(darkTheme = true, fontScale = 1.6f) {
                     val smaller = model.copy(window = UsageWindow(900, LLMModel.ContextWindowSource.EXPLICIT, 900, 4096))
-                    SessionUsagePanel(recorded, smaller, UsageStatus.Pause.IMAGE, {}, {})
+                    SessionUsagePanel("short", recorded, smaller, UsageStatus.Pause.IMAGE, {}, {})
                 }
             }
         }
@@ -101,6 +103,40 @@ class SessionUsagePanelTest {
         node(R.string.session_usage_model_policy).performScrollTo().performClick()
         node(R.string.session_usage_model_limit).performScrollTo().assertIsDisplayed()
         node(R.string.context_management_settings).performScrollTo().assertIsDisplayed()
+    }
+
+    @Test fun panelStateSurvivesRecreationOnlyForTheSameChat() {
+        val restoration = StateRestorationTester(compose)
+        var session by mutableStateOf("first")
+        restoration.setContent {
+            MinisTheme(darkTheme = false) {
+                SessionUsagePanel(session, recorded, model, null, {}, {})
+            }
+        }
+        node(R.string.session_usage_cache_rounds).performClick()
+        restoration.emulateSavedInstanceStateRestore()
+        node(R.string.session_usage_cache_rounds).assert(expansion(R.string.session_usage_expanded))
+        node(R.string.context_management_settings).performScrollTo().performClick()
+        restoration.emulateSavedInstanceStateRestore()
+        node(R.string.runtime_context_global_hint).assertIsDisplayed()
+        compose.runOnIdle { session = "other" }
+        node(R.string.runtime_context_global_hint).assertDoesNotExist()
+        node(R.string.session_usage_cache_rounds).assert(expansion(R.string.session_usage_collapsed))
+    }
+
+    @Test fun aSlotWaitReplacesTheExpandedBudgetWithoutShowingAFakeRunningState() {
+        var status by mutableStateOf<UsageStatus>(UsageStatus.Running(null))
+        compose.setContent {
+            MinisTheme(darkTheme = false) {
+                SessionUsagePanel("queued", recorded, model, status, {}, {})
+            }
+        }
+        node(R.string.session_usage_running).performClick()
+        node(R.string.usage_run_local_only).assertExists()
+        compose.runOnIdle { status = UsageStatus.Queued }
+        node(R.string.task_list_queued).assertIsDisplayed().assertHasNoClickAction()
+        node(R.string.session_usage_running).assertDoesNotExist()
+        node(R.string.usage_run_local_only).assertDoesNotExist()
     }
 
     @Test fun promotionAndSwitchClearPreviousTotalsUntilTheNewFlowEmits() {

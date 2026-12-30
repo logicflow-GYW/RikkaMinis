@@ -15,4 +15,16 @@ data class LLMUsage(
      * Mirrors iOS's latestContextTokens.
      */
     val latestContextTokens: Int = 0,
-)
+) {
+    /** A stream can end with output alone or a repeated prompt total without
+     * its cache breakdown. Keep fresh and cached input from the same frame.
+     * A complete report can legitimately have zero fresh tokens. */
+    internal fun withPreviousInput(previous: LLMUsage?): LLMUsage {
+        if (previous == null) return this
+        val outputOnly = latestContextTokens == 0 && inputTokens == 0 &&
+            (cacheReadInputTokens ?: 0) == 0 && (cacheCreationInputTokens ?: 0) == 0
+        val repeatedTotal = latestContextTokens > 0 && latestContextTokens == previous.latestContextTokens &&
+            cacheReadInputTokens == null && cacheCreationInputTokens == null
+        return if (outputOnly || repeatedTotal) previous.copy(outputTokens = outputTokens) else this
+    }
+}

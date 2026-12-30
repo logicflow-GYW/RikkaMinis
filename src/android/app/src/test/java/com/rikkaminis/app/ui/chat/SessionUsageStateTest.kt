@@ -44,6 +44,17 @@ class SessionUsageStateTest {
         assertFalse(view.copy(remaining = view.remaining.copy(millisRemaining = 1001)).lowTime)
     }
 
+    @Test fun slotWaitPrecedesRunningOnlyForAnAdmittedStreamWithoutItsOwnBudget() {
+        val budget = budget().displayBudget()
+        assertEquals(UsageStatus.Queued, usageStatus(true, null, null, null, 0, queued = true))
+        // A resumed turn may retain its saved pause until it acquires the slot.
+        assertEquals(UsageStatus.Queued, usageStatus(true, null, "context_limit", null, 0, queued = true))
+        assertEquals(UsageStatus.Running(null), usageStatus(true, null, null, null, 0, queued = false))
+        assertEquals(UsageStatus.Running(budget), usageStatus(true, budget, null, null, 0, queued = true))
+        assertEquals(UsageStatus.Pause.CONTEXT, usageStatus(false, null, "context_limit", null, 0, queued = true))
+        assertNull(usageStatus(false, null, null, null, 0, queued = true))
+    }
+
     @Test fun idleStreamingAndDurablePausesHaveDistinctStates() {
         assertNull(usageStatus(false, null, null, null, 0))
         assertEquals(UsageStatus.Pause.INTERRUPTED, usageStatus(false, null, null, null, 0, resumable = true))

@@ -59,6 +59,14 @@ internal const val SESSION_IDS_WITH_MESSAGES_SQL =
     "SELECT s.id FROM sessions AS s WHERE EXISTS " +
         "(SELECT 1 FROM messages AS m WHERE m.session_id = s.id)"
 
+// An assistant reply without a usage report still counts toward coverage. Keep
+// it as an empty report so a partial history cannot yield a complete hit rate.
+internal const val SESSION_TOKEN_USAGES_SQL = """
+    SELECT COALESCE(token_usage, '{}') FROM messages
+    WHERE session_id = :sessionId AND (role = 'assistant' OR token_usage IS NOT NULL)
+    ORDER BY sort_order ASC
+"""
+
 @Dao
 interface ChatDao {
     @RawQuery
@@ -214,7 +222,7 @@ interface ChatDao {
     @Query("SELECT COUNT(*) FROM messages")
     suspend fun totalMessageCount(): Int
 
-    @Query("SELECT token_usage FROM messages WHERE session_id = :sessionId AND token_usage IS NOT NULL ORDER BY sort_order ASC")
+    @Query(SESSION_TOKEN_USAGES_SQL)
     suspend fun tokenUsages(sessionId: String): List<String>
 
     /**

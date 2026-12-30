@@ -5,6 +5,7 @@ import com.rikkaminis.app.data.model.LLMError
 import com.rikkaminis.app.data.model.LLMMessage
 import com.rikkaminis.app.data.model.LLMModel
 import com.rikkaminis.app.data.model.LLMStreamChunk
+import com.rikkaminis.app.data.model.LLMUsage
 import com.rikkaminis.app.data.model.ThinkingLevel
 import com.rikkaminis.app.provider.anthropic.AnthropicProvider
 import com.rikkaminis.app.provider.anthropic.AnthropicToolBlock
@@ -309,6 +310,28 @@ class AnthropicProviderTest {
         val finished = chunks.filterIsInstance<LLMStreamChunk.Finished>()
         assertEquals(1, finished.size)
         assertEquals("end_turn", finished[0].stopReason)
+    }
+
+    @Test
+    fun `streamMessage preserves cache across output-only and partial updates`() = runBlocking {
+        for ((delta, expected) in listOf(
+            """"cache_read_input_tokens":0""" to LLMUsage(20, 4, 10, 70, 100),
+            """"input_tokens":25""" to LLMUsage(25, 4, 10, 70, 105),
+            """"input_tokens":0,"cache_read_input_tokens":90""" to LLMUsage(0, 4, 10, 90, 100),
+        )) {
+            val body = """
+                data: {"type":"message_start","message":{"usage":{"input_tokens":20,"cache_creation_input_tokens":10,"cache_read_input_tokens":70}}}
+
+                data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"ok"}}
+
+                data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":4,$delta}}
+
+            """.trimIndent() + "\n\n"
+            server.enqueue(MockResponse().setBody(body).setHeader("Content-Type", "text/event-stream"))
+            val messages = listOf(LLMMessage(LLMMessage.Role.USER, "Hi"))
+            val chunks = provider.streamMessage(messages, null, 1024).toList()
+            assertEquals(expected, chunks.filterIsInstance<LLMStreamChunk.Usage>().last().usage)
+        }
     }
 
     @Test
