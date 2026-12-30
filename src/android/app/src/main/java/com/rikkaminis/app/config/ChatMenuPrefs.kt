@@ -5,10 +5,10 @@ import android.content.SharedPreferences
 
 /**
  * Single source of truth for the customizable chat actions: the top-right
- * "..." (overflow) menu AND the chat-history drawer footer.
+ * "..." (overflow) menu, history drawer and fixed chat buttons.
  *
  * The user can hide / reorder the menu entries and pin / reorder the footer
- * actions from Settings → Appearance → "Chat Menu". All booleans and both
+ * actions from Settings → Appearance → "Chat Menu". All booleans and
  * order strings live in the same SharedPreferences file AppearanceScreen
  * already uses (`appearance_prefs`), so:
  *  - ConfigBuiltins registers each as a config field → they are visible to
@@ -344,6 +344,26 @@ object ChatMenuPrefs {
 
     fun setComposerModelPickerVisible(prefs: SharedPreferences, visible: Boolean) {
         prefs.edit().putBoolean(COMPOSER_MODEL_PICKER_BUTTON_PREF, visible).apply()
+    }
+
+    // Fixed drawer buttons stay outside the menu and pin orders. Missing
+    // keys preserve the two entries shown by versions before these switches.
+    internal const val DRAWER_HEADER_TASKS_PREF = "chatMenu.drawerHeader.tasks.visible"
+    internal const val DRAWER_HEADER_SEARCH_PREF = "chatMenu.drawerHeader.search.visible"
+    internal const val DEFAULT_DRAWER_HEADER_VISIBLE = true
+
+    fun isDrawerHeaderTasksVisible(prefs: SharedPreferences): Boolean =
+        prefs.getBoolean(DRAWER_HEADER_TASKS_PREF, DEFAULT_DRAWER_HEADER_VISIBLE)
+
+    fun setDrawerHeaderTasksVisible(prefs: SharedPreferences, visible: Boolean) {
+        prefs.edit().putBoolean(DRAWER_HEADER_TASKS_PREF, visible).apply()
+    }
+
+    fun isDrawerHeaderSearchVisible(prefs: SharedPreferences): Boolean =
+        prefs.getBoolean(DRAWER_HEADER_SEARCH_PREF, DEFAULT_DRAWER_HEADER_VISIBLE)
+
+    fun setDrawerHeaderSearchVisible(prefs: SharedPreferences, visible: Boolean) {
+        prefs.edit().putBoolean(DRAWER_HEADER_SEARCH_PREF, visible).apply()
     }
 
     // -- Persist helpers --

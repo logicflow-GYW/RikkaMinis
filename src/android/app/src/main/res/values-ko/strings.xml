@@ -738,7 +738,7 @@
     <string name="chat_menu_clear_chat">채팅 지우기</string>
     <string name="chat_menu_open_terminal">터미널 열기</string>
     <string name="appearance_section_chat_menu">채팅 메뉴</string>
-    <string name="appearance_chat_menu_summary">채팅 "…" 메뉴의 항목을 표시, 숨기기, 재정렬합니다</string>
+    <string name="appearance_chat_menu_summary">채팅 버튼, 메뉴, 기록 서랍을 맞춤 설정합니다</string>
     <string name="appearance_chat_menu_footer">채팅 "…" 메뉴에 표시할 항목과 순서를 선택하세요. 항목을 숨겨도 데이터나 기능에는 전혀 영향이 없습니다. 메뉴에서 사라질 뿐 언제든 다시 켤 수 있습니다.</string>
     <string name="chat_menu_drag_handle">드래그하여 재정렬</string>
     <string name="chat_menu_open_browser">브라우저 열기</string>
@@ -1068,6 +1068,8 @@
     <string name="notif_storage_low_space_body">이 기기의 남은 공간은 %1$s뿐입니다. 눌러서 이 앱이 사용하는 공간을 확인하세요.</string>
     <string name="storage_section_shell_detail">셸 상세</string>
     <string name="appearance_chat_menu_section_topbar">상단 바 버튼</string>
+    <string name="appearance_chat_menu_section_drawer_header">기록 서랍 상단 바</string>
+    <string name="appearance_chat_menu_footer_drawer_header">숨긴 버튼은 여기서 다시 표시할 수 있습니다. 버튼을 숨겨도 작업은 계속 실행됩니다.</string>
     <string name="input_history_title">입력 기록</string>
     <string name="input_history_topbar_description">상단 바에 검색 가능한 메시지 목록을 표시합니다. 항목을 탭하면 해당 메시지로 바로 이동합니다.</string>
     <string name="input_history_search">검색</string>
@@ -1794,6 +1796,7 @@
     <string name="runtime_auto_compact_desc">전송 전, 작업 실행 중 및 용량 복구 시 자동 요약을 허용합니다.</string>
     <string name="runtime_auto_context_trim">오래된 컨텍스트 자동 정리</string>
     <string name="runtime_auto_context_trim_desc">공간이 더 필요하면 이후 모델 요청에서 이전 라운드를 제외합니다.</string>
+    <string name="runtime_context_global_hint">변경 사항은 즉시 저장되며 모든 대화에 적용됩니다.</string>
     <string name="runtime_context_management_desc">끄면 이후 자동 정리에서 해당 방법을 건너뜁니다. 그래도 요청을 담을 수 없으면 진행 상황을 저장하고 사용자가 처리 후 계속할 때까지 일시 중지합니다. 기존 파일 참조, 요약 및 정리된 작업 컨텍스트는 자동으로 복원되지 않습니다.</string>
     <string name="runtime_context_tool_limits_desc">도구 출력 수집, 파일 페이지, 이미지 크기 및 인코딩 제한은 결과 생성 시 계속 적용됩니다. 기존 기록의 자동 정리와는 별개입니다.</string>
     <string name="runtime_limits_section_memory">메모리</string>
@@ -1833,7 +1836,7 @@
     <string name="usage_run_paused">예산 한도에 도달하여 실행이 일시 중지되었습니다.</string>
     <string name="usage_run_idle">이 세션에서 실행 중인 작업이 없습니다.</string>
     <string name="usage_run_local_only">횟수는 잔여량 / 한도로 표시합니다. 모델 요청 시도에는 재시도와 대체 모델 호출이 포함됩니다. 앱 내부 한도이며 제공업체의 잔여 할당량은 알 수 없습니다.</string>
-    <string name="usage_run_sessions">실행 중인 세션 %2$d / %1$d · 대기 중 %3$d</string>
+    <string name="usage_run_sessions">전체 실행 중 %2$d / %1$d · 대기 중 %3$d</string>
     <string name="message_search_title">메시지 검색</string>
     <string name="message_search_hint">검색어를 공백으로 구분하세요. 모든 검색어가 포함된 메시지를 찾습니다.</string>
     <string name="message_search_all_chats">모든 채팅</string>

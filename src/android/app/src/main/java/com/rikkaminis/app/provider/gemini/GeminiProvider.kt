@@ -885,7 +885,7 @@ class GeminiProvider(
     private fun extractUsage(json: JSONObject): LLMUsage? {
         val usage = json.optJSONObject("usageMetadata") ?: return null
         val totalInput = usage.optInt("promptTokenCount", 0)
-        val cacheRead = usage.optInt("cachedContentTokenCount").takeIf { it > 0 }
+        val cacheRead = usage.optInt("cachedContentTokenCount", -1).takeIf { it >= 0 }
         val freshInput = (totalInput - (cacheRead ?: 0)).coerceAtLeast(0)
         // [FIX-1 / F-197b] Gemini reports thinking tokens SEPARATELY from
         // candidatesTokenCount (totalTokenCount = prompt + candidates +

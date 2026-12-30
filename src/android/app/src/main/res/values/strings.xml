@@ -518,7 +518,7 @@
     <string name="appearance_thinking_header_footer">Choose what a thinking block shows next to its title. Length is the reasoning text measured in characters (9K = about nine thousand); time is measured while this conversation is open and disappears once you reopen it.</string>
     <string name="appearance_section_font_size">Font Size</string>
     <string name="appearance_section_chat_menu">Chat Menu</string>
-    <string name="appearance_chat_menu_summary">Show, hide and reorder the entries of the chat "…" menu</string>
+    <string name="appearance_chat_menu_summary">Customize chat buttons, menus and the history drawer</string>
     <string name="appearance_chat_menu_footer">Choose which entries appear in the chat "…" menu and their order. Hiding an entry never touches its data or the feature — it just removes it from the menu, and you can turn it back on any time.</string>
     <string name="chat_menu_drag_handle">Drag to reorder</string>
     <string name="appearance_font_size_footer">Scale fonts for chat input, message content, and general app text. Changes apply immediately.</string>
@@ -1476,6 +1476,8 @@
     <string name="notif_storage_low_space_body">Only %1$s free on this device. Tap to see what this app is using.</string>
     <string name="storage_section_shell_detail">Shell breakdown</string>
     <string name="appearance_chat_menu_section_topbar">Top bar buttons</string>
+    <string name="appearance_chat_menu_section_drawer_header">History drawer header</string>
+    <string name="appearance_chat_menu_footer_drawer_header">You can bring hidden buttons back here. Hiding them does not affect running tasks.</string>
     <string name="appearance_chat_menu_section_menu">Top-right menu</string>
     <string name="appearance_chat_menu_section_footer">History drawer footer</string>
     <string name="appearance_chat_menu_section_attach">Attach (＋) menu</string>
@@ -1900,6 +1902,7 @@
     <string name="runtime_auto_compact_desc">Allow automatic summaries before sending and during running tasks or capacity recovery.</string>
     <string name="runtime_auto_context_trim">Automatically trim old context</string>
     <string name="runtime_auto_context_trim_desc">Remove older turns from later model requests when more space is needed.</string>
+    <string name="runtime_context_global_hint">Changes are saved immediately and apply to all chats.</string>
     <string name="runtime_context_management_desc">Turning a method off skips future automatic operations of that kind. If the request still cannot fit, the task preserves its progress and pauses until you resolve it and continue. Existing file references, summaries and trimmed working context are not restored automatically.</string>
     <string name="runtime_context_tool_limits_desc">Tool output capture, file paging, and image size or encoding limits still apply when results are produced. These are separate from automatic changes to existing history.</string>
     <string name="runtime_limits_section_memory">Memory</string>
@@ -1939,7 +1942,7 @@
     <string name="usage_run_paused">Run paused at its budget limit.</string>
     <string name="usage_run_idle">No task is running in this session.</string>
     <string name="usage_run_local_only">Counts show remaining / limit. Model attempts include retries and fallbacks. These are app limits. Remaining provider quota is unknown.</string>
-    <string name="usage_run_sessions">Active sessions %2$d / %1$d · Waiting %3$d</string>
+    <string name="usage_run_sessions">Overall · Running %2$d / %1$d · Queued %3$d</string>
     <string name="message_search_title">Search messages</string>
     <string name="message_search_hint">Separate keywords with spaces. Each result contains all the keywords.</string>
     <string name="message_search_all_chats">All chats</string>

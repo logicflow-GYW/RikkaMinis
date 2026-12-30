@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
@@ -25,13 +26,18 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import kotlin.math.roundToInt
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -42,6 +48,8 @@ import com.rikkaminis.app.data.ConcurrencyPrefs
 import com.rikkaminis.app.data.SubagentPrefs
 import com.rikkaminis.app.ui.components.MinisTextButton
 import com.rikkaminis.app.ui.components.pollWhileStarted
+import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
 
 /**
  * [feat/runtime-limits-panel] Runtime Limits — the ONE page that groups every
@@ -82,7 +90,7 @@ import com.rikkaminis.app.ui.components.pollWhileStarted
  * (single-key save), same shape this page now uses.
  */
 @Composable
-fun RuntimeLimitsScreen(onBack: () -> Unit) {
+fun RuntimeLimitsScreen(onBack: () -> Unit, focusContext: Boolean = false) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val limits = remember(context) { AgentRuntimeLimitsPrefs.also { it.prime(context) } }
 
@@ -317,11 +325,24 @@ fun RuntimeLimitsScreen(onBack: () -> Unit) {
         }
     }
 
+    val scrollState = rememberScrollState()
+    val scope = rememberCoroutineScope()
+    var contextPending by rememberSaveable(focusContext) { mutableStateOf(focusContext) }
+    // The card's parent starts at the scaffold's content origin, below the toolbar.
+    // Drop the callback after entry so a relayout or restoration respects manual scrolling.
+    val contextAnchor = if (contextPending) {
+        Modifier.onGloballyPositioned { coordinates ->
+            if (!contextPending) return@onGloballyPositioned
+            contextPending = false
+            val top = coordinates.positionInParent().y.roundToInt()
+            scope.launch { scrollState.scrollTo(top) }
+        }
+    } else Modifier
+
     SettingsScaffold(
         title = stringResource(R.string.runtime_limits_title),
         onBack = onBack,
-        // scaffold already wraps content in verticalScroll (default true) —
-        // no nested scrolling here.
+        scrollState = scrollState,
     ) {
         Column(
             modifier = Modifier
@@ -543,7 +564,13 @@ fun RuntimeLimitsScreen(onBack: () -> Unit) {
             LimitsSectionFooter(stringResource(R.string.runtime_limits_network_footer))
 
             // ── Context management ────────────────────────────────────
-            LimitsSectionCard(title = stringResource(R.string.runtime_limits_section_context)) {
+            LimitsSectionCard(
+                title = stringResource(R.string.runtime_limits_section_context),
+                modifier = contextAnchor,
+            ) {
+                if (focusContext) {
+                    LimitsSectionFooter(stringResource(R.string.runtime_context_global_hint))
+                }
                 LimitsSwitchRow(
                     title = stringResource(R.string.runtime_auto_context_offload),
                     subtitle = stringResource(R.string.runtime_auto_context_offload_desc),
@@ -908,9 +935,13 @@ fun RuntimeLimitsScreen(onBack: () -> Unit) {
 //    originally mirrored SettingsScreen's private ones) ────────────────────
 
 @Composable
-internal fun LimitsSectionCard(title: String, content: @Composable () -> Unit) {
+internal fun LimitsSectionCard(
+    title: String,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .padding(top = 20.dp),
     ) {
@@ -920,7 +951,7 @@ internal fun LimitsSectionCard(title: String, content: @Composable () -> Unit) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             fontWeight = FontWeight.Medium,
             letterSpacing = 0.5.sp,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp).semantics { heading() },
         )
         Column(
             modifier = Modifier

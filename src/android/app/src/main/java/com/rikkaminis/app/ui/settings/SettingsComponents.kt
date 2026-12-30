@@ -1,6 +1,7 @@
 package com.rikkaminis.app.ui.settings
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -91,13 +92,13 @@ fun SettingsScaffold(
     centerTitle: Boolean = false,
     floatingActionButton: @Composable (() -> Unit)? = null,
     scrollable: Boolean = true,
+    scrollState: ScrollState = rememberScrollState(),
     content: @Composable ColumnScope.() -> Unit,
 ) {
     BackHandler(enabled = onBack != null) { onBack?.invoke() }
-    val scrollState = rememberScrollState()
     val hazeState = rememberHazeState()
     val backdrop = rememberGlassBackdrop(hazeState, hasSafeSource = scrollable)
-    val scrolledUnder by remember { derivedStateOf { scrollState.canScrollBackward } }
+    val scrolledUnder by remember(scrollState) { derivedStateOf { scrollState.canScrollBackward } }
     CompositionLocalProvider(LocalGlassBackdrop provides backdrop) {
     Scaffold(
         topBar = {

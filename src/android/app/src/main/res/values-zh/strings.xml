@@ -924,7 +924,7 @@
     <string name="chat_menu_clear_chat">清空对话</string>
     <string name="chat_menu_open_terminal">打开终端</string>
     <string name="appearance_section_chat_menu">聊天菜单</string>
-    <string name="appearance_chat_menu_summary">显示、隐藏并重新排列聊天"…"菜单中的条目</string>
+    <string name="appearance_chat_menu_summary">自定义聊天按钮、菜单和历史抽屉</string>
     <string name="appearance_chat_menu_footer">选择聊天"…"菜单中显示的条目及其顺序。隐藏某个条目不会影响它的数据或功能——它只是从菜单中移除，随时可以重新开启。</string>
     <string name="chat_menu_drag_handle">拖拽以重新排序</string>
     <string name="chat_menu_open_browser">打开浏览器</string>
@@ -1346,6 +1346,8 @@
     <string name="notif_storage_low_space_body">本机仅剩 %1$s 可用。点按查看本应用占用了什么。</string>
     <string name="storage_section_shell_detail">终端占用明细</string>
     <string name="appearance_chat_menu_section_topbar">顶栏按钮</string>
+    <string name="appearance_chat_menu_section_drawer_header">历史抽屉顶栏</string>
+    <string name="appearance_chat_menu_footer_drawer_header">隐藏后可在这里恢复入口，不影响任务运行。</string>
     <string name="input_history_title">历史输入</string>
     <string name="input_history_topbar_description">在顶栏显示可搜索的消息列表。点击任意条目可直接跳转到该消息。</string>
     <string name="input_history_search">搜索</string>
@@ -1817,6 +1819,7 @@
     <string name="runtime_auto_compact_desc">允许发送前、任务循环中和容量恢复时自动生成摘要。</string>
     <string name="runtime_auto_context_trim">自动裁剪旧上下文</string>
     <string name="runtime_auto_context_trim_desc">需要腾出空间时，从后续模型请求中删除较早的轮次。</string>
+    <string name="runtime_context_global_hint">更改会立即保存，适用于所有会话。</string>
     <string name="runtime_context_management_desc">关闭某项后，后续自动整理将跳过该方式。请求仍放不下时，任务会保留进度并暂停，等待你处理后继续。关闭不会自动还原之前的文件引用、摘要或已裁剪的工作上下文。</string>
     <string name="runtime_context_tool_limits_desc">工具产生结果时的输出捕获、文件分页、图片尺寸和编码限制仍然有效。这些限制与对已有历史的自动整理相互独立。</string>
     <string name="runtime_limits_section_memory">记忆</string>
@@ -1856,7 +1859,7 @@
     <string name="usage_run_paused">本次运行已达到预算上限，已暂停。</string>
     <string name="usage_run_idle">此会话当前没有运行中的任务。</string>
     <string name="usage_run_local_only">轮次、尝试和工具调用按剩余量 / 上限显示。模型请求尝试包含重试和回退。以上均为应用内限制，服务商剩余额度未知。</string>
-    <string name="usage_run_sessions">运行中会话 %2$d / %1$d · 排队 %3$d</string>
+    <string name="usage_run_sessions">全局运行 %2$d / %1$d · 排队 %3$d</string>
     <string name="message_search_title">搜索消息</string>
     <string name="message_search_hint">用空格分隔关键词。每条结果都包含所有关键词。</string>
     <string name="message_search_all_chats">全部会话</string>

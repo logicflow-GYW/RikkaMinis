@@ -2198,6 +2198,8 @@ fun ChatScreen(
             ChatHistoryDrawer(
                 chatRepository = chatRepository,
                 currentSessionId = viewModel.currentSessionId,
+                headerTasksVisible = chatActions.drawerHeaderTasksVisible,
+                headerSearchVisible = chatActions.drawerHeaderSearchVisible,
                 onMessageClick = { id, messageId ->
                     historyDrawerScope.launch {
                         historyDrawerState.close()

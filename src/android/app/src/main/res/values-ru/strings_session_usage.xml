@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="session_usage_totals">За сеанс</string>
+    <string name="session_usage_cache_rounds">Кэш и раунды</string>
+    <string name="session_usage_model_policy">Модель и правила</string>
+    <string name="session_usage_last_report">Последний отчёт</string>
+    <string name="session_usage_window">Текущее окно</string>
+    <string name="session_usage_all_sessions">Для всех чатов</string>
+    <string name="session_usage_expanded">Развёрнуто</string>
+    <string name="session_usage_collapsed">Свёрнуто</string>
+    <string name="session_usage_recorded">%1$s (только учтённые)</string>
+    <string name="session_usage_partial_tokens">Часть данных отсутствует. В сумму входят только учтённые токены.</string>
+    <string name="session_usage_cache_missing">Данных об использовании кэша нет.</string>
+    <string name="session_usage_cache_partial">Часть данных о кэше отсутствует. Учтённые чтения и записи входят во входные токены.</string>
+    <string name="session_usage_cache_included">Чтение и запись кэша входят во входные токены.</string>
+    <string name="session_usage_source">Источник размера окна</string>
+    <string name="session_usage_model">Настройки модели</string>
+    <string name="session_usage_estimate">Оценка</string>
+    <string name="session_usage_group">Лимит группы</string>
+    <string name="session_usage_model_limit">Окно модели</string>
+    <string name="session_usage_group_limit">Заданный лимит группы</string>
+    <string name="session_usage_group_override">Модель не сообщила размер окна. Вместо оценки действует лимит группы.</string>
+    <string name="session_usage_window_changed">Последнее значение превышает текущее окно. Возможно, оно относится к прежней модели или настройкам.</string>
+    <string name="session_usage_running">Выполняется</string>
+    <string name="session_usage_running_turns">Выполняется · Осталось раундов %1$d</string>
+    <string name="session_usage_tools">Осталось вызовов инструментов</string>
+    <string name="session_usage_low">Мало ресурсов · %1$s %2$s</string>
+    <string name="session_usage_low_count">%1$s (всего %2$d)</string>
+    <string name="session_usage_low_value">%1$s · Мало</string>
+    <string name="session_usage_limit">Приостановлено · Лимит исчерпан (%1$s)</string>
+    <string name="session_usage_wait">Лимит запросов · Ждать %1$s</string>
+    <string name="session_usage_quota">Приостановлено · Квота провайдера исчерпана</string>
+    <string name="session_usage_image">Приостановлено · Превышен лимит размера изображений</string>
+    <string name="session_usage_compact">Приостановлено · Ожидание сжатия контекста</string>
+    <string name="session_usage_pending">Приостановлено · Ожидание отправки</string>
+    <string name="session_usage_context">Приостановлено · Недостаточно места в контексте</string>
+    <string name="session_usage_return_chat">Вернитесь в чат, чтобы выбрать дальнейшее действие.</string>
+</resources>

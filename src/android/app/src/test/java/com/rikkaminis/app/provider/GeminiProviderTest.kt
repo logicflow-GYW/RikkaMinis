@@ -65,6 +65,21 @@ class GeminiProviderTest {
         assertEquals("end_turn", response.stopReason)
         assertEquals(8, response.usage?.inputTokens)
         assertEquals(4, response.usage?.outputTokens)
+        assertNull(response.usage?.cacheReadInputTokens)
+    }
+
+    @Test
+    fun `cache reads preserve zero without double counting input`() = runBlocking {
+        for (read in listOf(0, 3)) {
+            server.enqueue(MockResponse().setBody("""
+                {"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}],
+                 "usageMetadata":{"promptTokenCount":8,"cachedContentTokenCount":$read,"candidatesTokenCount":4}}
+            """.trimIndent()))
+            val usage = provider.sendMessage(listOf(LLMMessage(LLMMessage.Role.USER, "Hi")), null, 1024).usage!!
+            assertEquals(read, usage.cacheReadInputTokens)
+            assertEquals(8 - read, usage.inputTokens)
+            assertEquals(8, usage.latestContextTokens)
+        }
     }
 
     @Test
