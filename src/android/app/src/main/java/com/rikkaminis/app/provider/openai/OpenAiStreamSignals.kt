@@ -104,10 +104,7 @@ internal fun openAiStreamErrorStatus(
  * the provider's symbolic token onto the HTTP semantics `mapHttpError` already
  * knows) — the vocabulary differs, the target table does not.
  *
- * `insufficient_quota` is deliberately 429 (→ `RateLimited`, i.e. fall back to
- * another key/model) rather than "no status": an exhausted quota on THIS key is
- * exactly "this route cannot help right now", and `ProviderError` would have
- * made it permanently unrecoverable.
+ * Quota errors retain their distinct reason when mapping the response body.
  */
 internal fun openAiErrorFamilyStatus(token: String): Int? {
     val t = token.trim().lowercase()

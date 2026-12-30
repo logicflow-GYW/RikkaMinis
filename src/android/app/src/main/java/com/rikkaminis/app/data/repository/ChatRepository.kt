@@ -17,6 +17,7 @@ import com.rikkaminis.app.data.storage.SessionFileStore
 import com.rikkaminis.app.provider.openai.stripOrphanThinkClosers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -84,6 +85,9 @@ class ChatRepository(
         // in-memory value here; the standalone update (persistThinkingOverride)
         // only runs once the session already exists.
         thinkingLevel: String? = null,
+        // A headless request reserves capacity under this freshly minted UUID
+        // before creating its session. No id from the wire is accepted here.
+        newSessionId: UUID = UUID.randomUUID(),
     ): ChatSessionEntity {
         val now = System.currentTimeMillis()
         // [fix-audit-p0-1] Thinking override folds INTO the row at insert
@@ -94,7 +98,7 @@ class ChatRepository(
         // into the entity makes the write atomic AND makes the "persist
         // together with the row" comment actually true.
         val session = ChatSessionEntity(
-            id = UUID.randomUUID().toString(),
+            id = newSessionId.toString(),
             title = title,
             modelId = modelId,
             createdAt = now,
@@ -121,6 +125,25 @@ class ChatRepository(
      * reading the body.
      */
     suspend fun messageExists(id: String): Boolean = dao.sessionIdOf(id) != null
+
+    internal sealed interface DispatchAnswer {
+        data class Found(val partsJson: String) : DispatchAnswer
+        data object Missing : DispatchAnswer
+        data object Oversized : DispatchAnswer
+        data object Unavailable : DispatchAnswer
+    }
+
+    /** This already reads one projected row. The transcript pager's oversized
+     * placeholder cannot be returned as a real answer or matched by position. */
+    internal suspend fun readDispatchAnswer(sessionId: String, userId: String, answerId: String): DispatchAnswer =
+        try {
+            val body = dao.readDispatchAnswer(sessionId, userId, answerId)
+            if (body == null) DispatchAnswer.Missing else DispatchAnswer.Found(body)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            if (isCursorWindowFailure(failure)) DispatchAnswer.Oversized else DispatchAnswer.Unavailable
+        }
 
     /** All persisted token_usage JSON strings for a session (one per LLM call). */
     suspend fun sessionTokenUsages(sessionId: String): List<String> = dao.tokenUsages(sessionId)
@@ -1258,13 +1281,9 @@ class ChatRepository(
     }
 
     /**
-     * Backs `minis-sessions-cli search`. Over-fetches `limit * 3` rows
-     * because parts_json LIKE matches can hit tool-call JSON metadata
-     * (e.g. a tool name that happens to contain the keyword) rather than
-     * actual user-visible text. We parse each row's parts_json on the
-     * Kotlin side, drop rows whose extracted text is blank or whose
-     * keyword didn't survive the parse, and trim to [limit] on the way
-     * out. Mirrors iOS ChatStore.searchMessages.
+     * Search the same visible text as the transcript. Filtering the serialized
+     * JSON with LIKE would miss escaped characters, joined parts and Unicode
+     * case pairs. Page by a stable key so inserts cannot shift later pages.
      */
     suspend fun searchMessages(
         sessionIds: List<String>?,
@@ -1272,94 +1291,46 @@ class ChatRepository(
         limit: Int,
         startMs: Long?,
         endMs: Long?,
-    ): List<MessageSearchMatch> {
-        if (keywords.isEmpty()) return emptyList()
-        val conditions = mutableListOf<String>()
-        val args = mutableListOf<Any>()
-
-        for (kw in keywords) {
-            conditions += "m.parts_json LIKE ?"
-            args += "%$kw%"
-        }
-        if (!sessionIds.isNullOrEmpty()) {
-            conditions += "m.session_id IN (${sessionIds.joinToString(",") { "?" }})"
-            args.addAll(sessionIds)
-        }
-        if (startMs != null) {
-            conditions += "m.created_at >= ?"
-            args += startMs
-        }
-        if (endMs != null) {
-            conditions += "m.created_at <= ?"
-            args += endMs
-        }
-        val where = conditions.joinToString(" AND ")
-        val sql = """
-            SELECT m.session_id, m.id, m.role, m.created_at, m.parts_json
-            FROM messages m
-            WHERE $where
-            ORDER BY m.created_at DESC
-            LIMIT ?
-        """.trimIndent()
-        args += (limit * 3)
-
-        // [fix/meta1028-d1 F-04] `limit * 3` full rows in one cursor: the same
-        // CursorWindow exposure as the listing above, except here the payload is
-        // load-bearing (the snippet is extracted from it), so it cannot simply be
-        // truncated. On a window failure fall back to a two-phase read: the same
-        // WHERE/ORDER/LIMIT with an empty `parts_json` projection, then one row at
-        // a time by id. A row that still cannot be materialised costs that single
-        // match, not the whole command (and every other row is still searchable).
-        val rows = try {
-            dao.runMessageSearchQuery(
-                androidx.sqlite.db.SimpleSQLiteQuery(sql, args.toTypedArray()),
-            )
-        } catch (e: Exception) {
-            if (!isCursorWindowFailure(e)) throw e
-            android.util.Log.w(
-                "ChatRepository",
-                "searchMessages: batch read hit the CursorWindow ceiling — reading matches " +
-                    "one row at a time: ${e.message}",
-            )
-            val refsSql = """
-                SELECT m.session_id, m.id, m.role, m.created_at, '' AS parts_json
-                FROM messages m
-                WHERE $where
-                ORDER BY m.created_at DESC
-                LIMIT ?
-            """.trimIndent()
-            val refs = dao.runMessageSearchQuery(
-                androidx.sqlite.db.SimpleSQLiteQuery(refsSql, args.toTypedArray()),
-            )
-            refs.mapNotNull { ref ->
-                val parts = try {
-                    dao.getMessage(ref.id)?.partsJson
-                } catch (rowError: Exception) {
-                    if (!isCursorWindowFailure(rowError)) throw rowError
-                    null
-                }
-                if (parts == null) {
-                    android.util.Log.w(
-                        "ChatRepository",
-                        "searchMessages: message ${ref.id} could not be materialised — " +
-                            "that single match is dropped, the rest of the search still runs",
-                    )
-                    null
-                } else {
-                    ref.copy(partsJson = parts)
+        role: String? = null,
+        before: MessageSearchMatch? = null,
+    ): List<MessageSearchMatch> = withContext(Dispatchers.Default) {
+        val terms = keywords.filter { it.isNotEmpty() }.distinct()
+        if (terms.isEmpty() || limit <= 0) return@withContext emptyList()
+        val out = mutableListOf<MessageSearchMatch>()
+        var cursorTime = before?.createdAt
+        var cursorId = before?.messageId
+        while (out.size < limit) {
+            ensureActive()
+            val page = MessageSearchPage(sessionIds, startMs, endMs, role, cursorTime, cursorId)
+            val rows = try {
+                dao.runMessageSearchQuery(page.query())
+            } catch (e: Exception) {
+                if (!isCursorWindowFailure(e)) throw e
+                // Even an unreadable last row must advance the cursor. Keep its
+                // reference with an empty body and skip it during projection.
+                dao.runMessageSearchQuery(page.query(refsOnly = true)).map { ref ->
+                    val message = try {
+                        dao.getMessage(ref.id)
+                    } catch (rowError: Exception) {
+                        if (!isCursorWindowFailure(rowError)) throw rowError
+                        null
+                    }
+                    if (message != null && message.sessionId == ref.sessionId &&
+                        message.role == ref.role && message.createdAt == ref.createdAt
+                    ) ref.copy(partsJson = message.partsJson) else ref
                 }
             }
+            for (row in rows) {
+                ensureActive()
+                val snippet = row.visibleSearchSnippet(terms) ?: continue
+                out += MessageSearchMatch(row.sessionId, row.id, row.role, row.createdAt, snippet)
+                if (out.size == limit) break
+            }
+            if (rows.size < MessageSearchPage.SIZE) break
+            cursorTime = rows.last().createdAt
+            cursorId = rows.last().id
         }
-        val out = mutableListOf<MessageSearchMatch>()
-        for (r in rows) {
-            val text = extractTextForOffload(r.partsJson, r.role)
-            if (text.isBlank()) continue
-            val snip = keywordSnippet(text, keywords, SNIPPET_MAX)
-            if (snip.isBlank()) continue
-            out += MessageSearchMatch(r.sessionId, r.id, r.role, r.createdAt, snip)
-            if (out.size >= limit) break
-        }
-        return out
+        out
     }
 
     /**
@@ -1504,32 +1475,6 @@ class ChatRepository(
         } catch (_: Exception) {
             stripSystemReminders(projection.partsJson)
         }
-    }
-
-    /**
-     * Center a snippet of [maxLength] chars on the earliest keyword
-     * match (case-insensitive). Tail/head ellipses indicate truncation
-     * boundaries. If no keyword survives the parts_json → text reduction
-     * (rare but possible — a SQL LIKE hit on tool-use JSON that the text
-     * extractor strips), we return the leading [maxLength] chars so the
-     * offload caller still sees *something*.
-     */
-    private fun keywordSnippet(text: String, keywords: List<String>, maxLength: Int): String {
-        if (text.isEmpty()) return ""
-        val lower = text.lowercase()
-        var earliest = text.length
-        for (kw in keywords) {
-            val pos = lower.indexOf(kw.lowercase())
-            if (pos in 0 until earliest) earliest = pos
-        }
-        if (earliest == text.length) return text.take(maxLength)
-        val half = maxLength / 2
-        val start = (earliest - half).coerceAtLeast(0)
-        val end = (start + maxLength).coerceAtMost(text.length)
-        var s = text.substring(start, end)
-        if (start > 0) s = "…$s"
-        if (end < text.length) s = "$s…"
-        return s
     }
 
     companion object {

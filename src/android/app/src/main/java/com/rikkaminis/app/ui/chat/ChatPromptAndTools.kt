@@ -551,6 +551,15 @@ internal suspend fun ChatViewModel.executeSpawnAgentTool(argsJson: String): Tool
         )
     }
 
+    // Avoid charging an attempt, pinning or lending the slot for a known
+    // nested call. DispatchTasks.begin repeats this under its admission lock.
+    if (com.rikkaminis.app.service.DispatchTasks.isActiveChild(activeSessionId)) {
+        return ToolExecutionResult(
+            "Error: dispatch_nested. A child task cannot delegate. Return the remaining steps to its parent.",
+            false, toolTitle = title,
+        )
+    }
+
     if (task.isBlank()) {
         return ToolExecutionResult(
             "Error: spawn_agent requires 'task' — a complete, self-contained task " +
@@ -595,6 +604,8 @@ internal suspend fun ChatViewModel.executeSpawnAgentTool(argsJson: String): Tool
 
     val params = JSONObject()
         .put("prompt", SubagentSkill.buildTaskPrompt(task))
+        .put("parentSessionId", activeSessionId)
+        .put("dispatchId", java.util.UUID.randomUUID().toString())
         .put("wait", true)
         .put("waitTimeout", waitSeconds)
         .put("thinkingLevel", effectiveThinkingLevel.name.lowercase())
@@ -626,8 +637,10 @@ internal suspend fun ChatViewModel.executeSpawnAgentTool(argsJson: String): Tool
             // Same audited headless-session chain ScheduledTaskRunner and
             // `minis-sessions-cli send` already use in release (both product
             // features); sinking it out of the debug package is backlog HEADLESS-SINK.
-            // debug-ok: sub-agent dispatch reuses the existing headless-session sink
-            com.rikkaminis.app.debug.ChatMutationMethods.prompt(context, params)
+            com.rikkaminis.app.service.SessionConcurrencyManager.awaitingChild(activeSessionId) {
+                // debug-ok: sub-agent dispatch reuses the existing headless-session sink
+                com.rikkaminis.app.debug.ChatMutationMethods.prompt(context, params)
+            }
         } catch (ce: CancellationException) {
             // A user stop must not be reported as a sub-agent failure.
             throw ce
@@ -677,6 +690,8 @@ internal suspend fun ChatViewModel.executeSpawnAgentTool(argsJson: String): Tool
         timedOut = result.optBoolean("timedOut", false),
         title = title,
         timeoutSeconds = waitSeconds,
+        dispatchId = result.optString("dispatchId", ""),
+        requiresUserAction = result.optBoolean("requiresUserAction", true),
     )
 }
 
@@ -1641,7 +1656,7 @@ Environment variables:
 Sub-agent routing (子代理):
 - A sub-agent is a REAL chat session. When the user asks for 子代理 / sub-agent, call spawn_agent with a COMPLETE, self-contained task (goal, inputs/paths, constraints, expected output): it opens a session that runs with the full tool set (visible in the chat list) and blocks until it answers, returning the final text here.
 - Use minis-sessions-cli send for fire-and-forget or parallel dispatch (--async), or to continue a dispatched session (--session <id>). Both paths run the SAME agent loop as this conversation — there is no in-process sub-agent, and no skill is required to dispatch.
-- If a skill is the right task template, read its SKILL.md first and put those instructions inside the task text. Do not spawn a sub-agent from inside a sub-agent."""
+- If a skill is the right task template, read its SKILL.md first and put those instructions inside the task text. Do not spawn a sub-agent from inside a sub-agent. A running child cannot use spawn_agent or minis-sessions-cli send to delegate further."""
     } else {
         """
 

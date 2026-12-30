@@ -123,6 +123,8 @@ enum class AgentTerminalReason {
     CONTEXT_LIMIT_REACHED,
     IMAGE_BUDGET_EXCEEDED,
     CONTEXT_COMPACTION_PENDING,
+    RUN_BUDGET_EXHAUSTED,
+    PROVIDER_RATE_LIMITED,
 
     /** 存在 OutcomeUnknown 的工具结果，不能证明副作用安全。 */
     OUTCOME_UNKNOWN,

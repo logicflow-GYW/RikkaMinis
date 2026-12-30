@@ -6,6 +6,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ContextPauseStatusTest {
+    @Test fun `only pending automatic waits defer the user action`() {
+        for (reason in listOf("rate_wait_1234", "rate_manual_1234", "rate_wait_0", "rate_wait_x", "run_budget_turn_limit")) {
+            val expected = reason != "rate_wait_1234"
+            assertEquals(expected, pausedPromptResult(reason).requiresUserAction)
+            assertEquals(expected, JSONObject().putContextPauseStatus(reason).getBoolean("requiresUserAction"))
+        }
+    }
+
     @Test fun `inactive status names durable pause and required action`() {
         val result = JSONObject().put("sessionId", "s1").put("isRunning", false)
         assertSame(result, result.putContextPauseStatus("image_budget"))

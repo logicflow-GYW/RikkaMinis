@@ -5,7 +5,10 @@ sealed class LLMError(message: String, cause: Throwable? = null) : Exception(mes
     class NetworkError(cause: Throwable) : LLMError("Network error: ${cause.message}", cause)
     class ProviderError(val detail: String) : LLMError("Provider error: $detail")
     class DecodingError(cause: Throwable) : LLMError("Decoding error: ${cause.message}", cause)
-    class RateLimited(val retryAfterMs: Long? = null) : LLMError("Rate limited — please try again later")
+    class RateLimited(
+        val retryAfterMs: Long? = null,
+        val quotaExhausted: Boolean = false,
+    ) : LLMError(if (quotaExhausted) "Provider quota exhausted" else "Rate limited — please try again later")
     class TransientError(val detail: String) : LLMError("Transient error: $detail")
     class Cancelled : LLMError("Request was cancelled")
     class Unknown(cause: Throwable?) : LLMError("Unknown error: ${cause?.message}", cause)
@@ -39,7 +42,7 @@ sealed class LLMError(message: String, cause: Throwable? = null) : Exception(mes
      */
     val userMessage: String
         get() = when (this) {
-            is RateLimited -> "Rate limited — try again in a moment"
+            is RateLimited -> if (quotaExhausted) "Provider quota exhausted" else "Rate limited — try again in a moment"
             is InvalidApiKey -> "API key is invalid or expired"
             is ProviderError -> "Provider returned an error"
             is NetworkError -> "Connection failed"
@@ -52,7 +55,7 @@ sealed class LLMError(message: String, cause: Throwable? = null) : Exception(mes
     /** Short user-facing reason shown when a fallback engages. */
     val fallbackReason: String
         get() = when (this) {
-            is RateLimited -> "Rate limited"
+            is RateLimited -> if (quotaExhausted) "Provider quota exhausted" else "Rate limited"
             is InvalidApiKey -> "Invalid API key"
             is ProviderError -> "Provider error"
             is TransientError -> "Transient error"
@@ -90,7 +93,10 @@ class FallbackExhaustedError(
 fun parseRetryAfterMs(headerValue: String?, nowMs: Long): Long? {
     if (headerValue.isNullOrBlank()) return null
     val trimmed = headerValue.trim()
-    trimmed.toLongOrNull()?.let { return it.coerceAtLeast(0L) * 1000L }
+    if (trimmed.all { it in '0'..'9' }) {
+        val seconds = trimmed.toLongOrNull() ?: return null
+        return seconds.takeIf { it <= Long.MAX_VALUE / 1000 }?.times(1000L)
+    }
     return try {
         val date = java.text.SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss z", java.util.Locale.US)
             .parse(trimmed) ?: return null

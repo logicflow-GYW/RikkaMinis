@@ -233,9 +233,7 @@ fun SettingsScreen(
                     showDivider = true,
                 )
                 // [T-subagent-toggle] Cross-session sub-agent dispatch switch.
-                // OFF by default (side-effectful: lets the agent open new sessions
-                // and run long-lived work). Direct inline switch (no sub-page) —
-                // same pattern as the Memory global toggle.
+                // Enabled by default. Explicit user choices are retained.
                 // [feat/runtime-limits-panel] SubagentDispatchSetting +
                 // ConcurrencySlotSetting (the two odd-one-out inline rows)
                 // are FOLDED into the Runtime Limits page — every tunable

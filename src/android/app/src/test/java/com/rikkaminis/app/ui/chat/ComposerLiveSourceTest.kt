@@ -315,13 +315,14 @@ class ComposerLiveSourceTest {
     @Test
     fun `negative control - a missing burst cancel fails the flush probe`() {
         val src = source(inputFile)
-        val marker = "onSelect = { targetId ->"
-        val idx = src.indexOf(marker)
-        Assume.assumeTrue("the transfer site must exist to be rewritten", idx >= 0)
-        val tail = src.substring(idx)
-        val cut = tail.replaceFirst("cancelPendingImeBurst()", "")
-        Assume.assumeTrue("the transfer must drop the flush before the rewrite", cut != tail)
-        val mutated = src.substring(0, idx) + cut
+        // The transfer lambda may carry a return label. Anchor the mutation
+        // to the transfer itself, and fail if it can no longer be exercised.
+        val transfer = src.indexOf("ChatViewModelStore.stashPendingTransfer(")
+        assertTrue("the transfer site must exist to be rewritten", transfer >= 0)
+        val cancel = "cancelPendingImeBurst()"
+        val idx = src.lastIndexOf(cancel, transfer)
+        assertTrue("the transfer must drop the flush before the rewrite", idx >= 0)
+        val mutated = src.removeRange(idx, idx + cancel.length)
         var failed = false
         try {
             assertBurstFlushDroppedAtLeavingSites(mutated)

@@ -149,7 +149,7 @@ class ScheduledTaskDeleteReleaseShapeTest {
     @Test
     fun runner_dropsTheSessionWhenPreparationItselfThrows() {
         val body = functionBody(runnerCode(), "private suspend fun prepareSession(")
-        val ensure = body.indexOf("HeadlessChatRunner.ensureSession(app)")
+        val ensure = body.indexOf("HeadlessChatRunner.ensureSession(app, newSessionId = reservedId)")
         val drop = body.indexOf("dropNewSession(app, sessionId)")
         assertTrue(ensure >= 0)
         assertTrue(

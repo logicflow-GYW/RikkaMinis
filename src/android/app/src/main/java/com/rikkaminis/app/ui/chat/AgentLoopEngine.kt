@@ -15,6 +15,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import com.rikkaminis.app.agent.runtime.AgentExecutionBudget
+import com.rikkaminis.app.agent.runtime.BudgetExhaustedReason
 import com.rikkaminis.app.agent.runtime.AgentRunBudgetCeilings
 import com.rikkaminis.app.agent.runtime.AgentRunEvent
 import com.rikkaminis.app.agent.runtime.AgentRunPhase
@@ -535,11 +536,13 @@ internal class AgentLoopEngine(
         // every event of the run lands in the same JSONL file; the loop's
         // per-turn / per-tool hooks below append to it.
         val traceStartMs = System.currentTimeMillis()
-        // T7-A: 本轮 run 的观察上下文 —— runId + advisory 预算。
-        // runId 先取局部 UUID（T7-B 接 SessionSlotController 后改为槽位 runId）；
-        // 预算只做观察（consume 并记录，不阻断），T7-C 再启用 enforced。
+        // A paused request owns its original turn until completion. Capture before
+        // onContextRequestReady clears the pause so queued messages cannot replace it.
+        val resumingPausedRun = host.resumingPausedRun
         val runId = java.util.UUID.randomUUID().toString()
         traceObserver.activeRunId = runId
+        val dispatch = currentCoroutineContext()[BackgroundDispatch]
+        dispatch?.enterRun(runId)
         // [feat/runtime-limits-panel] 预算上限改读用户可调的 AgentRuntimeLimitsPrefs
         // （Settings → Agent Runtime → Runtime Limits）。每轮 run 入口读取一次：
         // 改动在下一条消息生效，进行中的 run 维持启动时的预算（预算中途变更
@@ -557,9 +560,10 @@ internal class AgentLoopEngine(
         // carried here so the cap becomes active the moment enforcement lands.
         val ceiling = AgentRunBudgetCeilings.lookup(host.activeSessionId)
         val userDeadlineMs = runtimeLimits.runDeadlineMinutes() * 60L * 1000L
+        val startedAtMs = host.budgetClockMs()
         val observeBudget = AgentExecutionBudget(
-            startedAtMonotonicMs = SystemClock.elapsedRealtime(),
-            deadlineMonotonicMs = SystemClock.elapsedRealtime() +
+            startedAtMonotonicMs = startedAtMs,
+            deadlineMonotonicMs = startedAtMs +
                 (if (ceiling != null) minOf(userDeadlineMs, ceiling.deadlineMs) else userDeadlineMs),
             maxTurns = runtimeLimits.maxTurns().let { user ->
                 if (ceiling != null) minOf(user, ceiling.maxTurns) else user
@@ -570,7 +574,7 @@ internal class AgentLoopEngine(
             maxCompactionCalls = runtimeLimits.maxCompactionCalls(),
             maxConcurrentTools = runtimeLimits.maxConcurrentTools(),
             maxEstimatedTokens = ceiling?.maxEstimatedTokens, // token 计数不稳定，观察期不强制
-            monotonicClock = { SystemClock.elapsedRealtime() },
+            monotonicClock = host::budgetClockMs,
         )
         traceObserver.activeRunBudget = observeBudget
         traceObserver.traceRunFile = traceObserver.newTraceFile(host.activeSessionId)
@@ -625,6 +629,9 @@ internal class AgentLoopEngine(
             remainingFallbacks = fallbackProviders.toMutableList(),
             fallbackReasons = mutableListOf(),
         )
+        // Follow the route actually dispatched even when the user changes
+        // selection while an older stream is settling.
+        var routeEntryId = host.activeEntryId ?: "scope:" + provider.contextWindowScope()
         loopState.assistantId = "assistant_${System.currentTimeMillis()}"
         // [surgery-1120 A-01] The bubble identity for transcript row ids. A
         // UUID (not the millisecond assistantId): two runs started in the same
@@ -665,6 +672,7 @@ internal class AgentLoopEngine(
         var attemptIndex = 0
         var pendingToolTurn: CompletedToolTurnPersistence? = null
         var contextPause: ContextPauseDescriptor? = null
+        var unknownToolOutcome = false
         var retryLogicalRoundId: String? = null
         var retryRequestPreparer: ContextRequestPreparer? = null
         val correctedWindows = mutableMapOf<String, Int>().apply {
@@ -672,18 +680,7 @@ internal class AgentLoopEngine(
         }
 
         try {
-        // [feat/runtime-limits-panel] 循环上界从 prefs 读（默认 256）。取一次局部
-        // 值保证整个 run 使用同一边界（与预算快照同理由：run 内一致性）。
-        // [audit-1015 BUG-03D] 与 run 实际边界同源：observeBudget.maxTurns 已按
-        // scheduled-task ceiling 钳制（min(user, ceiling.maxTurns)，见上方
-        // AgentExecutionBudget 构造），run 内 t7ConsumeAndTrace→consumeTurn
-        // 也按它拒绝。循环上界改用同一值后，两条停机路径（for 上界耗尽 /
-        // 预算拒绝）永远指向同一个数字，退出横幅与 finalizeAtTurnLimit /
-        // finalizeBudgetStop 引用的 MAX_AGENT_TURNS 不再是裸 prefs 值
-        // （ceiling=30 的定时任务 run 退出时不会误报 "256 turns"）。
-        // 无 ceiling 时两者相等，行为不变。循环边界一致性：for(turn in 0
-        // until N) 恰好 consumeTurn N 次，全部 Allowed —— 上界不会比预算更
-        // 松也不会更紧。
+        // Count the same turns as consumeTurn, including any scheduled-run ceiling.
         val maxTurnsThisRun = observeBudget.maxTurns
         // [incr1113 F-03] One-shot capacity recovery for the USER TURN.
         //
@@ -744,16 +741,14 @@ internal class AgentLoopEngine(
             val turnStartMs = System.currentTimeMillis()
             traceObserver.activeTraceTurn = turn
             traceObserver.agentTraceRecorder.turnStart(turn)
-            // T7-A: 每轮消耗 turn 预算（advisory 观察，不阻断）
-            // T7-C: turn 计数耗尽 → 中断本轮 run
-            if (!traceObserver.t7ConsumeAndTrace(AgentTraceRecorder.DIMENSION_TURNS) { it.consumeTurn() }) {
-                traceObserver.t7BudgetStopReason = "turn_limit"
-                // T7-D: 旁路验证 —— 计数耗尽进入收尾
-                traceObserver.t7Reduce(AgentRunEvent.ProcessInterrupted("budget_exhausted(turn_limit)"))
+            val turnRefusal = traceObserver.t7ConsumeRefusal(AgentTraceRecorder.DIMENSION_TURNS) { it.consumeTurn() }
+            if (turnRefusal != null) {
+                val expired = turnRefusal == BudgetExhaustedReason.DEADLINE_EXPIRED
+                traceObserver.t7BudgetStopReason = if (expired) "deadline_reached" else "turn_limit"
                 traceObserver.t7State(
                     traceObserver.t7ObservedPhase ?: ChatAgentTraceObserver.t7PhaseSchema(AgentRunPhase.EXECUTING_TOOLS),
                     ChatAgentTraceObserver.t7PhaseSchema(AgentRunPhase.FINALIZING),
-                    "BudgetExhausted(turn_limit)",
+                    if (expired) "DeadlineReached" else "BudgetExhausted(turn_limit)",
                 )
                 break
             }
@@ -949,7 +944,10 @@ internal class AgentLoopEngine(
                     // Pinned by AgentLoopBudgetStopExitTest.
                     break@turnLoop
                 }
+                var priorCooldown = host.groupRouter.activeCooldown(routeEntryId)
                 try {
+                    // Applies to direct picks and already-bound sessions too.
+                    priorCooldown?.let { throw it.asRateLimit(System.currentTimeMillis()) }
                     val capacityKey = loopState.currentProvider.contextWindowScope()
                     when (val prepared = requestPreparer.prepare(
                         provider = loopState.currentProvider,
@@ -977,16 +975,22 @@ internal class AgentLoopEngine(
                             break@turnLoop
                         }
                     }
+                    // Preparation can await a summary. Another session may
+                    // have learned of a server limit during that suspension.
+                    priorCooldown = host.groupRouter.activeCooldown(routeEntryId)
+                    priorCooldown?.let { throw it.asRateLimit(System.currentTimeMillis()) }
                     // T7-A: provider attempt 开始（每次 retry/fallback 都会重新进入）
                     // T7-C: provider attempt 预算耗尽 → 不再尝试（不走 fallback）
-                    if (!traceObserver.t7ConsumeAndTrace(AgentTraceRecorder.DIMENSION_PROVIDER_ATTEMPTS) { it.consumeProviderAttempt() }) {
-                        traceObserver.t7BudgetStopReason = "provider_attempt_limit"
-                        // T7-D: 旁路验证 —— 计数耗尽进入收尾
-                        traceObserver.t7Reduce(AgentRunEvent.ProcessInterrupted("budget_exhausted(provider_attempts)"))
+                    val refusal = traceObserver.t7ConsumeRefusal(AgentTraceRecorder.DIMENSION_PROVIDER_ATTEMPTS) {
+                        it.consumeProviderAttempt()
+                    }
+                    if (refusal != null) {
+                        val expired = refusal == BudgetExhaustedReason.DEADLINE_EXPIRED
+                        traceObserver.t7BudgetStopReason = if (expired) "deadline_reached" else "provider_attempt_limit"
                         traceObserver.t7State(
                             traceObserver.t7ObservedPhase ?: ChatAgentTraceObserver.t7PhaseSchema(AgentRunPhase.CALLING_MODEL),
                             ChatAgentTraceObserver.t7PhaseSchema(AgentRunPhase.FINALIZING),
-                            "BudgetExhausted(provider_attempts)",
+                            if (expired) "DeadlineReached" else "BudgetExhausted(provider_attempts)",
                         )
                         collectDone = true
                         // [audit3 F-02] Same as the deadline gate above: exit the
@@ -1583,13 +1587,15 @@ internal class AgentLoopEngine(
                     // and a history long enough for the trimmer to actually free
                     // space, so an unrelated 400 that merely contains "context
                     // length" cannot drop the user's history.
-                    if (isContextTooLargeError(actual)) {
+                    val workerFailure = actual as? com.rikkaminis.app.sandbox.offload.ModelStreamErrorException
+                    val limited = actual.providerLimit()
+                    if (limited == null && (workerFailure?.contextExceeded == true || isContextTooLargeError(actual))) {
                         val capacityKey = loopState.currentProvider.contextWindowScope()
                         val windowNow = ContextOvershootRetry.effectiveWindow(
                             host.effectiveContextWindowTokens() ?: 0, correctedWindows[capacityKey],
                         )
-                        val reportedLimit = ContextOvershootRetry.parseReportedLimit(
-                            (actual as? com.rikkaminis.app.data.model.LLMError.ProviderError)?.detail,
+                        val reportedLimit = workerFailure?.reportedWindowTokens ?: ContextOvershootRetry.parseReportedLimit(
+                            (actual as? com.rikkaminis.app.data.model.LLMError.ProviderError)?.detail ?: workerFailure?.message,
                         )
                         val calibratedWindow = ContextOvershootRetry.effectiveWindow(windowNow, reportedLimit)
                         if (reportedLimit != null && reportedLimit > 0) {
@@ -1746,7 +1752,6 @@ internal class AgentLoopEngine(
                             continue
                         }
                     }
-                    val isRateLimit = actual is com.rikkaminis.app.data.model.LLMError.RateLimited
                     val is5xx = actual is com.rikkaminis.app.data.model.LLMError.ProviderError &&
                         actual.detail.contains(Regex("\\b[5][0-9]{2}\\b"))
                     // Auto-retry on transient network/5xx/transient errors on the SAME provider
@@ -2012,10 +2017,20 @@ internal class AgentLoopEngine(
                         // T7-D: 旁路验证 —— provider 致命失败
                         traceObserver.t7Reduce(AgentRunEvent.ProviderAttemptFinished(ProviderAttemptOutcome.FATAL_FAILURE))
                     }
+                    // Record a failed attempt even on a single entry and the
+                    // last group member. A local refusal never extends its timer.
+                    if (limited != null && priorCooldown == null) {
+                        host.groupRouter.recordResult(
+                            routeEntryId, com.rikkaminis.app.data.routing.RouteOutcome.RateLimited(
+                                limited.retryAfterMs, limited.quotaExhausted,
+                            ),
+                        )
+                    }
+                    loopState.remainingFallbacks.removeAll { !host.groupRouter.isUsable(it.entryId) }
                     val next = if (shouldFallback) loopState.remainingFallbacks.removeFirstOrNull() else null
                     if (next != null) {
                         val reason = when {
-                            isRateLimit -> "Rate limited"
+                            limited != null -> limited.fallbackReason
                             actual is com.rikkaminis.app.data.model.LLMError.ProviderError -> actual.detail
                             else -> actual.message ?: "Error"
                         }
@@ -2083,33 +2098,17 @@ internal class AgentLoopEngine(
                         // BEFORE _activeEntryId gets overwritten below with the new
                         // member (the fallback target). The health update must be
                         // keyed by the failed entry, not the one we moved to.
-                        val failedEntryId = host.activeEntryId
-                        // [T-recovery] Demote the failed entry so selection /
-                        // fallback skip it until it recovers. Outcome taxonomy:
-                        // 429 → Cooling (Retry-After when available), 5xx →
-                        // circuit-breaker counter, 401/403 → Dead (until
-                        // re-auth). Network/transient errors deliberately do NOT
-                        // demote — a wifi blip is the user's side, not this
-                        // member's fault, and churning the whole group over it
-                        // would manufacture instability.
-                        failedEntryId?.let { failed ->
-                            when {
-                                isRateLimit -> host.groupRouter.recordResult(
-                                    failed,
-                                    com.rikkaminis.app.data.routing.RouteOutcome.RateLimited(
-                                        retryAfterMs = (actual as? com.rikkaminis.app.data.model.LLMError.RateLimited)?.retryAfterMs,
-                                    ),
+                        val failedEntryId = routeEntryId
+                        routeEntryId = next.entryId
+                        // Rate limits were recorded before fallback selection.
+                        when {
+                            actual is com.rikkaminis.app.data.model.LLMError.InvalidApiKey ->
+                                host.groupRouter.recordResult(
+                                    failedEntryId, com.rikkaminis.app.data.routing.RouteOutcome.AuthError,
                                 )
-                                actual is com.rikkaminis.app.data.model.LLMError.InvalidApiKey ->
-                                    host.groupRouter.recordResult(
-                                        failed,
-                                        com.rikkaminis.app.data.routing.RouteOutcome.AuthError,
-                                    )
-                                is5xx -> host.groupRouter.recordResult(
-                                    failed,
-                                    com.rikkaminis.app.data.routing.RouteOutcome.ServerError,
-                                )
-                            }
+                            is5xx -> host.groupRouter.recordResult(
+                                failedEntryId, com.rikkaminis.app.data.routing.RouteOutcome.ServerError,
+                            )
                         }
                         if (newEntry != null) {
                             host.setActiveEntryId(newEntry.id)
@@ -2181,6 +2180,30 @@ internal class AgentLoopEngine(
                         rebudgetForSwitchedProvider("error-fallback")
                         // loop continues — will retry collect with loopState.currentProvider
                     } else {
+                        // No current alternative. Persist the same logical
+                        // request before releasing the session slot. Never
+                        // resubmit a partial stream or assume a quota reset.
+                        if (limited != null) {
+                            val until = host.groupRouter.activeCooldown(routeEntryId)?.autoResumeDeadline(
+                                nowMs = System.currentTimeMillis(),
+                                emptyAttempt = !hasToolActivity && turnTextSb.isEmpty() &&
+                                    turnThinking.isEmpty() && turnReasoningBlob.isNullOrEmpty() &&
+                                    loopState.allToolBlocks.size == turnStartBlockIndex &&
+                                    workerFailure?.hadChunks != true,
+                            )
+                            if (until != null) {
+                                discardTranscriptCommit(loopState, attemptCommitHandle)
+                                val scope = loopState.currentProvider.contextWindowScope()
+                                contextPause = ContextPauseDescriptor(
+                                    (if (unknownToolOutcome) RATE_MANUAL else RATE_WAIT) + until,
+                                    runId, logicalRoundId, scope,
+                                    loopState.currentProvider.model.id, preflightEstimate,
+                                    host.effectiveContextWindowTokens() ?: 0, MIN_MAX_TOKENS_CONST,
+                                    pendingLengthWallTail, correctedWindows[scope],
+                                )
+                                break@turnLoop
+                            }
+                        }
                         // All fallbacks exhausted. Surface the trail of tried
                         // models AND the group members that were silently
                         // skipped (disabled / not logged in / hidden) so the
@@ -2197,7 +2220,7 @@ internal class AgentLoopEngine(
                                 // technical-details disclosure — it never becomes the
                                 // primary visible error text.
                                 val triedCount = loopState.fallbackReasons.size + 1  // primary + fallback members
-                                val summary = when (actual) {
+                                val summary = limited?.summary { id, args -> host.string(id, *args) } ?: when (actual) {
                                     is com.rikkaminis.app.data.model.LLMError.NetworkError,
                                     is com.rikkaminis.app.data.model.LLMError.TransientError ->
                                         host.string(R.string.error_all_models_failed, triedCount)
@@ -2295,7 +2318,7 @@ internal class AgentLoopEngine(
             // member that served it is healthy. Clears any prior cooldown /
             // circuit state (also closes a half-open circuit: a successful
             // probe restores the member).
-            host.activeEntryId?.let { entryId ->
+            routeEntryId.let { entryId ->
                 // [deep-audit-1016 6b] …except a blocked-empty reply, as above.
                 if (!blockedEmptyReply) {
                     host.groupRouter.recordResult(
@@ -2612,6 +2635,7 @@ internal class AgentLoopEngine(
                     )
                     loopState.fallbackReasons.add("⚠️ ${loopState.currentProvider.model.displayName}: $turnFinishReason")
                     val failedProvider = loopState.currentProvider
+                    routeEntryId = next.entryId
                     loopState.currentProvider = next.provider
                     host.setCurrentProvider(next.provider)
                     host.noteModelNames(modelName = next.provider.model.displayName, providerName = null, entryId = null)
@@ -3538,6 +3562,7 @@ internal class AgentLoopEngine(
                 }
                 if (AgentLoopExitDecision.cleanCompletionFlag(loopState.terminalErrorSurfaced)) {
                     loopState.loopExitedNormally = true
+                    dispatch?.answered(runId, persistedRowId)
                     // T7-D: 旁路验证 —— 工具序列完成，进入收尾
                     traceObserver.t7Reduce(AgentRunEvent.WorkCompleted)
                 }
@@ -4239,6 +4264,9 @@ internal class AgentLoopEngine(
                 val name = p.name
                 val paramsMap = p.paramsMap
                 val result = resultsById[id]!!
+                // A command with an uncertain outcome needs human review before
+                // any later throttled request in this run can be retried.
+                if (!result.outcomeKnown || result.timedOut) unknownToolOutcome = true
                 android.util.Log.d("ToolChain[VM]", "[turn=$turn] host.executeTool END name=$name success=${result.success} title=${result.toolTitle} outputLen=${result.output.length} output=${com.rikkaminis.app.data.EnvVarRedactor.redactWithSnapshot(result.output, pass3Snapshot, null).text.take(200)}")
 
                 // Record post-execution. WARNING text is appended to the tool
@@ -4591,7 +4619,10 @@ internal class AgentLoopEngine(
             //   …assistant(responds-to-queued).
             // The bridge lives in host.agentHistory only (NOT persisted) —
             // it's purely a wire-format spacer for the API call.
-            if (host.promptQueueDepth > 0) {
+            // Leave queued input untouched if there is no budget for its request.
+            if (!resumingPausedRun && host.promptQueueDepth > 0 && observeBudget.remaining().let {
+                    !it.isExpired && it.turnsRemaining > 0 && it.providerAttemptsRemaining > 0
+                }) {
                 AppLogger.info(
                     TAG_STREAM,
                     "📨[QueueInterrupt] turn=$turn ${host.promptQueueDepth} queued prompt(s) — interrupting after current tool call to start a standalone turn",
@@ -4644,6 +4675,38 @@ internal class AgentLoopEngine(
                 // pin the loop indefinitely.
             }
         }
+        // A refused operation can coexist with a completed answer. Only work
+        // still owed to the user can become a budget pause. The natural end of
+        // the bounded for-loop is itself a turn-limit refusal.
+        val budgetStop = BudgetStopExitPolicy.effectiveBudgetStopReason(
+            traceObserver.t7BudgetStopReason, loopState.loopExitedNormally,
+        )
+        if (contextPause == null && !loopState.terminalErrorSurfaced) {
+            val reason = when {
+                budgetStop != null -> budgetStop
+                AgentLoopExitDecision.shouldFinalizeAsRunaway(
+                    loopState.loopExitedNormally, loopState.terminalErrorSurfaced, budgetStop,
+                ) -> "turn_limit"
+                else -> null
+            }
+            if (reason != null) {
+                val scope = loopState.currentProvider.contextWindowScope()
+                contextPause = ContextPauseDescriptor(
+                    reason = RUN_BUDGET + reason,
+                    runId = runId,
+                    logicalRoundId = java.util.UUID.randomUUID().toString(),
+                    providerScope = scope,
+                    modelId = loopState.currentProvider.model.id,
+                    inputTokens = loopState.lastContextTokens.toLong(),
+                    windowTokens = ContextOvershootRetry.effectiveWindow(
+                        host.effectiveContextWindowTokens() ?: 0, correctedWindows[scope],
+                    ),
+                    outputFloor = MIN_MAX_TOKENS_CONST,
+                    continuationTail = pendingLengthWallTail,
+                    providerWindowTokens = correctedWindows[scope],
+                )
+            }
+        }
         contextPause?.let { descriptor ->
             // Tool batches reach this boundary only after both rows have been
             // persisted. A continuation's remaining text is a strict durability
@@ -4661,12 +4724,19 @@ internal class AgentLoopEngine(
                 host.publishContextPausedAssistant(loopState.assistantId, loopState.accumulatedText, loopState.allToolBlocks)
             }
             host.pauseForContext(descriptor)
-            val pauseReason = when (descriptor.reason) {
-                ContextPauseDescriptor.IMAGE_BUDGET -> AgentTerminalReason.IMAGE_BUDGET_EXCEEDED
-                ContextPauseDescriptor.COMPACT_IN_FLIGHT -> AgentTerminalReason.CONTEXT_COMPACTION_PENDING
+            val pauseReason = when {
+                descriptor.reason == RUN_BUDGET + "deadline_reached" -> AgentTerminalReason.DEADLINE_EXCEEDED
+                descriptor.reason.startsWith(RUN_BUDGET) -> AgentTerminalReason.RUN_BUDGET_EXHAUSTED
+                descriptor.reason.isRatePause() -> AgentTerminalReason.PROVIDER_RATE_LIMITED
+                descriptor.reason == ContextPauseDescriptor.IMAGE_BUDGET -> AgentTerminalReason.IMAGE_BUDGET_EXCEEDED
+                descriptor.reason == ContextPauseDescriptor.COMPACT_IN_FLIGHT -> AgentTerminalReason.CONTEXT_COMPACTION_PENDING
                 else -> AgentTerminalReason.CONTEXT_LIMIT_REACHED
             }
-            traceObserver.t7Reduce(AgentRunEvent.ContextPaused(pauseReason))
+            if (pauseReason == AgentTerminalReason.DEADLINE_EXCEEDED) {
+                traceObserver.t7Reduce(AgentRunEvent.DeadlineReached())
+            } else {
+                traceObserver.t7Reduce(AgentRunEvent.ContextPaused(pauseReason))
+            }
             traceObserver.t7EndRun(
                 terminal = AgentTerminal.INTERRUPTED,
                 reason = pauseReason,
@@ -4677,20 +4747,8 @@ internal class AgentLoopEngine(
             traceObserver.t7BudgetStopReason = null
             return AgentLoopRunResult.ContextPaused(descriptor)
         }
-        // [R5-C2] Flush BEFORE any finalize hand-holding. Both finalizers below
-        // write their banner through `updateLastAssistantError` = "the session's
-        // LAST assistant row", and both run after a loop that may have left via a
-        // continuation `continue` — i.e. with blocks the user already watched but
-        // that no row covers. Without this, the text evaporated on reload AND the
-        // banner stamped the PREVIOUS turn's row; the row written here is what
-        // makes the banner land on the turn that actually stopped.
-        //
-        // Idempotent by construction: the two in-loop terminals advance
-        // `unpersistedBlockStart` past everything they wrote, so a clean exit has
-        // an empty range and this is a no-op. A failing insert is swallowed on
-        // purpose — the finalize hand-holding (UI teardown + banner + resume) is
-        // still the more urgent truth, and the caller's error path reports the DB
-        // failure.
+        // A previously surfaced failure can still have unpersisted content.
+        // Do not replace its primary error if the best-effort flush fails.
         if (ContinuationFlushPolicy.mustFlushBeforeFinalize(
                 loopState.unpersistedBlockStart,
                 loopState.allToolBlocks.size,
@@ -4709,85 +4767,7 @@ internal class AgentLoopEngine(
                 )
             }
         }
-        // Two ways to leave the for-loop above:
-        //   (a) `break` from the "no tool calls" happy-path → loopState.loopExitedNormally=true,
-        //       host.updateAssistantMessage(...false...) already cleared streaming state.
-        //   (b) `for (turn in 0 until MAX_AGENT_TURNS)` exhausted → flag stays false,
-        //       which means the model kept asking for tool calls past the ceiling.
-        //
-        // (b) is the only case that needs the inline-error/Resume hand-holding;
-        // (a) must NOT be touched or every normal completion gets a fake "hit
-        // 200 turns" sticker (the bug user hit at v1.4.0-dev tip).
-        if (AgentLoopExitDecision.shouldFinalizeAsRunaway(
-                loopExitedNormally = loopState.loopExitedNormally,
-                terminalErrorSurfaced = loopState.terminalErrorSurfaced,
-                budgetStopReason = traceObserver.t7BudgetStopReason,
-            )
-        ) {
-            AppLogger.warning(
-                TAG_STREAM,
-                "runAgentLoop EXIT — hit MAX_AGENT_TURNS=$maxTurnsThisRun, finalizing as resumable",
-            )
-            withContext(Dispatchers.Main) {
-                host.finalizeAtTurnLimit(loopState.assistantId, loopState.accumulatedText, loopState.allToolBlocks, maxTurnsThisRun)
-            }
-        } else if (BudgetStopExitPolicy.shouldFinalizeBudgetStop(
-                traceObserver.t7BudgetStopReason, loopState.loopExitedNormally,
-            )) {
-            // T7-C: 预算耗尽（deadline / 计数上限）—— 显式终态，不是静默失败。
-            // [fix/budget-stop-silent-exit] A budget stop is NOT a clean
-            // completion: the run was interrupted mid-work (the model still
-            // owed the user a next tool call or a final answer). The old path
-            // only logged a WARN and returned "normal" — the UI tore down the
-            // streaming state with NO inline error and NO resume affordance,
-            // which users experience as "the reply just stopped" (field log
-            // 2026-09-07: 3 empty turns burned in 4ms against a refused
-            // provider-attempt gate, then a silent exit). Finalize EXACTLY
-            // like the turn-limit path: keep the accumulated text/blocks on
-            // screen, attach a human banner, and mark resumable so "Resume"
-            // (or a new message) continues with the budget reset.
-            //
-            // [fix/r3-chat-1119 F-11] The gate above is the second half of
-            // the fix: a reason is a STATE the run observed, not a claim
-            // about how it left. A tool/shell budget gate that fired and was
-            // then answered to completion (`loopExitedNormally`) must keep
-            // its normal exit — the old `reason != null` test rewrote a
-            // finished answer into a budget failure (banner + FAILED
-            // terminal) on every run that hit a gate mid-way.
-            AppLogger.warning(TAG_STREAM, "runAgentLoop EXIT — budget stop: $traceObserver.t7BudgetStopReason, finalizing as resumable")
-            withContext(Dispatchers.Main) {
-                host.finalizeBudgetStop(
-                    loopState.assistantId,
-                    loopState.accumulatedText,
-                    loopState.allToolBlocks,
-                    reason = traceObserver.t7BudgetStopReason ?: "unknown",
-                    // [fix/runtime-limits-audit] Pass THIS run's budget limits
-                    // so the banner quotes what actually stopped the run, not
-                    // a live re-read that can drift mid-run.
-                    maxProviderAttemptsThisRun = observeBudget.maxProviderAttempts,
-                    maxTurnsThisRun = maxTurnsThisRun,
-                )
-            }
-        } else {
-            AppLogger.info(TAG_STREAM, "runAgentLoop EXIT (loop body ended naturally)")
-        }
-        // T9: close the trace for this run
-        // T7-A: 2.0 终态收尾 —— 正常退出 / 达到轮数上限都走这里
-        // T7-C: 预算中断 → deadline 走 Interrupted(DEADLINE_EXCEEDED)，
-        //       计数耗尽走 Failed(EXECUTION_FAILED) + error 标注具体维度
-        val budgetStop = BudgetStopExitPolicy.effectiveBudgetStopReason(
-            traceObserver.t7BudgetStopReason, loopState.loopExitedNormally,
-        )
-        // [fix/r3-chat-1119 F-11] `effectiveBudgetStopReason` returns null when
-        // the loop exited cleanly, so a reason that merely COEXISTED with a
-        // finished answer no longer paints the trace FAILED / EXECUTION_FAILED
-        // / "budget_exhausted(...)". The two readings (finalize gate above,
-        // terminal here) come from the same policy so they cannot drift.
-        // [deep-audit-1015 BUG-01a] The decision table lives in
-        // AgentLoopExitDecision (same package, JVM-testable) and is CALLED
-        // here rather than mirrored in the test — the old test carried a copy
-        // of these `when` blocks, so a change in either one left the other
-        // green and this defect stayed invisible.
+        // Here only an already surfaced failure or a completed answer remains.
         traceObserver.t7EndRun(
             terminal = AgentLoopExitDecision.terminal(budgetStop, loopState.loopExitedNormally),
             reason = AgentLoopExitDecision.reason(budgetStop, loopState.loopExitedNormally),
@@ -4804,7 +4784,9 @@ internal class AgentLoopEngine(
         )
         traceObserver.traceRunFile = null
         traceObserver.t7BudgetStopReason = null
-        return AgentLoopRunResult.Completed
+        return if (loopState.loopExitedNormally && !loopState.terminalErrorSurfaced) {
+            AgentLoopRunResult.Completed
+        } else AgentLoopRunResult.Failed
         } catch (e: CancellationException) {
             // [surgery-1120 A-01 review] A stopped / superseded attempt will
             // never be committed, so its spool must not stay "uncommitted" for

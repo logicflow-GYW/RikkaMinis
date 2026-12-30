@@ -10,19 +10,11 @@ import com.rikkaminis.app.data.model.RoutingStrategy
  *
  * Same pattern as ContextCompactor / ToolFailureHook: no Android dependencies,
  * all time controlled by the injectable [clock] so unit tests advance time
- * deterministically. ChatViewModel instantiates one (like ToolFailureHook) and
- * delegates its inline routing decisions here.
+ * deterministically. ChatViewModel delegates routing decisions here.
  *
- * Phase 1: pure extraction of the decisions that used to live inline in
- * ChatViewModel (`resolveProviderFromGroup` / `buildFallbackProviders`) —
- * zero behavior change. The health map is consulted but never populated yet,
- * so [isUsable] always returns true. Phase 2 wires [recordResult] into the
- * loop's error classification and the health gate becomes real.
- *
- * [audit-1018 ISSUE-10] Threading contract: this instance is app-wide —
- * ChatViewModel declares it inside its companion object, so every session /
- * sub-agent loop talks to the SAME health map. Writers: [recordResult] from
- * the agent-loop error classification (worker coroutines) and [clearHealth]
+ * The app owns one instance across sessions. Tests may instantiate isolated
+ * routers with a virtual clock and an in-memory cooldown store.
+ * Writers: [recordResult] from the agent loop and [onSelection]
  * on an explicit user pick (main thread). Readers: [isUsable] during
  * selection / fallback and [healthOf] in diagnostics. All health bookkeeping
  * is therefore serialized on [healthLock]: the plain map stays structurally
@@ -40,6 +32,45 @@ class GroupRouter(
     private val healthLock = Any()
 
     private val health = mutableMapOf<String, MemberHealth>()
+
+    internal interface CooldownStore {
+        fun read(): Map<String, MemberHealth.Cooling>
+        fun saveCooldown(id: String, cooling: MemberHealth.Cooling?)
+    }
+
+    private var cooldownStore: CooldownStore? = null
+
+    internal fun attachCooldownStore(store: CooldownStore) {
+        synchronized(healthLock) {
+            check(cooldownStore == null)
+            cooldownStore = store
+            val now = clock()
+            for ((id, cooldown) in store.read()) {
+                if (cooldown.untilMs > now && health.size < MAX_HEALTH_ENTRIES) health[id] = cooldown
+                else store.saveCooldown(id, null)
+            }
+        }
+    }
+
+    /** Check direct entries as well as groups, including a retry in another chat. */
+    fun activeCooldown(entryId: String): MemberHealth.Cooling? = synchronized(healthLock) {
+        (health[entryId] as? MemberHealth.Cooling)?.takeIf { it.untilMs > clock() }
+    }
+
+    /** An explicit re-selection may recheck credentials or a replenished
+     * account. It cannot shorten a timer or change unrelated entries. */
+    fun onSelection(entryIds: Collection<String>) {
+        synchronized(healthLock) {
+            for (id in entryIds) {
+                val state = health[id] ?: continue
+                if (state is MemberHealth.Cooling) {
+                    if (state.untilMs > clock() && (state.providerDirected || !state.quotaExhausted)) continue
+                    cooldownStore?.saveCooldown(id, null)
+                }
+                health.remove(id)
+            }
+        }
+    }
 
     // ── selection ──────────────────────────────────────────────────────────
 
@@ -204,8 +235,8 @@ class GroupRouter(
      *    [CIRCUIT_FAILURE_THRESHOLD] the circuit opens for [CIRCUIT_OPEN_MS]
      *    (below threshold the member stays usable but keeps counting)
      *  - [RouteOutcome.AuthError]    → [MemberHealth.Dead] (until re-auth)
-     *  - [RouteOutcome.Success]      → back to [MemberHealth.Healthy] (clears
-     *    any demotion; also the half-open probe's close signal)
+     *  - [RouteOutcome.Success]      → back to [MemberHealth.Healthy] unless a
+     *    concurrent request recorded a still-active provider cooldown.
      *
      * NetworkError / TransientError deliberately never reach here (see
      * RouteOutcome) — transient connectivity is the user's side and would
@@ -219,12 +250,26 @@ class GroupRouter(
     fun recordResult(entryId: String, outcome: RouteOutcome) {
         val now = clock()
         synchronized(healthLock) {
+            // A slower concurrent success (or a shorter Retry-After) cannot
+            // reopen a route that another session just put on cooldown.
+            val existing = (health[entryId] as? MemberHealth.Cooling)?.takeIf { it.untilMs > now }
+            if (existing != null && outcome !is RouteOutcome.RateLimited) return
             when (outcome) {
                 RouteOutcome.Success -> health[entryId] = MemberHealth.Healthy
 
                 is RouteOutcome.RateLimited -> {
-                    val untilMs = now + (outcome.retryAfterMs ?: RATE_LIMIT_COOLDOWN_DEFAULT_MS)
-                    health[entryId] = MemberHealth.Cooling(untilMs)
+                    val reported = outcome.retryAfterMs?.takeIf { it >= 0L }
+                    val delay = reported ?: if (outcome.quotaExhausted) Long.MAX_VALUE else RATE_LIMIT_COOLDOWN_DEFAULT_MS
+                    val untilMs = if (now > Long.MAX_VALUE - delay) Long.MAX_VALUE else now + delay
+                    val cooling = MemberHealth.Cooling(
+                        untilMs = maxOf(untilMs, existing?.untilMs ?: 0L),
+                        providerDirected = if (existing != null && existing.untilMs > untilMs) {
+                            existing.providerDirected
+                        } else reported != null,
+                        quotaExhausted = outcome.quotaExhausted || existing?.quotaExhausted == true,
+                    )
+                    health[entryId] = cooling
+                    cooldownStore?.saveCooldown(entryId, cooling)
                 }
 
                 RouteOutcome.ServerError -> {
@@ -244,19 +289,17 @@ class GroupRouter(
             if (health.size > MAX_HEALTH_ENTRIES) {
                 val eldest = health.keys.firstOrNull() ?: return
                 health.remove(eldest)
+                cooldownStore?.saveCooldown(eldest, null)
             }
         }
     }
 
-    /**
-     * Forget all health state. Called on explicit user selection
-     * (selectGroup / selectGroupEntry / selectEntry) — an explicit pick is a
-     * "I want to work with this" signal that overrides any cooldown / circuit
-     * / dead state (also how a re-authed member becomes usable again without
-     * an app restart).
-     */
+    /** Explicit full reset. Ordinary model picks go through [onSelection]. */
     fun clearHealth() {
-        synchronized(healthLock) { health.clear() }
+        synchronized(healthLock) {
+            health.keys.forEach { cooldownStore?.saveCooldown(it, null) }
+            health.clear()
+        }
     }
 
     /** True when the member may be selected now (no entry = healthy). */

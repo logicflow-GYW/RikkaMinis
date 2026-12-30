@@ -6,6 +6,7 @@ import com.rikkaminis.app.data.model.LLMModel
 import com.rikkaminis.app.data.model.LLMStreamChunk
 import com.rikkaminis.app.data.model.LLMUsage
 import com.rikkaminis.app.tools.ToolExecutionResult
+import java.nio.file.Files
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -15,7 +16,6 @@ import kotlinx.coroutines.test.setMain
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -107,7 +107,7 @@ class AgentLoopBudgetStopSpinTest {
         h.toolResults.add(ToolExecutionResult(output = "Error: Agent budget exhausted (tool_calls)", success = false, toolTitle = "Shell"))
         h.beforeExecuteTool = { observer.t7BudgetStopReason = "tool_call_limit" }
 
-        engine(h, observer).runAgentLoop(provider(), systemPrompt = null)
+        val result = engine(h, observer).runAgentLoop(provider(), systemPrompt = null)
 
         assertEquals(
             "the loop must NOT ask the model again after the budget gate fired",
@@ -115,14 +115,9 @@ class AgentLoopBudgetStopSpinTest {
             h.streamRequests.size,
         )
         assertEquals("the tool did run exactly once", 1, h.toolExecutions.size)
-        assertTrue(
-            "the run is finalized as a budget stop — the user is told WHY it stopped",
-            h.calls.contains("finalizeBudgetStop(reason=tool_call_limit)"),
-        )
-        assertFalse(
-            "a budget stop is not a MAX_AGENT_TURNS runaway",
-            h.calls.any { it.startsWith("finalizeAtTurnLimit") },
-        )
+        assertEquals(AgentLoopRunResult.ContextPaused(h.contextPauses.single()), result)
+        assertEquals("run_budget_tool_call_limit", h.contextPauses.single().reason)
+        assertTrue(h.calls.indexOf("persistToolResultMessage") < h.calls.indexOf("pauseForContext"))
         assertTrue(
             "the tool result the model would have seen is still persisted (content delivery)",
             h.persistedToolResults.isNotEmpty(),
@@ -143,18 +138,81 @@ class AgentLoopBudgetStopSpinTest {
         // must keep the normal exit.
         h.beforeCleanCompletion = { observer.t7BudgetStopReason = "tool_call_limit" }
 
-        engine(h, observer).runAgentLoop(provider(), systemPrompt = null)
+        val result = engine(h, observer).runAgentLoop(provider(), systemPrompt = null)
 
         assertEquals("both model calls happened", 2, h.streamRequests.size)
         assertEquals("the answer is delivered", "all done", h.finalAssistantText)
-        assertFalse(
-            "a finished answer must NOT be stamped as a budget failure",
-            h.calls.any { it.startsWith("finalizeBudgetStop") },
-        )
-        assertFalse(
-            "…nor as a runaway turn-limit stop",
-            h.calls.any { it.startsWith("finalizeAtTurnLimit") },
-        )
+        assertEquals(AgentLoopRunResult.Completed, result)
+        assertTrue(h.contextPauses.isEmpty())
+    }
+
+    @Test
+    fun providerAttemptsExhaustedDuringPreparation_saveOnceAndTraceInterrupted() = runTest(mainDispatcher) {
+        val h = FakeAgentLoopHost()
+        val dir = Files.createTempDirectory("budget-stop").toFile()
+        try {
+            val trace = ChatAgentTraceObserver(traceDirResolver = { dir },
+                wallClockMs = { 0L }, monotonicClockMs = { 0L }, warn = { _, _ -> })
+            h.modelProjection = { messages ->
+                // Shared operations (such as a subagent dispatch) can take the
+                // last attempt between the turn and provider admission gates.
+                val budget = checkNotNull(trace.activeRunBudget)
+                repeat(budget.remaining().providerAttemptsRemaining) { budget.consumeProviderAttempt() }
+                messages
+            }
+            val result = engine(h, trace).runAgentLoop(provider(), systemPrompt = null)
+            assertEquals(AgentLoopRunResult.ContextPaused(h.contextPauses.single()), result)
+            assertEquals("run_budget_provider_attempt_limit", h.contextPauses.single().reason)
+            assertTrue(h.streamRequests.isEmpty())
+            assertTrue(h.modelDispatches.isEmpty())
+            assertTrue(h.persistedTurns.isEmpty())
+            val end = dir.listFiles()!!.single().readLines().filter { it.isNotBlank() }
+                .map { JSONObject(it) }.single { it.optString("type") == "trace_end" }
+            assertEquals("Interrupted", end.getString("terminal_state"))
+            assertEquals("run_budget_exhausted", end.getString("terminal_reason"))
+            assertEquals("context_paused:run_budget_provider_attempt_limit", end.getString("error"))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun failedResumeDoesNotReportSuccessToTheQueue() = runTest(mainDispatcher) {
+        val h = FakeAgentLoopHost()
+        h.resumingPausedRun = true
+        h.promptQueueDepth = 1
+        h.scripts.add(TurnScript(listOf(LLMStreamChunk.Started, LLMStreamChunk.Finished("content_filter"))))
+        assertEquals(AgentLoopRunResult.Failed, engine(h, observer()).runAgentLoop(provider(), null))
+        assertTrue("injectQueuedPromptsAsNewTurn" !in h.calls)
+        assertTrue(h.contextPauses.isEmpty())
+    }
+
+    @Test
+    fun unknownShellOutcomeRequiresManualRateResume() = runTest(mainDispatcher) {
+        val h = FakeAgentLoopHost(agentTools = listOf(toolDef("shell")))
+        h.scripts.add(toolCallScript("tool", "shell"))
+        h.toolResults.add(ToolExecutionResult("outcome unknown", false, outcomeKnown = false))
+        h.scripts.add(TurnScript(throwBefore = com.rikkaminis.app.data.model.LLMError.RateLimited(120_000)))
+        val result = engine(h, observer()).runAgentLoop(provider(), null)
+        assertEquals(AgentLoopRunResult.ContextPaused(h.contextPauses.single()), result)
+        assertTrue(h.contextPauses.single().reason.startsWith(RATE_MANUAL))
+        assertEquals(1, h.toolExecutions.size)
+    }
+
+    @Test
+    fun resumedRunKeepsQueuedInputUntilTheAnswerIsComplete() = runTest(mainDispatcher) {
+        for (resuming in listOf(false, true)) {
+            val h = FakeAgentLoopHost(agentTools = listOf(toolDef("shell")))
+            h.resumingPausedRun = resuming
+            h.promptQueueDepth = 1
+            h.scripts.add(toolCallScript("t1", "shell"))
+            h.scripts.add(textScript("all done"))
+            h.toolResults.add(ToolExecutionResult(output = "ok", success = true, toolTitle = "Shell"))
+            val result = engine(h, observer()).runAgentLoop(provider(), systemPrompt = null)
+            assertEquals(AgentLoopRunResult.Completed, result)
+            assertEquals(!resuming, "injectQueuedPromptsAsNewTurn" in h.calls)
+            assertEquals("all done", h.finalAssistantText)
+        }
     }
 
 }

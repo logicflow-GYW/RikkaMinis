@@ -98,6 +98,28 @@ class SessionsSendExitCodeTest {
     }
 
     @Test
+    fun `an automatic wait is pending without an immediate user action`() {
+        val detail = SessionsOffloadHandler.sendFailureDetail(org.json.JSONObject()
+            .put("status", "Paused").put("pauseReason", "rate_wait_1234")
+            .put("dispatchId", "d").put("requiresUserAction", false))
+        assertFalse(detail.getBoolean("requiresUserAction"))
+        assertEquals("rate_wait_1234", detail.getString("pauseReason"))
+        assertEquals("d", detail.getString("dispatch_id"))
+    }
+
+    @Test
+    fun `status from a chat needs both the dispatch ID and a participating session`() {
+        val task = com.rikkaminis.app.service.DispatchTask("d", "parent", "child", "Running", 1L)
+        fun lookup(caller: String?, id: String = "d") =
+            SessionsOffloadHandler.statusTask(listOf(task), id, caller)
+        assertEquals(task, lookup("parent"))
+        assertEquals(task, lookup("child"))
+        assertEquals(task, lookup(null))
+        assertEquals(null, lookup("sibling"))
+        assertEquals(null, lookup("parent", "missing"))
+    }
+
+    @Test
     fun `ordinary refusal detail does not acquire pause metadata`() {
         val detail = SessionsOffloadHandler.sendFailureDetail(org.json.JSONObject()
             .put("sessionId", "s-error").put("status", "Error")
@@ -142,7 +164,7 @@ class SessionsSendExitCodeTest {
             "the refusal must pick a nonzero exit through the mapping",
             body.contains("sendExitFor("),
         )
-        val gate = body.indexOf("sendSucceeded(")
+        val gate = body.indexOf("if (!sendSucceeded(status)) {")
         val emit = body.indexOf("emit(\"send\"")
         assertTrue("cmdSend must still emit its success payload", emit >= 0)
         assertTrue(
@@ -187,7 +209,7 @@ class SessionsSendExitCodeTest {
         )
         assertFalse("the mutation must apply", mutated == readHandler())
         val body = cmdSendBody(mutated)
-        val gate = body.indexOf("sendSucceeded(")
+        val gate = body.indexOf("if (!sendSucceeded(status)) {")
         val emit = body.indexOf("emit(\"send\"")
         assertFalse(
             "an always-false gate must be caught: the payload would leave for every status",

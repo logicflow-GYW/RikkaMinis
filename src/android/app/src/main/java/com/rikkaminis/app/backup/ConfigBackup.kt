@@ -175,6 +175,7 @@ object ConfigBackup {
         val chatSessions: List<JSONObject>,
         val chatMessages: List<JSONObject>,
         val chatTruncated: JSONObject?,
+        val chatIssues: List<BackupExportReport.SessionIssue> = emptyList(),
         // [feat/scheduled-tasks-l0] Raw scheduled-tasks document (brief §6.6:
         // tasks.json rides the user-config backup). Null when the caller has
         // no store access (JVM tests) — the section is omitted, which import
@@ -527,7 +528,7 @@ object ConfigBackup {
      * [T-backup-streaming-export] Stream the document to [writer] without ever
      * materializing it as a String: the non-chat skeleton is stringified once
      * (~2-4MB even on a heavy install), then the chat arrays are written
-     * element by element. Returns the number of unreadable items: registry
+     * element by element. Returns session-specific omissions plus unreadable registry
      * fields that failed to read, plus [FIX-P1A / FINDING-7] env-var values
      * that `includeSecrets` promised to carry but could not read (those also
      * get `_valueUnreadable` on their entry, so the payload itself is
@@ -559,7 +560,7 @@ object ConfigBackup {
         // [feat/scheduled-tasks-l0] Same document as the String export path.
         scheduledTasks: JSONObject? = null,
         writer: java.io.Writer,
-    ): Int {
+    ): BackupExportReport {
         // Same assembly as the String path — buildSections is the single
         // source of truth; only the serialization below differs.
         val sections = buildSections(
@@ -626,7 +627,9 @@ object ConfigBackup {
             }
         }
         writer.flush()
-        return sections.readFailures
+        return BackupExportReport(
+            sections.readFailures, sections.chatSessions.size, sections.chatMessages.size, sections.chatIssues,
+        )
     }
 
     private suspend fun buildSections(
@@ -1025,12 +1028,7 @@ object ConfigBackup {
         val chatSessionList = mutableListOf<JSONObject>()
         val chatMessageList = mutableListOf<JSONObject>()
         var chatTruncated: JSONObject? = null
-        // [fix/meta1028-d1 F-04] Rows that exist in the DB but could not be read
-        // at all. Distinct from the budget counters below: those mean "we chose
-        // not to carry this", these mean "we could not look at it". Both have to
-        // reach the user, otherwise a damaged read looks like a clean backup.
-        var chatReadFailures = 0
-        var chatLimitDropped = 0
+        var chatIssues = emptyList<BackupExportReport.SessionIssue>()
         if (chatRepo != null && chatWindowDays > 0) {
             // Serialize the non-chat skeleton ONCE to measure its exact
             // serialized cost IN UTF-8 BYTES (the unit the import side
@@ -1112,6 +1110,7 @@ object ConfigBackup {
                 }
             }
 
+            val accounting = ChatExportAccounting()
             val packed = packChatHistoryWithBudgetLazily(
                 skeletonBytes = skeletonBytes,
                 // [D-C fix/backup-bootstrap-size] Bytes on both ends: the cap
@@ -1140,6 +1139,8 @@ object ConfigBackup {
                                 loaded.messages to loaded.unreadableRows
                             },
                         )
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         runCatching {
                             Log.w(
@@ -1150,11 +1151,7 @@ object ConfigBackup {
                         }
                         null
                     }
-                    if (tail == null) chatReadFailures += 1
-                    else {
-                        chatReadFailures += tail.unreadableRows
-                        chatLimitDropped += tail.limitDropped
-                    }
+                    accounting.recordRead(sessions[index].id, tail)
                     val messages = tail?.messages ?: emptyList()
                     messages.map { m ->
                         BudgetChatMessage(
@@ -1168,36 +1165,14 @@ object ConfigBackup {
                         )
                     }
                 },
-                sanitize = ::sanitizeChatParts,
+                sanitize = accounting::sanitize,
                 capReasoning = ::capReasoningContent,
+                onMessageKept = accounting::onMessageKept,
             )
-            for (s in packed.sessions) chatSessionList.add(s)
-            for (m in packed.messages) chatMessageList.add(m)
-
-            if (packed.sessionsDropped > 0 || packed.messagesDropped > 0 || chatReadFailures > 0 || chatLimitDropped > 0) {
-                packed.sessions.forEach { session ->
-                    session.optJSONObject(ChatExecutionBackup.KEY)?.apply {
-                        put("complete", false)
-                        put("reason", "incomplete_export")
-                    }
-                }
-                chatTruncated = JSONObject().apply {
-                    put("sessionsDropped", packed.sessionsDropped)
-                    put("messagesDropped", packed.messagesDropped)
-                    if (chatLimitDropped > 0) put("messagesLimitDropped", chatLimitDropped)
-                    // [fix/meta1028-d1 F-04] "could not read" is not "trimmed to
-                    // fit" — see chatTruncationNotes.
-                    if (chatReadFailures > 0) put("messagesUnreadable", chatReadFailures)
-                    put("budgetBytes", MAX_PAYLOAD_BYTES)
-                }
-                Log.w(
-                    TAG,
-                    "export: chat history incomplete " +
-                        "(sessionsDropped=${packed.sessionsDropped} " +
-                        "messagesDropped=${packed.messagesDropped} " +
-                        "messagesUnreadable=$chatReadFailures)",
-                )
-            }
+            chatIssues = accounting.finish(sessionJsons, packed)
+            chatTruncated = ChatExportAccounting.truncation(chatIssues, documentCapBytes)
+            chatSessionList.addAll(packed.sessions)
+            chatMessageList.addAll(packed.messages)
         }
 
         return ExportSections(
@@ -1214,6 +1189,7 @@ object ConfigBackup {
             chatSessions = chatSessionList,
             chatMessages = chatMessageList,
             chatTruncated = chatTruncated,
+            chatIssues = chatIssues,
             scheduledTasks = scheduledTasks,
         )
     }
@@ -2105,7 +2081,7 @@ object ConfigBackup {
                     // every restored session to its stale modelId.
                     groupIdMap = groupIdMap,
                     entryIdMap = entryIdMap,
-                    historyIncomplete = root.optJSONObject("chatTruncated") != null,
+                    historyIncomplete = ChatExportAccounting.requiresGlobalDowngrade(root.optJSONObject("chatTruncated")),
                 )
             chatSessionsImported += sessionsImported
             chatMessagesImported += messagesImported
@@ -2410,6 +2386,10 @@ object ConfigBackup {
                     "from this device's database (oversized/damaged rows); the source device holds " +
                     "the rest of that conversation"
             )
+        }
+        val unreadableSessions = tr.optInt("sessionsUnreadable", 0)
+        if (unreadableSessions > 0) {
+            out.add("Messages could not be read for $unreadableSessions session(s) at export.")
         }
         val unparsable = tr.optInt("unparsableLines", 0)
         if (unparsable > 0) {
@@ -3021,18 +3001,23 @@ object ConfigBackup {
         }
     }
 
-    internal fun sanitizeChatParts(partsJson: String?, slimText: Boolean = true): String? {
+    internal fun sanitizeChatParts(
+        partsJson: String?,
+        slimText: Boolean = true,
+        onShortened: (() -> Unit)? = null,
+    ): String? {
         // [FIX-R5-B1 / F-15] slimText=false is the IMPORT face: dead media
         // pointers are still dropped, but text is left at full size because
         // ChatRepository.capPartsJsonForRow (500 KB, marker + original length)
         // is the import-side size authority — see sanitizeIncomingParts.
         if (partsJson.isNullOrBlank()) return null
-        return sanitizeProjectedChatParts(AnthropicReplayPublicProjection.project(partsJson), slimText)
+        return sanitizeProjectedChatParts(AnthropicReplayPublicProjection.project(partsJson), slimText, onShortened)
     }
 
     private fun sanitizeProjectedChatParts(
         projection: AnthropicReplayPublicProjection.Projection,
         slimText: Boolean,
+        onShortened: (() -> Unit)? = null,
     ): String? {
         val arr = projection.parts ?: return null
         val kept = JSONArray()
@@ -3070,6 +3055,7 @@ object ConfigBackup {
                 el.put(
                     "value",
                     if (slimText && cleaned.length > MAX_BACKUP_TEXT_CHARS) {
+                        onShortened?.invoke()
                         cleaned.take(MAX_BACKUP_TEXT_CHARS) +
                             "\n… [truncated ${cleaned.length - MAX_BACKUP_TEXT_CHARS} chars]"
                     } else cleaned
@@ -3085,6 +3071,7 @@ object ConfigBackup {
                 val value = el.optJSONObject("value") ?: el
                 val input = value.optString("input")
                 if (slimText && input.length > MAX_BACKUP_TOOL_INPUT_CHARS) {
+                    onShortened?.invoke()
                     value.put(
                         "input",
                         input.take(MAX_BACKUP_TOOL_INPUT_CHARS) +
@@ -3105,6 +3092,7 @@ object ConfigBackup {
                 value.remove("mediaRef")
                 val output = value.optString("output")
                 if (slimText && output.length > MAX_BACKUP_TOOL_OUTPUT_CHARS) {
+                    onShortened?.invoke()
                     value.put(
                         "output",
                         output.take(MAX_BACKUP_TOOL_OUTPUT_CHARS) +

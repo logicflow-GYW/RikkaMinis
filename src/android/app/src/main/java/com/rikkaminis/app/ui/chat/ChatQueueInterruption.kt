@@ -717,7 +717,7 @@ internal suspend fun ChatViewModel.drainQueuedPrompts(
                 fallbackProviders = drainFallbacks,
                 fallbackStrategy = fallbackStrategy,
             )
-            if (loopResult is AgentLoopRunResult.ContextPaused) return null
+            if (loopResult !is AgentLoopRunResult.Completed) return null
         } catch (e: CancellationException) {
             Log.d(ChatViewModel.TAG, "Agent loop (queued-drain) cancelled")
             // Cancel mid-drain: cancelStream() will check _promptQueue
@@ -873,7 +873,7 @@ internal fun ChatViewModel.resumeQueueAfterCancel() {
                 streamJob = launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
                     AppLogger.info(ChatViewModel.TAG_STREAM, "resumeQueueAfterCancel streamJob ENTER sid=$activeSessionId")
                     try {
-                        SessionConcurrencyManager.acquireSlot(activeSessionId)
+                        val slotRunId = SessionConcurrencyManager.acquireSlot(activeSessionId)
                         AppLogger.debug(ChatViewModel.TAG_STREAM, "resumeQueueAfterCancel streamJob slot acquired")
 
                         try {
@@ -925,7 +925,7 @@ internal fun ChatViewModel.resumeQueueAfterCancel() {
                                     SessionActivityTracker.setInactive(activeSessionId, _canResume.value)
                                 }
                             }
-                            SessionConcurrencyManager.releaseSlot(activeSessionId)
+                            SessionConcurrencyManager.releaseSlot(activeSessionId, slotRunId)
                             AppLogger.info(ChatViewModel.TAG_STREAM, "resumeQueueAfterCancel streamJob FINALLY exit")
                         }
                     } catch (e: CancellationException) {

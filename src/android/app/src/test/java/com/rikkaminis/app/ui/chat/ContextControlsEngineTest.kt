@@ -48,7 +48,7 @@ class ContextControlsEngineTest {
             assertTrue(h.modelDispatches.isEmpty())
             assertEquals(1, h.agentHistory.size)
             assertEquals(1, h.contextPauses.size)
-            assertTrue(h.calls.none { it.startsWith("addAssistantPlaceholder") || it.startsWith("finalizeAtTurnLimit") || it.startsWith("finalizeBudgetStop") })
+            assertTrue(h.calls.none { it.startsWith("addAssistantPlaceholder") })
         }
     }
 

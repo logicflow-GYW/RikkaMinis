@@ -80,12 +80,13 @@ internal fun ChatViewModel.reportAgentLoopError(e: Exception) {
         // banner means auto-retry AND fallback both failed — show a human
         // summary, not the raw "Stream error" wrap message. The original
         // failure stays visible in logcat (Minis.ModelExecution* tags).
-        val errSummary = when (errActual) {
-            is com.rikkaminis.app.sandbox.offload.ModelStreamErrorException ->
-                context.getString(R.string.error_stream_interrupted)
-            is com.rikkaminis.app.data.model.LLMError -> errActual.userMessage
-            else -> errActual.message?.takeIf { it.isNotBlank() } ?: "Unknown error"
-        }
+        val errSummary = errActual.providerLimit()?.summary { id, args -> context.getString(id, *args) }
+            ?: when (errActual) {
+                is com.rikkaminis.app.sandbox.offload.ModelStreamErrorException ->
+                    context.getString(R.string.error_stream_interrupted)
+                is com.rikkaminis.app.data.model.LLMError -> errActual.userMessage
+                else -> errActual.message?.takeIf { it.isNotBlank() } ?: "Unknown error"
+            }
         setInlineError(errSummary, errActual.message)
     }
 }

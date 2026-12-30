@@ -56,6 +56,7 @@ internal data class ContextPauseDescriptor(
 
 internal sealed interface AgentLoopRunResult {
     data object Completed : AgentLoopRunResult
+    data object Failed : AgentLoopRunResult
     data class ContextPaused(val descriptor: ContextPauseDescriptor) : AgentLoopRunResult
 }
 

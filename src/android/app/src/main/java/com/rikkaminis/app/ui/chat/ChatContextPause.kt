@@ -7,6 +7,7 @@ import com.rikkaminis.app.data.db.DurableQueuedInputEntity
 import com.rikkaminis.app.data.model.AgentContentPart
 import com.rikkaminis.app.data.model.LLMMessage
 import com.rikkaminis.app.provider.LLMProvider
+import com.rikkaminis.app.service.DispatchTasks
 import com.rikkaminis.app.service.SessionActivityTracker
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -114,11 +115,15 @@ internal suspend fun ChatViewModel.pauseForContext(descriptor: ContextPauseDescr
     val sid = activeSessionId
     val ownerToken = streamingClaimToken
     val ownerEpoch = streamingClaimEpoch
+    // Scheduled ceilings expire on settlement. An unattended wake would
+    // otherwise start a new run outside that one-shot authorization.
+    val manualOnly = ownerToken === rateResumeClaimToken ||
+        com.rikkaminis.app.agent.runtime.AgentRunBudgetCeilings.lookup(sid) != null
     val previousPause = _contextPause.value ?: pendingContextSend
     val execution = requireNotNull(chatRepository.execution) { "Context pause storage is unavailable" }
     var pause = ContextPauseEntity(
         sessionId = sid,
-        reason = descriptor.reason,
+        reason = if (manualOnly) descriptor.reason.afterRateResume() else descriptor.reason,
         runId = descriptor.runId,
         logicalRoundId = descriptor.logicalRoundId,
         historyAnchor = agentHistory.lastOrNull { !it.dbMessageId.isNullOrBlank() }?.dbMessageId.orEmpty(),
@@ -289,7 +294,9 @@ internal suspend fun ChatViewModel.restoreContextQueuedInputs() {
 /** Explicit transcript rewrites terminate the old suspended logical interaction. */
 internal suspend fun ChatViewModel.clearContextPauseForHistoryRewrite() {
     val pause = _contextPause.value ?: return
-    requireNotNull(chatRepository.execution).clearPauseIfOwned(pause.sessionId, pause.runId, pause.logicalRoundId)
+    if (requireNotNull(chatRepository.execution).clearPauseIfOwned(pause.sessionId, pause.runId, pause.logicalRoundId)) {
+        DispatchTasks.cancelPaused(context, pause.sessionId, pause.runId)
+    }
     contextWorkingOperationDirectory(pause).deleteRecursively()
     withContext(Dispatchers.Main.immediate) {
         if (_contextPause.value == pause) {
@@ -372,15 +379,20 @@ internal suspend fun ChatViewModel.restoreContextWorkingHistory(
     pause: ContextPauseEntity,
     rows: List<com.rikkaminis.app.data.db.MessageEntity>,
 ) {
+    suspend fun requireManualRecheck() {
+        // A missing or modified projection cannot authorize an automatic wake.
+        val recheck = pause.copy(
+            reason = pause.reason.afterRateResume(),
+            conditionFingerprint = "",
+            continuationTail = contextContinuationTailAfterProjectionLoss(agentHistory),
+        )
+        if (recheck == pause) return
+        val saved = chatRepository.execution?.replacePauseIfCurrent(pause, recheck) == true
+        if (_contextPause.value === pause) _contextPause.value = if (saved) recheck else null
+    }
     val file = contextWorkingFile(pause)
     if (!file.isFile) {
-        // Imported/old partial state cannot claim an unchanged safe projection.
-        val recheck = pause.copy(conditionFingerprint = "",
-            continuationTail = contextContinuationTailAfterProjectionLoss(agentHistory))
-        if (recheck != pause) {
-            chatRepository.execution?.savePause(recheck)
-            _contextPause.value = recheck
-        }
+        requireManualRecheck()
         return
     }
     try {
@@ -415,10 +427,7 @@ internal suspend fun ChatViewModel.restoreContextWorkingHistory(
     } catch (failure: Exception) {
         if (failure is kotlinx.coroutines.CancellationException) throw failure
         com.rikkaminis.app.logging.AppLogger.warning(ChatViewModel.TAG, "Saved context requires a fresh projection: ${failure.javaClass.simpleName}")
-        val recheck = pause.copy(conditionFingerprint = "",
-            continuationTail = contextContinuationTailAfterProjectionLoss(agentHistory))
-        chatRepository.execution?.savePause(recheck)
-        _contextPause.value = recheck
+        requireManualRecheck()
     }
 }
 

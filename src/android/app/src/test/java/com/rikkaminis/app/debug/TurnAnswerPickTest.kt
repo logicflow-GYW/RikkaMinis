@@ -47,6 +47,14 @@ class TurnAnswerPickTest {
     }
 
     @Test
+    fun `late previous answer cannot satisfy a later unanswered user turn`() {
+        val before = assistantIdsOf(rows("u1" to "user"))
+        val after = rows("u1" to "user", "late" to "assistant", "u2" to "user")
+        assertEquals(-1, turnAnswerIndex(after, before))
+        assertEquals(3, turnAnswerIndex(after + row("a2", "assistant"), before))
+    }
+
+    @Test
     fun `a fresh session accepts its first answer`() {
         val prior = assistantIdsOf(emptyList())
         val after = rows("u1" to "user", "a1" to "assistant")

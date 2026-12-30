@@ -98,12 +98,12 @@ class StreamActivationGateTest {
         )
         for ((file, declaration, call) in sites) {
             val body = ChatSourceSlices.function(file, declaration)
-            val acquire = body.indexOf("SessionConcurrencyManager.acquireSlot(activeSessionId)")
+            val acquire = body.indexOf("val slotRunId = SessionConcurrencyManager.acquireSlot(activeSessionId)")
             val activate = body.indexOf(call)
             assertTrue("$file must recheck after acquiring the concurrency slot", acquire >= 0 && activate > acquire)
             assertTrue("$file must keep activation inside slot-owning try/finally",
                 body.substring(acquire, activate).contains("try {") &&
-                    body.substring(activate).contains("SessionConcurrencyManager.releaseSlot(activeSessionId)"))
+                    body.substring(activate).contains("SessionConcurrencyManager.releaseSlot(activeSessionId, slotRunId)"))
             assertFalse("$file may not bypass the gate", body.contains("SessionActivityTracker.setActive("))
         }
         val helper = ChatSourceSlices.function("ChatTurnPersistence.kt", "internal suspend fun ChatViewModel.activateClaimedStream(")

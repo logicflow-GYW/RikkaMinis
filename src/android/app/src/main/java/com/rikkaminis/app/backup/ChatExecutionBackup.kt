@@ -20,6 +20,7 @@ internal object ChatExecutionBackup {
         return JSONObject().apply {
             put("version", 1)
             put("complete", coverage?.complete == true && !truncated)
+            if (truncated) put("eventLimitReached", true)
             put("reason", if (truncated) "incomplete_export" else coverage?.reason ?: if (coverage == null) "unrecorded_history" else JSONObject.NULL)
             put("dispatches", JSONArray(events.take(limit).map { event ->
                 JSONObject().apply {

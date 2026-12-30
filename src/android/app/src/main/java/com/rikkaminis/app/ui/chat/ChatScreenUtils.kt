@@ -15,6 +15,11 @@ package com.rikkaminis.app.ui.chat
 internal fun originalMessageId(id: String): String =
     id.substringBefore('#')
 
+/** A live assistant bubble has a runtime ID until the transcript is restored.
+ * Leave ordinary and restored IDs for the existing sourceDbIds lookup. */
+internal fun focusBubbleId(target: String, liveRows: Map<String, List<String>>): String =
+    liveRows.entries.firstOrNull { target in it.value }?.key ?: target
+
 private fun ChatMessage.ownsFocus(targetId: String): Boolean =
     originalMessageId(id) == targetId || targetId in sourceDbIds
 

@@ -17,11 +17,7 @@ import org.junit.Test
  * "answered" instead of "budget exhausted", and `AgentRunReducer` never left
  * `EXECUTING_TOOLS`.
  *
- * The reason string is consumed by the existing generic templates only
- * (`AgentLoopState.errorLabel` → `budget_exhausted($reason)`, and
- * `ChatTurnPersistence.finalizeBudgetStop`'s `else` → "an execution budget was
- * exhausted ($reason)"), so no per-reason string resource is needed — asserted
- * here so a future reword cannot silently stop reaching the banner.
+ * Every refusal must reach the persisted pause descriptor and terminal trace.
  *
  * The probe is a pure function of the source text (see the negative controls),
  * so it also runs against the pre-fix tree in the branch's differential closure.
@@ -80,7 +76,7 @@ class ShellBudgetStopSymmetryTest {
         assertEquals(
             "AgentLoopBudgetStopExitTest pins four engine assignments",
             4,
-            Regex("t7BudgetStopReason\\s*=\\s*\"").findAll(engine).count(),
+            Regex("""\bt7BudgetStopReason\s*=(?!=)\s*(?!null\b)\S""").findAll(engine).count(),
         )
         assertEquals(
             "the shell budget reason must be assigned exactly once",
@@ -90,26 +86,13 @@ class ShellBudgetStopSymmetryTest {
     }
 
     @Test
-    fun `the shell budget reason reaches the banner through the generic template`() {
-        // No strings.xml entry exists (or is needed): both the trace label and
-        // the user banner are templated on the raw reason. Asserted so a future
-        // per-reason `when` cannot drop the reason on the floor unnoticed.
-        val persistence = readRepoFile(
-            "src/android/app/src/main/java/com/rikkaminis/app/ui/chat/ChatTurnPersistence.kt",
-        )
-        assertTrue(
-            "finalizeBudgetStop must keep a generic fallback for reasons without " +
-                "their own copy",
-            persistence.contains("an execution budget was exhausted (\$reason)")
-                || persistence.contains("an execution budget was exhausted ("),
-        )
-        val state = readRepoFile(
-            "src/android/app/src/main/java/com/rikkaminis/app/ui/chat/AgentLoopState.kt",
-        )
-        assertTrue(
-            "the trace label must keep templating the raw reason",
-            state.contains("budget_exhausted(\$budgetStopReason)"),
-        )
+    fun `the shell budget reason reaches the persisted pause and trace`() {
+        val engine = readRepoFile(enginePath)
+        assertTrue(engine.contains("reason = RUN_BUDGET + reason"))
+        assertTrue(engine.contains("budgetStop != null -> budgetStop"))
+        assertTrue(engine.contains("host.pauseForContext(descriptor)"))
+        assertTrue(engine.contains("error = \"context_paused:\${descriptor.reason}\""))
+        assertTrue(engine.contains("AgentTerminalReason.RUN_BUDGET_EXHAUSTED"))
     }
 
     // ── negative controls ────────────────────────────────────────────────

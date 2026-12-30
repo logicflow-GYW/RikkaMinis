@@ -85,8 +85,7 @@ internal class ChatBudgetState(
     /** Set once an element did not fit: packing STOPS, nothing after the
      *  frontier is considered. */
     var exhausted: Boolean = false,
-    /** Eligible messages that did not fit (the frontier message counted once;
-     *  older stragglers in the same session are not counted — see below). */
+    /** Unpacked rows of the final loaded tail. Unread sessions are counted separately. */
     var messagesDropped: Int = 0,
 )
 
@@ -122,9 +121,8 @@ internal fun sessionMetadataFits(
  * charged (see [sessionMetadataFits]). Always lands the session: its
  * metadata is tiny and keeping it makes the restore show the session (with
  * whatever prefix of its messages fit) instead of losing the whole
- * conversation silently. Messages after the frontier in THIS session are
- * not counted individually — the frontier message was already counted;
- * the remainder is older history.
+ * conversation silently. Count the entire skipped suffix in this tail without
+ * reading any later session.
  */
 internal fun packMessagesIntoBudget(
     state: ChatBudgetState,
@@ -134,8 +132,9 @@ internal fun packMessagesIntoBudget(
     keptMessages: MutableList<JSONObject>,
     sanitize: (String) -> String?,
     capReasoning: (String?) -> String?,
+    onMessageKept: ((BudgetChatMessage) -> Unit)? = null,
 ) {
-    for (message in messages) {
+    for ((index, message) in messages.withIndex()) {
         val cleaned = sanitize(message.partsJson)
             ?: "[{\"type\":\"text\",\"value\":\"[media message elided]\"}]"
         val messageJson = JSONObject().apply {
@@ -150,11 +149,12 @@ internal fun packMessagesIntoBudget(
         val messageBytes = ConfigBackup.utf8Length(messageJson.toString())
         if (messageBytes > state.budgetBytes) {
             state.exhausted = true
-            state.messagesDropped++
+            state.messagesDropped += messages.size - index
             break
         }
         state.budgetBytes -= messageBytes
         keptMessages.add(messageJson)
+        onMessageKept?.invoke(message)
     }
     keptSessions.add(sessionJson)
 }
@@ -259,6 +259,7 @@ internal suspend fun packChatHistoryWithBudgetLazily(
     messagesAt: suspend (Int) -> List<BudgetChatMessage>,
     sanitize: (String) -> String?,
     capReasoning: (String?) -> String?,
+    onMessageKept: ((BudgetChatMessage) -> Unit)? = null,
 ): BudgetPackResult {
     val state = newChatBudgetState(skeletonBytes, budgetTotalBytes)
     val keptSessions = mutableListOf<JSONObject>()
@@ -281,7 +282,7 @@ internal suspend fun packChatHistoryWithBudgetLazily(
         }
         packMessagesIntoBudget(
             state, sessionJsons[index], messagesAt(index),
-            keptSessions, keptMessages, sanitize, capReasoning,
+            keptSessions, keptMessages, sanitize, capReasoning, onMessageKept,
         )
     }
 

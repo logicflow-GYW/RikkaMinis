@@ -388,14 +388,22 @@ def _prompt_drop_violations(code: str) -> "list[str]":
             "HeadlessChatRunner.kt: `suspend fun prompt(` block not found "
             "(renamed or moved? re-anchor criterion 15, do not drop it)"
         ]
-    if "withTimeoutOrNull(" not in body or "loadMessages(" not in body:
-        return [
-            "HeadlessChatRunner.kt: prompt() lost its wait->drain arm "
-            "(`withTimeoutOrNull(` around the `isStreaming` wait, then "
-            "`loadMessages(` for the final text) — re-anchor criterion 15 "
-            "instead of dropping it"
-        ]
-    drain = body.find("loadMessages(")
+    # Legacy retry fixtures exercise the snapshot path. A prompt using the new
+    # receipt path must wait for its own completion, then read exactly both ids.
+    if "dispatch.await(" in body or "readDispatchAnswer(" in body:
+        wait = body.find("withTimeoutOrNull(timeoutMs) { dispatch.await() }")
+        user = body.find("val userId = dispatch.userMessageId")
+        answer = body.find("val answerId = dispatch.assistantMessageId")
+        drain = body.find("readDispatchAnswer(sessionId, userId, answerId)")
+        if not (0 <= wait < min(user, answer) and max(user, answer) < drain and
+                "loadMessages(" not in body and "admission == SendAdmission.STARTED" in body and
+                "vm.cancelDispatchIfOwned(dispatch.id)" in body):
+            return ["HeadlessChatRunner.kt: prompt lost its owned wait, cancellation or receipt lookup"]
+        drain = wait
+    elif "withTimeoutOrNull(" in body and "loadMessages(" in body:
+        drain = body.find("loadMessages(")
+    else:
+        return ["HeadlessChatRunner.kt: prompt() lost its wait->drain arm — re-anchor criterion 15"]
     guards = []
     for m in RE_IF_NOT_STARTED.finditer(body):
         open_idx = body.find("{", m.end())
@@ -417,7 +425,7 @@ def _prompt_drop_violations(code: str) -> "list[str]":
     if not [b for at, b in guards if at < drain]:
         errs.append(
             "HeadlessChatRunner.kt: prompt()'s `!started` guard sits AFTER the "
-            "drain — it must decide before `loadMessages(` is reached"
+            "drain — it must decide before waiting for or loading a reply"
         )
     elif not [b for at, b in guards if at < drain and _yields_dropped_error(code, b)]:
         errs.append(

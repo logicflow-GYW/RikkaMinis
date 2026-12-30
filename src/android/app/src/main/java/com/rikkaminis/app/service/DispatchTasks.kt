@@ -1,0 +1,197 @@
+package com.rikkaminis.app.service
+
+import android.content.Context
+import com.rikkaminis.app.data.AgentRuntimeLimitsPrefs
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** A bounded index into existing sessions. Never persist prompts, replies or a runnable command here. */
+internal data class DispatchTask(
+    val id: String,
+    val parentId: String?,
+    val sessionId: String,
+    val status: String,
+    val updatedAt: Long,
+    val userMessageId: String? = null,
+    val runId: String? = null,
+    val assistantMessageId: String? = null,
+    // A waiter for the original run may still time out after a resume.
+    val generation: Long = 0,
+) {
+    val outstanding: Boolean get() = status == "Running" || status == "Timeout"
+
+    fun json(): JSONObject = JSONObject()
+        .put("dispatch_id", id)
+        .put("parent_session_id", parentId ?: JSONObject.NULL)
+        .put("session_id", sessionId)
+        .put("status", status)
+        .put("updated_at", updatedAt)
+        .put("user_message_id", userMessageId ?: JSONObject.NULL)
+        .put("run_id", runId ?: JSONObject.NULL)
+        .put("assistant_message_id", assistantMessageId ?: JSONObject.NULL)
+        .put("generation", generation)
+
+    /** Only the exact saved pause may reopen a receipt. No prompt is resent. */
+    fun resumed(sid: String, pausedRun: String, now: Long): DispatchTask? {
+        if (status !in setOf("Paused", "Unknown") || userMessageId.isNullOrBlank() ||
+            sessionId != sid || pausedRun.isBlank() || runId != pausedRun) return null
+        return copy(status = "Running", updatedAt = now, generation = generation + 1,
+            runId = null, assistantMessageId = null)
+    }
+
+    /** A waiter timing out is not a terminal event. Stale waiters cannot replace a final result. */
+    fun settle(
+        next: String, now: Long,
+        userId: String? = null, run: String? = null, answerId: String? = null,
+        expectedGeneration: Long = 0,
+    ): DispatchTask {
+        if (generation != expectedGeneration) return this
+        if (!outstanding || next == status || next == "Running") return this
+        val known = next in setOf("Completed", "Error", "Cancelled", "Paused", "Timeout")
+        return copy(
+            status = if (known) next else "Unknown", updatedAt = now,
+            userMessageId = userMessageId ?: userId,
+            runId = runId ?: run,
+            assistantMessageId = if (next == "Completed") answerId else null,
+        )
+    }
+}
+
+internal object DispatchIndex {
+    const val HISTORY = 64
+
+    // The restriction follows the current job, not the entire lifetime of
+    // its chat. A wait timeout still belongs to the outstanding child.
+    fun isActiveChild(rows: List<DispatchTask>, sessionId: String): Boolean =
+        rows.any { it.sessionId == sessionId && it.parentId != null && it.outstanding }
+
+    fun refusal(rows: List<DispatchTask>, row: DispatchTask, capacity: Int): String? = when {
+        row.id.isBlank() || row.sessionId.isBlank() || row.id.length > 128 -> "dispatch_invalid_id"
+        rows.any { it.id == row.id } -> "dispatch_duplicate"
+        row.sessionId.startsWith("__new__") -> "session_is_draft"
+        row.parentId == row.sessionId -> "dispatch_to_self"
+        row.parentId != null && isActiveChild(rows, row.parentId) -> "dispatch_nested"
+        rows.any { it.sessionId == row.sessionId && it.outstanding } -> "session_busy"
+        rows.count { it.outstanding } >= capacity -> "dispatch_capacity"
+        else -> null
+    }
+
+    fun trim(rows: List<DispatchTask>): List<DispatchTask> {
+        // Room holds one pause per session. Retain its receipt separately so
+        // unrelated completions cannot erase the parent or the dispatch ID.
+        // This does not occupy an execution slot or make the child runnable.
+        val pausedSessions = mutableSetOf<String>()
+        var history = 0
+        return rows.filter { it.outstanding } + rows.filter { row ->
+            when {
+                row.outstanding -> false
+                row.status == "Paused" && !row.userMessageId.isNullOrBlank() &&
+                    !row.runId.isNullOrBlank() && pausedSessions.add(row.sessionId) -> true
+                else -> history++ < HISTORY
+            }
+        }
+    }
+
+    fun restored(raw: String): List<DispatchTask> {
+        val array = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
+        val seen = mutableSetOf<String>()
+        return buildList {
+            for (i in 0 until array.length()) {
+                val item = array.optJSONObject(i) ?: continue
+                fun field(key: String) = (item.opt(key) as? String)?.takeIf { it.isNotBlank() }
+                val id = field("dispatch_id") ?: continue
+                val session = field("session_id") ?: continue
+                if (id.length > 128 || !seen.add(id)) continue
+                // A previous process no longer owns live work, including timed-out jobs.
+                val status = when (val saved = field("status")) {
+                    "Completed", "Error", "Cancelled", "Paused" -> saved
+                    else -> "Unknown"
+                }
+                add(DispatchTask(
+                    id, field("parent_session_id"), session, status, item.optLong("updated_at"),
+                    field("user_message_id"), field("run_id"),
+                    if (status == "Completed") field("assistant_message_id") else null,
+                    item.optLong("generation"),
+                ))
+            }
+        }.let(::trim)
+    }
+}
+
+internal object DispatchTasks {
+    private const val PREFS = "dispatch_tasks"
+    private const val KEY = "recent"
+    private val rows = MutableStateFlow<List<DispatchTask>>(emptyList())
+    val tasks: StateFlow<List<DispatchTask>> = rows.asStateFlow()
+    private var loaded = false
+
+    @Synchronized
+    fun load(context: Context) {
+        if (loaded) return
+        val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        rows.value = DispatchIndex.restored(prefs.getString(KEY, null).orEmpty())
+        loaded = true
+    }
+
+    private fun publish(context: Context, fresh: List<DispatchTask>) {
+        val snapshot = DispatchIndex.trim(fresh)
+        if (snapshot == rows.value) return
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putString(KEY, JSONArray(snapshot.map { it.json() }).toString()).apply()
+        rows.value = snapshot
+    }
+
+    fun isActiveChild(sessionId: String) = DispatchIndex.isActiveChild(rows.value, sessionId)
+
+    /** Returns a refusal reason or null after reserving this dispatch. */
+    @Synchronized
+    fun begin(context: Context, id: String, parentId: String?, sessionId: String): String? {
+        load(context)
+        val task = DispatchTask(id, parentId?.takeIf { it.isNotBlank() }, sessionId, "Running", System.currentTimeMillis())
+        val capacity = SessionConcurrencyManager.effectiveMax + AgentRuntimeLimitsPrefs.queueAdmission()
+        DispatchIndex.refusal(rows.value, task, capacity)?.let { return it }
+        publish(context, listOf(task) + rows.value)
+        return null
+    }
+
+    @Synchronized
+    fun resume(context: Context, sid: String, pausedRun: String): DispatchTask? {
+        load(context)
+        val old = rows.value.singleOrNull { it.sessionId == sid && it.runId == pausedRun } ?: return null
+        val next = old.resumed(sid, pausedRun, System.currentTimeMillis()) ?: return null
+        publish(context, listOf(next) + (rows.value - old))
+        return next
+    }
+
+    @Synchronized
+    fun cancelPaused(context: Context, sid: String, pausedRun: String) {
+        load(context)
+        val old = rows.value.singleOrNull { it.sessionId == sid && it.runId == pausedRun } ?: return
+        if (old.status !in setOf("Paused", "Unknown")) return
+        val next = old.copy(status = "Cancelled", updatedAt = System.currentTimeMillis())
+        publish(context, listOf(next) + (rows.value - old))
+    }
+
+    @Synchronized
+    fun finish(
+        context: Context, id: String, status: String,
+        userMessageId: String? = null, runId: String? = null, assistantMessageId: String? = null,
+        generation: Long = 0,
+    ) {
+        load(context)
+        val current = rows.value.firstOrNull { it.id == id } ?: return
+        val next = current.settle(status, System.currentTimeMillis(), userMessageId, runId, assistantMessageId, generation)
+        if (next != current) publish(context, listOf(next) + (rows.value - current))
+    }
+
+    @Synchronized
+    fun removeSession(context: Context, sid: String) {
+        load(context)
+        publish(context, rows.value.filterNot { it.sessionId == sid }.map {
+            if (it.parentId == sid) it.copy(parentId = null) else it
+        })
+    }
+}

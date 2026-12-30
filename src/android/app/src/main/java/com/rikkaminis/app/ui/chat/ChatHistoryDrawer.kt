@@ -20,11 +20,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -86,6 +88,7 @@ import kotlinx.coroutines.launch
  * @param onOpenDraft resume the draft session (caller closes the drawer).
  * @param onDiscardDraft drop the persisted draft (user confirms in the dialog).
  * @param onSessionClick open another conversation (caller closes the drawer).
+ * @param onMessageClick jump to a search result (session ID, message ID).
  * @param onNewChat start a fresh draft chat — used only as the fallback when
  *        the user deletes the chat they are currently viewing from the drawer
  *        (no visible button: creating a chat lives in the "..." menu and the
@@ -106,6 +109,7 @@ fun ChatHistoryDrawer(
     onOpenDraft: () -> Unit = {},
     onDiscardDraft: () -> Unit = {},
     onSessionClick: (String) -> Unit,
+    onMessageClick: (String, String) -> Unit,
     onNewChat: () -> Unit,
     footerActions: List<ChatActionSpec> = emptyList(),
     onAction: (String) -> Unit = {},
@@ -153,12 +157,39 @@ fun ChatHistoryDrawer(
     val grouped = remember(visibleSessions) { groupSessionsByDate(visibleSessions) }
 
     var deleteTarget by remember { mutableStateOf<ChatSessionEntity?>(null) }
+    var searching by remember { mutableStateOf(false) }
+
+    var showingTasks by remember { mutableStateOf(false) }
+    if (showingTasks) {
+        TaskManagerSheet(
+            repository = chatRepository,
+            sessions = sessions,
+            currentSessionId = currentSessionId,
+            onDismiss = { showingTasks = false },
+            open = { sid, messageId ->
+                showingTasks = false
+                if (messageId == null) onSessionClick(sid) else onMessageClick(sid, messageId)
+            },
+        )
+    }
+    if (searching) {
+        MessageSearchSheet(
+            repository = chatRepository,
+            sessions = visibleSessions,
+            currentSessionId = currentSessionId,
+            onDismiss = { searching = false },
+            onSelect = { match ->
+                searching = false
+                onMessageClick(match.sessionId, match.messageId)
+            },
+        )
+    }
 
     ModalDrawerSheet(
         modifier = Modifier.width(300.dp),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // Header: bare app title — all actions live at the bottom.
+            // Keep search at the trailing edge of the history header.
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -172,6 +203,20 @@ fun ChatHistoryDrawer(
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f),
                 )
+                IconButton(onClick = { showingTasks = true }) {
+                    Icon(
+                        imageVector = Icons.Default.Checklist,
+                        contentDescription = stringResource(R.string.task_list_title),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                IconButton(onClick = { searching = true }) {
+                    Icon(
+                        imageVector = Icons.Default.Search,
+                        contentDescription = stringResource(R.string.message_search_title),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
 
             // [composer-draft-v1] Persistent unsent-draft entry. Click resumes

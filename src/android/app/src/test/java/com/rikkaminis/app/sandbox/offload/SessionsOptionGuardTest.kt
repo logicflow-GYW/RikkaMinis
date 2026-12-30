@@ -59,6 +59,23 @@ class SessionsOptionGuardTest {
     }
 
     @Test
+    fun `dispatch status is read only and accepts only the task id`() {
+        assertNull(problem("status", "--id", "d", "--compact"))
+        assertTrue(problem("status", "--id")!!.contains("--id"))
+        assertTrue(problem("status", "--id", "d", "--prompt", "again")!!.contains("--prompt"))
+        assertTrue(problem("status", "--id", "d", "--wait")!!.contains("--wait"))
+        val body = handlerSource().substringAfter("private fun cmdStatus(").substringBefore("private fun cmdRounds(")
+        val lookup = "statusTask(store.tasks.value, id, request.sessionId?.let(ChatViewModelStore::resolveSessionId))"
+        assertTrue("lookup must use the tested ID and participant check", body.contains(lookup))
+        assertTrue("unknown and unrelated IDs must be refused", body.contains("DISPATCH_NOT_FOUND"))
+        val unscoped = body.replace(lookup, "statusTask(store.tasks.value, id, null)")
+        assertFalse("dropping the caller must be caught", unscoped.contains(lookup))
+        for (call in listOf("cmdSend(", ".prompt(", ".begin(", ".finish(", "removeSession(", "loadMessages(")) {
+            assertFalse(body.contains(call))
+        }
+    }
+
+    @Test
     fun `the shared output flags are never reported as unknown`() {
         // --compact / -q / --quiet / --help / -h belong to every CLI.
         assertNull(problem("list", "--compact"))

@@ -74,7 +74,7 @@ class AgentLoopStreamRecoveryTest {
         assertEquals("one-two-three", h.finalAssistantText)
         assertEquals(1, h.persistedTurns.size)
         assertTrue("a terminal error must be visible", h.inlineErrors.isNotEmpty())
-        assertTrue(h.calls.none { it.startsWith("finalizeAtTurnLimit") })
+        assertTrue(h.contextPauses.isEmpty())
     }
 
     @Test fun `blank transient attempt retries before any answer is continued`() = runTest(dispatcher) {

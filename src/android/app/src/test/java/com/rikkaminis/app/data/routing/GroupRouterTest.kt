@@ -167,7 +167,7 @@ class GroupRouterTest {
         val router = routerWithClock { now }
         router.recordResult("a", RouteOutcome.RateLimited(retryAfterMs = null))
         assertEquals(
-            MemberHealth.Cooling(untilMs = 1000L + GroupRouter.RATE_LIMIT_COOLDOWN_DEFAULT_MS),
+            MemberHealth.Cooling(untilMs = 1000L + GroupRouter.RATE_LIMIT_COOLDOWN_DEFAULT_MS, providerDirected = false),
             router.healthOf("a"),
         )
     }

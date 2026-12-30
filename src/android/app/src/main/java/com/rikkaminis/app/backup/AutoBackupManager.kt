@@ -300,7 +300,7 @@ object AutoBackupManager {
         // [FIX-1028 / B-12] One stamp format for writer and reader.
         val stamp = BackupRotation.stamp()
         val local = File(dir, AutoBackupLocalStore.fileName(LOCAL_FILE_PREFIX, stamp))
-        // exportToWriter returns the count of fields it could not read. The
+        // The export report includes the count of fields it could not read. The
         // unattended path has no UI to surface them in, so a nonzero count is
         // logged and the backup still lands (the String path dropped those
         // fields the same way; only the reporting channel differs).
@@ -328,7 +328,7 @@ object AutoBackupManager {
                 scheduledTasks = com.rikkaminis.app.scheduled.ScheduledTasksStore
                     .exportDocument(app),
                 writer = writer,
-            )
+            ).readFailures
         }
         // [RC-U01] still logged for the unattended path (no UI to surface it
         // in), but the count now also rides the returned outcome.
@@ -358,15 +358,12 @@ object AutoBackupManager {
         // external copy (the layer that survives an app-data wipe — see the
         // 2026-10-29 incident in the class doc) was misled by this line.
         //
-        // The call stays unconditional (mirrorAutoSnapshot does not consult the
-        // enable flag — changing that here would be a second, unrelated
-        // behavior change); the flag only decides whether a false answer is
-        // worth reporting, so a deliberately disabled mirror is not announced
-        // as a failure on every run.
-        val mirrorOk = runCatching { MirrorStore.mirrorAutoSnapshot(app, local) }
-            .onFailure { Log.w(TAG, "external auto mirror failed: ${it.message}") }
+        // The external-copy switch covers both continuous sync and daily
+        // snapshots. Turning it off does not suppress the other destinations.
+        val externalMirrorFailed = MirrorStore.isEnabled(app) && !runCatching {
+            MirrorStore.mirrorAutoSnapshot(app, local)
+        }.onFailure { Log.w(TAG, "external auto mirror failed: ${it.message}") }
             .getOrDefault(false)
-        val externalMirrorFailed = !mirrorOk && MirrorStore.isEnabled(app)
 
         // Remote push is best-effort: local copy already exists, so a failed
         // upload only means the offsite copy lags until tomorrow. The push

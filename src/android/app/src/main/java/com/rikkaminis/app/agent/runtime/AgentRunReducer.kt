@@ -193,6 +193,8 @@ data class AgentRunBatchResult(
  */
 object AgentRunReducer {
     private val CONTEXT_PAUSE_REASONS = setOf(
+        AgentTerminalReason.RUN_BUDGET_EXHAUSTED,
+        AgentTerminalReason.PROVIDER_RATE_LIMITED,
         AgentTerminalReason.CONTEXT_LIMIT_REACHED,
         AgentTerminalReason.IMAGE_BUDGET_EXCEEDED,
         AgentTerminalReason.CONTEXT_COMPACTION_PENDING,

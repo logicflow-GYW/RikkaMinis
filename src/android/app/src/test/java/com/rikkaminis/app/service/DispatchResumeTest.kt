@@ -1,0 +1,61 @@
+package com.rikkaminis.app.service
+
+import com.rikkaminis.app.ui.chat.BackgroundDispatch
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.junit.Assert.*
+import org.junit.Test
+
+class DispatchResumeTest {
+    private val initial = DispatchTask("id", "parent", "child", "Running", 10)
+    private val paused = initial.settle("Paused", 20, "user", "old")
+
+    @Test fun onlyMatchingPauseCanResume() {
+        assertNull(paused.resumed("other", "old", 30))
+        assertNull(paused.resumed("child", "different", 30))
+        assertNull(initial.resumed("child", "old", 30))
+        assertNull(paused.copy(userMessageId = null).resumed("child", "old", 30))
+        assertNull(paused.copy(status = "Cancelled").resumed("child", "old", 30))
+        val resumed = checkNotNull(paused.resumed("child", "old", 30))
+        assertTrue(resumed.outstanding)
+        assertTrue(DispatchIndex.isActiveChild(listOf(resumed), "child"))
+        assertNull(resumed.runId)
+        assertNull(resumed.resumed("child", "old", 40))
+        assertEquals(resumed, resumed.settle("Timeout", 42, "user", "old"))
+        val done = resumed.settle("Completed", 50, "user", "new", "answer", resumed.generation)
+        assertEquals("new", done.runId)
+        assertEquals("answer", done.assistantMessageId)
+        assertEquals("user", done.userMessageId)
+        assertEquals("id", done.id)
+        assertEquals(done, DispatchIndex.restored(JSONArray().put(done.json()).toString()).single())
+    }
+
+    @Test fun secondPauseRejectsLateCallbacksAndReopensAfterReload() {
+        val running = checkNotNull(paused.resumed("child", "old", 30))
+        val again = running.settle("Paused", 40, "user", "new", null, running.generation)
+        val restored = DispatchIndex.restored(JSONArray().put(again.json()).toString()).single()
+        val resumed = checkNotNull(restored.resumed("child", "new", 50))
+        assertEquals(2L, resumed.generation)
+        assertEquals(resumed, resumed.settle("Error", 60, expectedGeneration = running.generation))
+        assertEquals("Cancelled", resumed.settle("Cancelled", 70, expectedGeneration = resumed.generation).status)
+    }
+
+    @Test fun queueDrainCannotReceiveCancellationOrOverwriteAnAnswer() = runBlocking {
+        val job = Job()
+        val updates = mutableListOf<String>()
+        val dispatch = BackgroundDispatch("id") { updates.add(it) }
+        dispatch.attach(job)
+        dispatch.persistedUser("user")
+        dispatch.enterRun("current")
+        dispatch.answered("current", "answer")
+        dispatch.finishTurn(null)
+        assertFalse(dispatch.owns(dispatch, true))
+        dispatch.enterRun("next")
+        dispatch.answered("next", "wrong")
+        job.cancel()
+        assertEquals("Completed", dispatch.await())
+        assertEquals(listOf("Completed"), updates)
+        assertEquals("answer", dispatch.assistantMessageId)
+    }
+}

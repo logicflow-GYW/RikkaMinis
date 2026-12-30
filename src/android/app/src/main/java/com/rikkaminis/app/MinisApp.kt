@@ -598,11 +598,15 @@ class MinisApp : Application(), ImageLoaderFactory {
                     "skill_overrides" to runCatching { skillRepository.clearSessionOverrides(sid) }.isSuccess,
                     "mcp_overrides" to runCatching { mcpRepository.clearSessionOverrides(sid) }.isSuccess,
                     "crash_restore" to runCatching { com.rikkaminis.app.CrashRecoveryStore.clearIfMatches(this, sid) }.isSuccess,
+                    "task_notebook" to runCatching { com.rikkaminis.app.ui.chat.TaskNotebookStore.removeSession(this, sid) }.isSuccess,
+                    "dispatch_tasks" to runCatching { com.rikkaminis.app.service.DispatchTasks.removeSession(this, sid) }.isSuccess,
                     "badge" to runCatching { com.rikkaminis.app.service.SessionBadgeStore.clear(sid) }.isSuccess,
                     "offload_grants" to runCatching { com.rikkaminis.app.offload.OffloadPermissionManager.clearSessionGrants(sid) }.isSuccess,
                 )
             },
             onSessionDeleted = { sid ->
+                runCatching { com.rikkaminis.app.ui.chat.TaskNotebookStore.removeSession(this, sid) }
+                runCatching { com.rikkaminis.app.service.DispatchTasks.removeSession(this, sid) }
                 runCatching { skillRepository.clearSessionOverrides(sid) }
                 runCatching { mcpRepository.clearSessionOverrides(sid) }
                 // [R4-U F-02] Delete-side counterpart of the crash-recovery

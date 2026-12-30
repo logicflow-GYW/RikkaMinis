@@ -379,7 +379,7 @@ SESSIONS_RULES = [
     ("J11", "forbid", "Valid: list, search, messages."),
     ("J12", "forbid_re", r"parseDate\(args\.get\(\"start\"\)\)"),
     ("J13", "forbid_re", r"parseEndDate\(args\.get\(\"end\"\)\)"),
-    ("J14", "req", '"send" -> cmdSend(args)'),
+    ("J14", "req", '"send" -> cmdSend(args, request.sessionId?.let(ChatViewModelStore::resolveSessionId))'),
     ("J15", "count_re", (r"throw InvalidDateArg\(flag, raw\)", 1)),
     # [dv15-A1 A-08] both bounds readable but inside out: the query
     # (`lastActive >= start AND lastActive <= end`) can match nothing, and the
@@ -3002,7 +3002,7 @@ class SessionsOffloadHandler {
                 "list" -> cmdList(args)
                 "search" -> cmdSearch(args)
                 "messages" -> cmdMessages(args)
-                "send" -> cmdSend(args)
+                "send" -> cmdSend(args, request.sessionId?.let(ChatViewModelStore::resolveSessionId))
                 else -> NativeOffloadResult(EXIT_INVALID_ARGS, "Unknown command '$sub'. Valid: ${SUBCOMMANDS.joinToString(", ")}. ")
             }
         } catch (e: InvalidDateArg) {
@@ -3025,7 +3025,7 @@ class SessionsOffloadHandler {
         return NativeOffloadResult(0, "${startMs}..${endMs}")
     }
 
-    private fun cmdSend(args: OffloadArgs): NativeOffloadResult = NativeOffloadResult(0, "")
+    private fun cmdSend(args: OffloadArgs, caller: String?): NativeOffloadResult = NativeOffloadResult(0, "")
 
     private fun resolveDateBounds(args: OffloadArgs): Pair<Long?, Long?> {
         val startMs = sessionsDateBound("--start", args.get("start")) { parseSessionsDate(it) }
@@ -4400,8 +4400,12 @@ def selftest() -> int:
          GREEN_SESSIONS.replace('Valid: ${SUBCOMMANDS.joinToString(", ")}',
                                 "Valid: list, search, messages."),
          {"J10", "J11"}),
+        ("send must resolve the caller session before checking dispatch ownership",
+         GREEN_SESSIONS.replace('"send" -> cmdSend(args, request.sessionId?.let(ChatViewModelStore::resolveSessionId))',
+                                '"send" -> cmdSend(args, null)'),
+         {"J14"}),
         ("the dispatch table loses send",
-         GREEN_SESSIONS.replace('"send" -> cmdSend(args)', '"send" -> doNothing(args)'),
+         GREEN_SESSIONS.replace('"send" -> cmdSend(args, request.sessionId?.let(ChatViewModelStore::resolveSessionId))', '"send" -> doNothing(args)'),
          {"J14"}),
     ]
     for label, sessions_src, want in red_cases_sessions:

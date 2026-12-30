@@ -3,7 +3,7 @@ package com.rikkaminis.app.data.routing
 /**
  * Runtime health state for a single group member (model entry).
  *
- * Ephemeral — process-local only, never persisted. A member's health is
+ * Only provider cooldowns survive process death. A member’s health is
  * derived from request outcomes recorded via [GroupRouter.recordResult]; it
  * answers "when can this member be tried again", which is a *time* question,
  * not a configuration question. This is the dimension the old design tried to
@@ -19,9 +19,14 @@ sealed class MemberHealth {
     /**
      * Rate-limited (HTTP 429). Skip until [untilMs]. `untilMs` comes from the
      * Retry-After header when the provider sends one, otherwise the
-     * cooldown default (60s).
+     * cooldown default (60s). Explicitly exhausted quotas without a
+     * deadline require user intervention instead of a timer.
      */
-    data class Cooling(val untilMs: Long) : MemberHealth()
+    data class Cooling(
+        val untilMs: Long,
+        val providerDirected: Boolean = true,
+        val quotaExhausted: Boolean = false,
+    ) : MemberHealth()
 
     /**
      * Circuit breaker: repeated 5xx opened the circuit. Skip until [untilMs]
@@ -30,7 +35,7 @@ sealed class MemberHealth {
      */
     data class OpenCircuit(val untilMs: Long, val failures: Int) : MemberHealth()
 
-    /** Auth failure (401/403) / quota exhausted — never usable until user re-auths. */
+    /** Auth failure (401/403) — never usable until user re-auths. */
     object Dead : MemberHealth()
 }
 

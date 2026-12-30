@@ -729,6 +729,12 @@ fun AppNavigation(
             val focusMessageId = backStackEntry.arguments
                 ?.getString("focusMessageId")
                 ?.takeIf { it.isNotBlank() }
+            val openChat: (String, String?) -> Unit = { targetId, messageId ->
+                navController.safeNavigate(Routes.chat(targetId, messageId)) {
+                    popUpTo(navController.graph.startDestinationId) { inclusive = true }
+                    launchSingleTop = true
+                }
+            }
             ChatScreen(
                 sessionId = sessionId,
                 focusMessageId = focusMessageId,
@@ -801,12 +807,8 @@ fun AppNavigation(
                 onModelGroupsClick = { navController.safeNavigate(Routes.MODEL_GROUPS) },
                 // Chat-history drawer: open another conversation (same funnel
                 // as the session click) or jump to Settings.
-                onOpenSession = { targetId ->
-                    navController.safeNavigate(Routes.chat(targetId)) {
-                        popUpTo(navController.graph.startDestinationId) { inclusive = true }
-                        launchSingleTop = true
-                    }
-                },
+                onOpenSession = { targetId -> openChat(targetId, null) },
+                onOpenMessage = openChat,
                 onOpenSettings = { navController.safeNavigate(Routes.SETTINGS) },
             )
         }

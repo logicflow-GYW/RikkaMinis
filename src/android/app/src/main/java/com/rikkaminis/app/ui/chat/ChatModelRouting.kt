@@ -84,17 +84,7 @@ internal fun prependCompactionPin(
 }
 
 fun ChatViewModel.selectGroup(groupId: String) {
-    // [T-recovery] Explicit user selection clears all health state —
-    // choosing a group is an explicit "I want to work with this group"
-    // signal (also how a re-authed member becomes usable again).
-    //
-    // [deep-audit-1047 B-04] KEPT AHEAD of the resolution on purpose: clearing
-    // health is what makes a cooling / circuit-open member usable again, so it
-    // has to happen BEFORE the router is asked to pick one — moving it into the
-    // success branch would make a fully-demoted group unrecoverable by
-    // re-selection. (Health is routing state, not the display state this fix is
-    // about.)
-    groupRouter.clearHealth()
+    providerRepository.group(groupId)?.let { groupRouter.onSelection(it.memberEntryIds) }
     // [deep-audit-1047 B-04] Everything below is display + execution state and
     // is written only once the group actually resolved. When it does not (every
     // member disabled or credential-less, or a group holding nothing but System
@@ -126,11 +116,7 @@ fun ChatViewModel.selectGroup(groupId: String) {
 
 /** Select a specific entry within a group (keeps group selected). */
 fun ChatViewModel.selectGroupEntry(groupId: String, entryId: String) {
-    // [T-recovery] Explicit user pick overrides any recovery/cooldown
-    // policy — the user asked for THIS member, deliver it. (Ahead of the
-    // resolution for the same reason as in [selectGroup]: demoted members
-    // become usable again only because the health map was just cleared.)
-    groupRouter.clearHealth()
+    groupRouter.onSelection(listOf(entryId))
     val resolved = resolveProviderFromGroup(groupId, entryId)
     // [deep-audit-1047 B-04] ONE id for every consumer of this pick.
     // `resolveProviderFromGroup` falls back off a member it cannot use
@@ -198,6 +184,7 @@ fun ChatViewModel.selectEntry(entryId: String) {
     // capabilities (`entry.model` is the raw base + overrides only).
     val effectiveModel = providerModelFor(entry)
     val newProvider = ProviderFactory.create(decision.instance, decision.apiKey, effectiveModel, context)
+    groupRouter.onSelection(listOf(entryId))
     currentModel = effectiveModel
     _modelName.value = effectiveModel.displayName
     _providerName.value = decision.instance.label.ifEmpty { effectiveModel.provider }

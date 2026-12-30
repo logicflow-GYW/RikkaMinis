@@ -116,35 +116,8 @@ data class ChatMessage(
         get() = role == "assistant" && isInternalBridgeText(content)
 
     companion object {
-        /** Current bridge wording — MUST stay byte-identical to the string
-         *  written in ChatViewModel.injectQueuedPromptsAsNewTurn. */
-        private const val INTERNAL_BRIDGE_TEXT =
-            "(Interrupted mid-task by a new user message. Decide based on the new " +
-                "message and overall context whether the prior task should continue — do " +
-                "not forget or abandon it unless the user explicitly says to stop, or the " +
-                "new message makes clear it is no longer needed.)"
-
-        /**
-         * Every bridge text this app has ever generated. Matching only the
-         * current constant would miss a message produced by an OLDER build
-         * carrying the previous wording — exactly the leak class iOS hit after
-         * its 2026-07-23 wording change (d2e111e9). Match against the full set
-         * so old and new bridges are both recognized. Mirrors iOS
-         * `RawMessage.internalBridgeTexts`.
-         */
-        private val INTERNAL_BRIDGE_TEXTS = listOf(
-            INTERNAL_BRIDGE_TEXT,
-            // Pre-2026-07-23 wording.
-            "(Interrupted mid-task to handle your new message. Will return to the prior task after.)",
-        )
-
-        /** True when [text] is any known internal-bridge string. Trims
-         *  leading/trailing whitespace to tolerate encoding drift from any
-         *  round-trip, matching iOS `RawMessage.isInternalBridgeText`. */
-        fun isInternalBridgeText(text: String): Boolean {
-            val trimmed = text.trim()
-            return INTERNAL_BRIDGE_TEXTS.any { trimmed == it }
-        }
+        fun isInternalBridgeText(text: String): Boolean =
+            com.rikkaminis.app.data.MessageDisplayText.isInternalBridgeText(text)
     }
 }
 

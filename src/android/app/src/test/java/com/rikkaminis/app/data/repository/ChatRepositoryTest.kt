@@ -26,6 +26,30 @@ import org.junit.Test
  * see internal nudges like "task tools haven't been used recently".
  */
 class ChatRepositoryTest {
+    private fun receiptReader(read: () -> String?): ChatRepository =
+        ChatRepository(object : ChatDao by ChatRepositoryCreateSessionTest.RecordingDao() {
+            override suspend fun readDispatchAnswer(sessionId: String, userId: String, answerId: String): String? {
+                assertEquals(listOf("s", "u", "a"), listOf(sessionId, userId, answerId))
+                return read()
+            }
+        })
+
+    @Test fun `dispatch bodies never substitute an oversized proxy or another answer`() = kotlinx.coroutines.runBlocking {
+        suspend fun result(read: () -> String?) = receiptReader(read).readDispatchAnswer("s", "u", "a")
+        assertEquals(ChatRepository.DispatchAnswer.Found("[]"), result { "[]" })
+        assertEquals(ChatRepository.DispatchAnswer.Missing, result { null })
+        assertEquals(ChatRepository.DispatchAnswer.Oversized, result { error("Couldn't read row from CursorWindow") })
+        assertEquals(ChatRepository.DispatchAnswer.Unavailable, result { error("database closed") })
+    }
+
+    @Test fun `dispatch reads rethrow cancellation even when the message mentions CursorWindow`() =
+        kotlinx.coroutines.runBlocking {
+            val stop = kotlinx.coroutines.CancellationException("CursorWindow")
+            val failure = runCatching {
+                receiptReader { throw stop }.readDispatchAnswer("s", "u", "a")
+            }.exceptionOrNull()
+            org.junit.Assert.assertSame(stop, failure)
+        }
 
     @Test
     fun `stripSystemReminders removes inline reminder block`() {
@@ -155,6 +179,7 @@ class ChatRepositoryCreateSessionTest {
 
         override suspend fun getSession(id: String): ChatSessionEntity? = null
         override suspend fun getMessage(id: String): MessageEntity? = null
+        override suspend fun readDispatchAnswer(sessionId: String, userId: String, answerId: String): String? = null
         override suspend fun sessionIdOf(id: String): String? = null
         override suspend fun sessionsUpdatedSince(cutoff: Long): List<ChatSessionEntity> = emptyList()
         override suspend fun updateSessionTitle(id: String, title: String, updatedAt: Long) {}

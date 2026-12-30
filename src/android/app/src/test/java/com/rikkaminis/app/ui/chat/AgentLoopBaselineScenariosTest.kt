@@ -120,7 +120,7 @@ class AgentLoopBaselineScenariosTest {
         assertTrue("no inline error on a clean run", h.inlineErrors.isEmpty())
         assertFalse(
             "clean run must not hit a budget finalizer",
-            h.calls.any { it.startsWith("finalizeBudgetStop") || it.startsWith("finalizeAtTurnLimit") },
+            h.contextPauses.isNotEmpty(),
         )
         assertTrue(
             "assistant text lands in history",
@@ -280,7 +280,7 @@ class AgentLoopBaselineScenariosTest {
         assertTrue("half a turn must not be persisted", h.persistedTurns.isEmpty())
         assertFalse(
             "cancellation is not a budget stop",
-            h.calls.any { it.startsWith("finalizeBudgetStop") },
+            h.contextPauses.isNotEmpty(),
         )
     }
 
@@ -421,11 +421,10 @@ class AgentLoopBaselineScenariosTest {
      * `turnsUsed >= maxTurns` before incrementing, and the loop range is the
      * same number, so the in-loop turn_limit break is unreachable by
      * construction — the range exhausts first and the run finalizes as a
-     * resumable runaway. [audit-1015 BUG-03D] pins the banner to THIS run's
-     * figure, so the assert quotes the ceiling, not a live re-read.
+     * resumable pause. Queued input must not replace the interrupted turn.
      */
     @Test
-    fun t11_turnCeiling_finalizesAsResumableRunawayNotError() = runTest(mainDispatcher) {
+    fun t11_turnCeiling_savesProgressAndFreezesQueue() = runTest(mainDispatcher) {
         val h = host(toolDef("shell"))
         val p = provider()
         AgentRunBudgetCeilings.register(
@@ -455,17 +454,26 @@ class AgentLoopBaselineScenariosTest {
             h.toolResults.add(ToolExecutionResult(output = "out 0", success = true, toolTitle = "Shell"))
             h.toolResults.add(ToolExecutionResult(output = "out 1", success = true, toolTitle = "Shell"))
 
-            engine(h).runAgentLoop(p, systemPrompt = null)
+            h.beforeExecuteTool = { if (h.toolExecutions.size == 2) h.promptQueueDepth = 1 }
+            h.pendingProviderWindow = p.contextWindowScope() to 16_384
+            val result = engine(h).runAgentLoop(p, systemPrompt = null)
 
             assertEquals("loop stopped AT the ceiling — no request past it", 2, h.streamRequests.size)
             assertEquals("both in-ceiling tool rounds executed", 2, h.toolExecutions.size)
             assertEquals("work already done before the stop is kept", 2, h.persistedTurns.size)
-            assertEquals(
-                "turn-limit finalize fires exactly once with THIS run's ceiling",
-                1,
-                h.calls.count { it == "finalizeAtTurnLimit(maxTurns=2)" },
-            )
-            assertFalse("a turn ceiling is not a budget-stop exit", h.calls.any { it.startsWith("finalizeBudgetStop") })
+            val pause = h.contextPauses.single()
+            assertEquals(AgentLoopRunResult.ContextPaused(pause), result)
+            assertEquals("run_budget_turn_limit", pause.reason)
+            assertEquals(p.contextWindowScope(), pause.providerScope)
+            assertEquals(p.model.id, pause.modelId)
+            assertEquals(16_384, pause.providerWindowTokens)
+            assertEquals(16_384, pause.windowTokens)
+            assertTrue(pause.logicalRoundId.isNotBlank())
+            assertTrue(h.modelDispatches.none { it.roundId == pause.logicalRoundId })
+            assertEquals(h.modelDispatches.last().runId, pause.runId)
+            assertTrue(h.calls.indexOfLast { it == "persistToolResultMessage" } < h.calls.indexOf("pauseForContext"))
+            assertEquals(2, h.persistedToolResults.size)
+            assertFalse("never consume queued input on the final turn", "injectQueuedPromptsAsNewTurn" in h.calls)
             assertTrue("a turn ceiling must not surface an inline error (it is resumable)", h.inlineErrors.isEmpty())
         } finally {
             AgentRunBudgetCeilings.clear(h.activeSessionId)
@@ -476,11 +484,7 @@ class AgentLoopBaselineScenariosTest {
 
     /**
      * Deadline already reached at turn entry: the run must stop BEFORE the first
-     * provider request and finalize through [AgentLoopHost.finalizeBudgetStop]
-     * with reason "deadline_reached" — an explicit terminal, not the silent
-     * "reply just stopped" exit that [fix/budget-stop-silent-exit] removed. The
-     * ceiling is the only JVM-reachable way to expire a run: the monotonic clock
-     * is frozen in this harness, so a run can never become expired mid-flight.
+     * provider request and persist the pause without touching an older answer.
      */
     @Test
     fun t12_deadlineReached_stopsBeforeFirstRequestAndFinalizesExplicitly() = runTest(mainDispatcher) {
@@ -505,20 +509,49 @@ class AgentLoopBaselineScenariosTest {
             ),
         )
         try {
-            engine(h).runAgentLoop(p, systemPrompt = null)
+            val result = engine(h).runAgentLoop(p, systemPrompt = null)
+            assertEquals(AgentLoopRunResult.ContextPaused(h.contextPauses.single()), result)
         } finally {
             AgentRunBudgetCeilings.clear(h.activeSessionId)
         }
 
         assertEquals("the deadline gate fires before the first request", 0, h.streamRequests.size)
-        assertEquals(
-            "budget stop fires exactly once with the deadline reason",
-            1,
-            h.calls.count { it == "finalizeBudgetStop(reason=deadline_reached)" },
-        )
-        assertTrue("no turn ever started → nothing to persist", h.persistedTurns.isEmpty())
-        assertFalse("a deadline stop is not the turn-limit runaway path", h.calls.any { it.startsWith("finalizeAtTurnLimit") })
-        assertTrue("budget stop is explicit by contract, not an inline error", h.inlineErrors.isEmpty())
+        assertEquals("run_budget_deadline_reached", h.contextPauses.single().reason)
+        assertTrue(h.calls.none { it.startsWith("addAssistantPlaceholder") || it.startsWith("updateAssistantMessage") })
+        assertTrue(h.modelDispatches.isEmpty())
+        assertTrue(h.persistedTurns.isEmpty())
+        assertTrue(h.inlineErrors.isEmpty())
+    }
+
+    @Test
+    fun deadlineDuringPreparation_isNotAProviderAttemptLimit() = runTest(mainDispatcher) {
+        val h = host()
+        h.modelProjection = { messages -> h.budgetNowMs = 5_000L; messages }
+        AgentRunBudgetCeilings.register(h.activeSessionId, AgentRunBudgetCeilings.Ceiling(5_000L, 8, Long.MAX_VALUE))
+        try {
+            val result = engine(h).runAgentLoop(provider(), systemPrompt = null)
+            assertEquals(5_000L, h.budgetNowMs)
+            assertEquals(AgentLoopRunResult.ContextPaused(h.contextPauses.single()), result)
+            assertEquals("run_budget_deadline_reached", h.contextPauses.single().reason)
+            assertTrue(h.modelDispatches.isEmpty())
+            assertTrue(h.streamRequests.isEmpty())
+        } finally {
+            AgentRunBudgetCeilings.clear(h.activeSessionId)
+        }
+    }
+
+    @Test
+    fun aFailedPauseWriteDoesNotClaimProgressIsSaved() = runTest(mainDispatcher) {
+        val h = host()
+        h.pauseFailure = IllegalStateException("pause storage unavailable")
+        AgentRunBudgetCeilings.register(h.activeSessionId, AgentRunBudgetCeilings.Ceiling(0L, 8, Long.MAX_VALUE))
+        try {
+            val failure = runCatching { engine(h).runAgentLoop(provider(), systemPrompt = null) }.exceptionOrNull()
+            assertTrue(failure === h.pauseFailure)
+            assertTrue(h.contextPauses.isEmpty())
+        } finally {
+            AgentRunBudgetCeilings.clear(h.activeSessionId)
+        }
     }
 
     // ── t13: 真实取消落在工具执行中 ─────────────────────────────────────────────
@@ -571,7 +604,7 @@ class AgentLoopBaselineScenariosTest {
         assertTrue("no terminal rewrite of the early row happened after the stop", h.updatedPersistedTurns.isEmpty())
         assertFalse(
             "a cancelled run must not reach any budget finalizer",
-            h.calls.any { it.startsWith("finalizeBudgetStop") || it.startsWith("finalizeAtTurnLimit") },
+            h.contextPauses.isNotEmpty(),
         )
         assertTrue("a user stop is not an error banner", h.inlineErrors.isEmpty())
     }
