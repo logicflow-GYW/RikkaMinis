@@ -105,12 +105,16 @@ internal fun planImageElision(
             continue
         }
         mutated = true
-        out.add(
-            msg.copy(
-                contentParts = newParts,
-                imageParts = filterImagePartsByHash(msg.imageParts, droppedHere),
-            )
-        )
+        val keptImages = filterImagePartsByHash(msg.imageParts, droppedHere)
+        // OpenAI and the token estimator read legacy media only when there
+        // are no structured parts. Adding just the reference as a Text part
+        // would silently hide the images and audio that are still present.
+        if (msg.contentParts.isEmpty() && (keptImages.isNotEmpty() || msg.audioParts.isNotEmpty())) {
+            val text = newParts.filterIsInstance<AgentContentPart.Text>().joinToString("\n") { it.text }
+            out.add(msg.copy(content = text, imageParts = keptImages))
+        } else {
+            out.add(msg.copy(contentParts = newParts, imageParts = keptImages))
+        }
     }
     return ImageElision(if (mutated) out else messages, droppedByMessage)
 }

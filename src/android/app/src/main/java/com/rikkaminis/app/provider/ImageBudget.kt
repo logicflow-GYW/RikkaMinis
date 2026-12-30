@@ -231,7 +231,7 @@ object ImageBudget {
         val droppedIds: Set<ImagePartId>,
         /** Map from dropped identity → original linux path (null if none). */
         val droppedPaths: Map<ImagePartId, String?>,
-        /** Total bytes kept after planning (sum of per-image cap-clamped). */
+        /** Total bytes kept in the outgoing projection before provider encoding. */
         val keptBytes: Long,
         /** Total bytes elided. */
         val elidedBytes: Long,
@@ -267,9 +267,9 @@ object ImageBudget {
         // Walk latest → eldest so most-recent images win the budget.
         for (img in images.asReversed()) {
             val id = ImagePartId.of(img.data)
-            // Per-image cap-clamped size — same ceiling
-            // `compressUnderBudget` would have produced if invoked.
-            val effectiveSize = minOf(img.data.size.toLong(), perImageMaxBytes())
+            // The final request check sees these exact bytes. Provider-side
+            // compression happens later and can return the original on failure.
+            val effectiveSize = img.data.size.toLong()
             if (kept + effectiveSize <= maxBytes) {
                 kept += effectiveSize
             } else {
