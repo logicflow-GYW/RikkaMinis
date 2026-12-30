@@ -542,6 +542,26 @@ class ComposerCommandHandoffTest {
     }
 
     @Test
+    fun `closing a composing region cannot republish an already promoted draft`() {
+        val code = codeOnly(read(inputAreaRel))
+        val edit = between(code, "onValueChange = { tfv ->", "modifier = Modifier")
+        val local = between(edit, "inputFieldValue = tfv", "if (committedText != tfv.text || imeBurstBuffer != null)")
+        assertTrue(local.contains("lastTrueCaretEnd = tfv.selection.end"))
+        val metadata = between(edit, "if (previousFieldText == tfv.text)", "if (shouldDebounceImeBurst(")
+        assertTrue(metadata.contains("imeBurstCaret = tfv.selection.end"))
+        assertTrue(metadata.contains("return@BasicTextField"))
+        assertFalse(metadata.contains("setInputText("))
+        assertFalse(metadata.contains("cancelPendingImeBurst("))
+        assertFalse(metadata.contains("publishPendingComposerText("))
+        // The timer scans the latest caret. An ordinary selection outside
+        // the debounce window must still update the mention menu at once.
+        val flush = between(code, "val flushPendingImeBurst:", "DisposableEffect(viewModel)")
+        assertTrue(flush.contains("updateSlashMenuState(flushed)"))
+        assertTrue(flush.contains("caret = imeBurstCaret.coerceIn"))
+        assertTrue(edit.substringAfterLast("cancelPendingImeBurst()").contains("updateMentionMenuState("))
+    }
+
+    @Test
     fun `a buffered burst cannot outlive an edit back to the debounced copy`() {
         val code = codeOnly(read(inputAreaRel))
         val onValueChange = between(code, "onValueChange = { tfv ->", "modifier = Modifier")

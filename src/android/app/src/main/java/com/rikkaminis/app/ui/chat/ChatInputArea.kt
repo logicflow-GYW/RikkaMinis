@@ -2103,6 +2103,14 @@ internal fun ChatInputArea(
                                 // the only place that drops the buffered snapshot
                                 // (and the ViewModel's pending copy) on the way out.
                                 if (committedText != tfv.text || imeBurstBuffer != null) {
+                                    // On blur Compose closes the composing range without
+                                    // changing the words. New Chat may already have saved
+                                    // and cleared them. Keep selection local in that case.
+                                    // An owned burst still scans / and @ at flush time.
+                                    if (previousFieldText == tfv.text) {
+                                        if (imeBurstBuffer != null) imeBurstCaret = tfv.selection.end
+                                        return@BasicTextField
+                                    }
                                     // [fix/voice-crash-observability tail] IME
                                     // voice dictation drives onValueChange with
                                     // high-frequency, large text bursts. Each
