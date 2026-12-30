@@ -105,7 +105,6 @@ class ScheduledNotificationReceiver : BroadcastReceiver() {
                     .setContentTitle(entry.optString("title", "RikkaMinis"))
                     .setContentText(entry.optString("body"))
                     .setAutoCancel(true)
-                    .setOnlyAlertOnce(true)
                     .setContentIntent(contentIntentFor(context, notifId))
                     .build()
                 nm.notify(notifId, notification)
