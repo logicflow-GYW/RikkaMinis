@@ -76,8 +76,8 @@ internal fun ChatViewModel.compactAll(
     //    "Compact failed"，同窗口 134 次 compactAll 全部 silent=true，且失败在回合间会复发
     //    （provider 超时持续存在），正是会重复的卡片；下游仍有 trim 通知、
     //    发送前 context-full 提示与 Log.w，信息不丢。
-    if (_isStreaming.value && !allowInStream) {
-        AppLogger.info(ChatViewModel.TAG, "[Compact] aborted: stream in progress")
+    if ((_isStreaming.value && !allowInStream) || deletingUserTurn.get()) {
+        AppLogger.info(ChatViewModel.TAG, "[Compact] aborted: stream or deletion in progress")
         if (!silent) {
             appendSystemInfo(
                 text = context.getString(R.string.sysmsg_compact_busy_turn),
