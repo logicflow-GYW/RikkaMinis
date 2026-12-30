@@ -1,5 +1,6 @@
 package com.rikkaminis.app.ui.chat
 
+import com.rikkaminis.app.data.db.ContextPauseEntity
 import com.rikkaminis.app.data.db.TaskPause
 import com.rikkaminis.app.service.DispatchTask
 
@@ -15,6 +16,11 @@ internal data class TaskRow(
     val group: String get() = dispatch?.parentId ?: sessionId
     val resultId: String? get() = dispatch?.takeIf { it.status == "Completed" }?.assistantMessageId
 }
+
+/** Use the same identity when showing Stop and when confirming it after a possible resume. */
+internal fun TaskPause.canStop(current: ContextPauseEntity?, streaming: Boolean): Boolean =
+    !streaming && current != null && current.sessionId == sessionId && current.runId == runId &&
+        current.createdAt == createdAt && current.reason == reason
 
 /** Match durable pauses by run, never just by chat. A chat can have many
  * historical receipts but at most one live pause. Foreground work has no receipt. */

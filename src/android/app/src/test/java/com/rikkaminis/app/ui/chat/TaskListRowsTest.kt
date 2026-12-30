@@ -1,5 +1,6 @@
 package com.rikkaminis.app.ui.chat
 
+import com.rikkaminis.app.data.db.ContextPauseEntity
 import com.rikkaminis.app.data.db.TaskPause
 import com.rikkaminis.app.service.DispatchTask
 import org.junit.Assert.*
@@ -9,6 +10,21 @@ class TaskListRowsTest {
     private val ids = setOf("parent", "child", "other")
     private val child = DispatchTask("one", "parent", "child", "Running", 1)
     private val pause = TaskPause("child", "r", "run_budget_round_limit", 2)
+
+    @Test fun stopRequiresTheSameIdlePauseAtDisplayAndConfirmation() {
+        val current = ContextPauseEntity(
+            sessionId = pause.sessionId, reason = pause.reason, runId = pause.runId,
+            logicalRoundId = "round", historyAnchor = "user", conditionFingerprint = "fp",
+            modelId = "model", inputTokens = 1, windowTokens = 100, outputFloor = 1, createdAt = pause.createdAt,
+        )
+        assertTrue(pause.canStop(current, streaming = false))
+        assertFalse(pause.canStop(null, streaming = false))
+        assertFalse(pause.canStop(current, streaming = true))
+        assertFalse(pause.canStop(current.copy(sessionId = "other"), streaming = false))
+        assertFalse(pause.canStop(current.copy(runId = "new"), streaming = false))
+        assertFalse(pause.canStop(current.copy(createdAt = 3), streaming = false))
+        assertFalse(pause.canStop(current.copy(reason = "rate_manual_123"), streaming = false))
+    }
 
     @Test fun parentAndDeferredChildShareOneGroup() {
         val groups = taskGroups(ids, listOf(child.copy(status = "Timeout")), setOf("parent", "child"),

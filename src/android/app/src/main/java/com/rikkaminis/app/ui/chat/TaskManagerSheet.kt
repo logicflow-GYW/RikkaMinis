@@ -175,11 +175,7 @@ private fun TaskList(
                 val cancelled = when {
                     vm == null -> false
                     pause != null -> {
-                        val current = vm.contextPause.value
-                        if (!vm.isStreaming.value && current != null && current.sessionId == pause.sessionId &&
-                            current.runId == pause.runId && current.createdAt == pause.createdAt &&
-                            current.reason == pause.reason
-                        ) {
+                        if (pause.canStop(vm.contextPause.value, vm.isStreaming.value)) {
                             vm.cancelStream()
                             true
                         } else false
@@ -245,9 +241,14 @@ private fun TaskItem(
         IconButton(onClick = { notes(chat.id) }) {
             Icon(Icons.Default.EditNote, stringResource(R.string.task_list_notebook), tint = ChatColors.secondaryText)
         }
-        if (dispatch?.outstanding == true ||
-            (row.pause != null && ChatViewModelStore.peekViewModel(chat.id)?.contextPause?.value?.runId == row.pause.runId)
-        ) {
+        val canStopPause = row.pause?.let { pause ->
+            ChatViewModelStore.peekViewModel(chat.id)?.let { vm ->
+                val current by vm.contextPause.collectAsState()
+                val streaming by vm.isStreaming.collectAsState()
+                pause.canStop(current, streaming)
+            }
+        } == true
+        if (dispatch?.outstanding == true || canStopPause) {
             IconButton(onClick = { stop(row) }) {
                 Icon(Icons.Default.StopCircle, stringResource(R.string.task_list_stop), tint = MaterialTheme.colorScheme.error)
             }
