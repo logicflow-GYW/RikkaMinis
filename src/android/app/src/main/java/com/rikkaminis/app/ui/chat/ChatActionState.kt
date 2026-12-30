@@ -12,13 +12,13 @@ import com.rikkaminis.app.config.AttachActionCatalog
 import com.rikkaminis.app.config.ChatMenuPrefs
 
 /**
- * Live snapshot of the chat action configuration (top-right menu + drawer
- * footer), re-read on every appearance_prefs change so edits from the Chat
+ * Live snapshot of the chat action configuration (menus and fixed buttons),
+ * re-read on every appearance_prefs change so edits from the Chat
  * Menu settings screen, minis-config writes and backup restores apply without
  * restarting the chat screen.
  *
  * The SharedPreferences listener fires on any key change; the snapshot is
- * rebuilt from scratch (cheap: a few dozen booleans + two string splits) and
+ * rebuilt from the booleans and three order strings on each change, and
  * the remember(prefs, tick) key forces downstream recomposition.
  */
 @Composable
@@ -55,6 +55,9 @@ class ChatActionState internal constructor(prefs: SharedPreferences) {
 
     /** Whether the composer's circular model-picker button is shown. Defaults to true. */
     val composerModelPickerVisible: Boolean = ChatMenuPrefs.isComposerModelPickerVisible(prefs)
+
+    val drawerHeaderTasksVisible: Boolean = ChatMenuPrefs.isDrawerHeaderTasksVisible(prefs)
+    val drawerHeaderSearchVisible: Boolean = ChatMenuPrefs.isDrawerHeaderSearchVisible(prefs)
 
     fun isVisible(key: String): Boolean =
         visible[key] ?: ChatMenuPrefs.defaultVisible(key)

@@ -371,7 +371,7 @@
     <string name="chat_menu_clear_chat">清空對話</string>
     <string name="chat_menu_open_terminal">打開終端</string>
     <string name="appearance_section_chat_menu">聊天選單</string>
-    <string name="appearance_chat_menu_summary">顯示、隱藏並重新排列聊天「…」選單中的項目</string>
+    <string name="appearance_chat_menu_summary">自訂聊天按鈕、選單和歷史抽屜</string>
     <string name="appearance_chat_menu_footer">選擇聊天「…」選單中顯示的項目及其順序。隱藏某個項目不會影響它的資料或功能——它只是從選單中移除，隨時可以重新開啟。</string>
     <string name="chat_menu_drag_handle">拖曳以重新排序</string>
     <string name="chat_menu_open_browser">打開瀏覽器</string>
@@ -780,6 +780,8 @@
     <string name="notif_storage_low_space_body">本機僅剩 %1$s 可用。點按查看本應用程式佔用了什麼。</string>
     <string name="storage_section_shell_detail">終端佔用明細</string>
     <string name="appearance_chat_menu_section_topbar">頂欄按鈕</string>
+    <string name="appearance_chat_menu_section_drawer_header">歷史抽屜頂欄</string>
+    <string name="appearance_chat_menu_footer_drawer_header">隱藏後可在這裡恢復入口，不影響工作執行。</string>
     <string name="input_history_title">歷史輸入</string>
     <string name="input_history_topbar_description">在頂欄顯示可搜尋的訊息清單。點選任意條目可直接跳轉至該訊息。</string>
     <string name="input_history_search">搜尋</string>

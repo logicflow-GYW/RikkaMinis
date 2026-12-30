@@ -13,6 +13,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Checklist
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -42,20 +45,22 @@ import kotlin.math.roundToInt
  * Chat action customization — dedicated screen reached from
  * Settings → Appearance → Chat Menu.
  *
- * Two independent sections:
+ * The top bar, composer and history drawer header have fixed switches.
+ * The reorderable menus and footer are independent of those switches:
  *   (A) Top-right menu — the twelve menu-renderable actions each have a
  *       visibility Switch; the order defines the "..." menu rendering. The
  *       two footer-only actions (Token Usage, Settings) are intentionally
  *       absent: the menu's rendering loop has no branch for them, so a
  *       switch would be a dead control.
- *   (B) History drawer footer — all twelve pool entries have a pin Switch; the order
+ *   (B) History drawer footer — all fourteen pool entries have a pin Switch; the order
  *       defines the footer FlowRow rendering. SETTINGS, when pinned, is
  *       always anchored last (its row is non-draggable + shows a "fixed
  *       right" hint; it is also a *wall* for the other rows' drags, so no
  *       gesture can swap it out of that slot — F-12); the row is always
  *       listed so it can always be re-pinned.
+ *   (C) Composer attach menu — each attachment action has a visibility Switch.
  *
- * Each row has a drag handle (≡) to grab and reorder (long-press + drag,
+ * Each movable row has a drag handle (≡) to grab and reorder (long-press + drag,
  * live swap as you cross the half-row boundary). Order and visibility / pin
  * are persisted to appearance_prefs via ChatMenuPrefs, so they round-trip
  * through minis-config and every local backup automatically.
@@ -228,6 +233,28 @@ fun ChatMenuSettingsScreen(
                     ChatMenuPrefs.setComposerModelPickerVisible(prefs, newValue)
                     prefsTick++
                 },
+            )
+        }
+
+        SettingsSection(
+            header = stringResource(R.string.appearance_chat_menu_section_drawer_header),
+            footer = stringResource(R.string.appearance_chat_menu_footer_drawer_header),
+        ) {
+            // Re-read both switches on external config writes and restores.
+            @Suppress("UNUSED_EXPRESSION")
+            prefsTick
+            SettingsSwitchRow(
+                icon = Icons.Default.Checklist,
+                title = stringResource(R.string.task_list_title),
+                checked = ChatMenuPrefs.isDrawerHeaderTasksVisible(prefs),
+                onCheckedChange = { ChatMenuPrefs.setDrawerHeaderTasksVisible(prefs, it) },
+            )
+            SettingsSwitchRow(
+                icon = Icons.Default.Search,
+                title = stringResource(R.string.message_search_title),
+                checked = ChatMenuPrefs.isDrawerHeaderSearchVisible(prefs),
+                onCheckedChange = { ChatMenuPrefs.setDrawerHeaderSearchVisible(prefs, it) },
+                showDivider = false,
             )
         }
 

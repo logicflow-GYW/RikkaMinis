@@ -738,7 +738,7 @@
     <string name="chat_menu_clear_chat">Chat leeren</string>
     <string name="chat_menu_open_terminal">Terminal öffnen</string>
     <string name="appearance_section_chat_menu">Chat-Menü</string>
-    <string name="appearance_chat_menu_summary">Einträge des Chat-"…"-Menüs ein- und ausblenden und neu anordnen</string>
+    <string name="appearance_chat_menu_summary">Chat-Schaltflächen, Menüs und die Verlaufsleiste anpassen</string>
     <string name="appearance_chat_menu_footer">Wählen Sie, welche Einträge im Chat-"…"-Menü erscheinen und in welcher Reihenfolge. Ein ausgeblendeter Eintrag verliert weder Daten noch Funktion – er verschwindet nur aus dem Menü und lässt sich jederzeit wieder aktivieren.</string>
     <string name="chat_menu_drag_handle">Zum Neuanordnen ziehen</string>
     <string name="chat_menu_open_browser">Browser öffnen</string>
@@ -1069,6 +1069,8 @@
     <string name="notif_storage_low_space_body">Nur noch %1$s frei auf diesem Gerät. Tippen, um zu sehen, was diese App belegt.</string>
     <string name="storage_section_shell_detail">Shell-Aufschlüsselung</string>
     <string name="appearance_chat_menu_section_topbar">Symbolleiste</string>
+    <string name="appearance_chat_menu_section_drawer_header">Kopfzeile der Verlaufsleiste</string>
+    <string name="appearance_chat_menu_footer_drawer_header">Hier kannst du ausgeblendete Schaltflächen wieder einblenden. Laufende Aufgaben bleiben davon unberührt.</string>
     <string name="input_history_title">Eingabeverlauf</string>
     <string name="input_history_topbar_description">Zeigt eine durchsuchbare Nachrichtenliste in der Symbolleiste. Tippe auf einen Eintrag, um direkt zur Nachricht zu springen.</string>
     <string name="input_history_search">Suchen</string>

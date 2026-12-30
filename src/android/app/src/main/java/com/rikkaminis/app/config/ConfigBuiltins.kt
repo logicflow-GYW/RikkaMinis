@@ -1058,7 +1058,7 @@ internal object ConfigBuiltins {
 
     // -- Chat / input --
 
-    private fun registerChat(r: ConfigRegistry, context: Context) {
+    internal fun registerChat(r: ConfigRegistry, context: Context) {
         // [T-backup-dead-key-fix] These two fields previously wrote to a
         // `minis_settings` file with keys `return_key_behavior` /
         // `keep_screen_awake_during_tasks` that NOTHING reads: AppearanceScreen
@@ -1315,6 +1315,26 @@ internal object ConfigBuiltins {
                 prefs = appearancePrefs,
                 key = ChatMenuPrefs.COMPOSER_MODEL_PICKER_BUTTON_PREF,
                 defaultValue = true,
+            )
+        )
+        r.register(
+            PrefsBoolField(
+                path = "appearance.drawerHeader.tasks",
+                displayName = "History drawer: show Tasks button",
+                description = "Show the Tasks button in the history drawer header. Hiding it leaves tasks running.",
+                prefs = appearancePrefs,
+                key = ChatMenuPrefs.DRAWER_HEADER_TASKS_PREF,
+                defaultValue = ChatMenuPrefs.DEFAULT_DRAWER_HEADER_VISIBLE,
+            )
+        )
+        r.register(
+            PrefsBoolField(
+                path = "appearance.drawerHeader.search",
+                displayName = "History drawer: show Search messages button",
+                description = "Show the button for searching messages across conversations in the history drawer header.",
+                prefs = appearancePrefs,
+                key = ChatMenuPrefs.DRAWER_HEADER_SEARCH_PREF,
+                defaultValue = ChatMenuPrefs.DEFAULT_DRAWER_HEADER_VISIBLE,
             )
         )
 

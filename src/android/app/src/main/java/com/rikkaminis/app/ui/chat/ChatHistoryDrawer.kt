@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -82,6 +83,8 @@ import kotlinx.coroutines.launch
  * helpers exported by SessionListScreen so there is a single source of truth.
  *
  * @param currentSessionId the chat currently displayed, highlighted in the list.
+ * @param headerTasksVisible whether to show the task manager button.
+ * @param headerSearchVisible whether to show the cross-session search button.
  * @param draft the persisted unsent-draft snapshot (id + text) to surface as a
  *        "Draft" row; null hides the row. The row is hidden while the user is
  *        already inside that draft.
@@ -105,6 +108,8 @@ import kotlinx.coroutines.launch
 fun ChatHistoryDrawer(
     chatRepository: ChatRepository,
     currentSessionId: String,
+    headerTasksVisible: Boolean,
+    headerSearchVisible: Boolean,
     draft: com.rikkaminis.app.data.ComposerDraftStore.DraftSnapshot? = null,
     onOpenDraft: () -> Unit = {},
     onDiscardDraft: () -> Unit = {},
@@ -189,35 +194,12 @@ fun ChatHistoryDrawer(
         modifier = Modifier.width(300.dp),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // Keep search at the trailing edge of the history header.
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = stringResource(R.string.app_name),
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f),
-                )
-                IconButton(onClick = { showingTasks = true }) {
-                    Icon(
-                        imageVector = Icons.Default.Checklist,
-                        contentDescription = stringResource(R.string.task_list_title),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                IconButton(onClick = { searching = true }) {
-                    Icon(
-                        imageVector = Icons.Default.Search,
-                        contentDescription = stringResource(R.string.message_search_title),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
+            HistoryDrawerHeader(
+                tasksVisible = headerTasksVisible,
+                searchVisible = headerSearchVisible,
+                onTasks = { showingTasks = true },
+                onSearch = { searching = true },
+            )
 
             // [composer-draft-v1] Persistent unsent-draft entry. Click resumes
             // the draft session; long-press discards it. Shown above the
@@ -493,6 +475,51 @@ fun ChatHistoryDrawer(
     // the old full AlertDialog (title + option rows + redundant cancel) is
     // gone: menu items are natively full-row tappable and tapping outside
     // dismisses.
+}
+
+/** Only the launch buttons depend on visibility, so open sheets stay usable. */
+@Composable
+internal fun HistoryDrawerHeader(
+    tasksVisible: Boolean,
+    searchVisible: Boolean,
+    onTasks: () -> Unit,
+    onSearch: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 4.dp)
+            .heightIn(min = 48.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = stringResource(R.string.app_name),
+            fontSize = 20.sp,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (tasksVisible) {
+            IconButton(onClick = onTasks, modifier = Modifier.size(48.dp)) {
+                Icon(
+                    imageVector = Icons.Default.Checklist,
+                    contentDescription = stringResource(R.string.task_list_title),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        if (searchVisible) {
+            IconButton(onClick = onSearch, modifier = Modifier.size(48.dp)) {
+                Icon(
+                    imageVector = Icons.Default.Search,
+                    contentDescription = stringResource(R.string.message_search_title),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
 }
 
 /**

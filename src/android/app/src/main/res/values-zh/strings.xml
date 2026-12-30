@@ -924,7 +924,7 @@
     <string name="chat_menu_clear_chat">清空对话</string>
     <string name="chat_menu_open_terminal">打开终端</string>
     <string name="appearance_section_chat_menu">聊天菜单</string>
-    <string name="appearance_chat_menu_summary">显示、隐藏并重新排列聊天"…"菜单中的条目</string>
+    <string name="appearance_chat_menu_summary">自定义聊天按钮、菜单和历史抽屉</string>
     <string name="appearance_chat_menu_footer">选择聊天"…"菜单中显示的条目及其顺序。隐藏某个条目不会影响它的数据或功能——它只是从菜单中移除，随时可以重新开启。</string>
     <string name="chat_menu_drag_handle">拖拽以重新排序</string>
     <string name="chat_menu_open_browser">打开浏览器</string>
@@ -1346,6 +1346,8 @@
     <string name="notif_storage_low_space_body">本机仅剩 %1$s 可用。点按查看本应用占用了什么。</string>
     <string name="storage_section_shell_detail">终端占用明细</string>
     <string name="appearance_chat_menu_section_topbar">顶栏按钮</string>
+    <string name="appearance_chat_menu_section_drawer_header">历史抽屉顶栏</string>
+    <string name="appearance_chat_menu_footer_drawer_header">隐藏后可在这里恢复入口，不影响任务运行。</string>
     <string name="input_history_title">历史输入</string>
     <string name="input_history_topbar_description">在顶栏显示可搜索的消息列表。点击任意条目可直接跳转到该消息。</string>
     <string name="input_history_search">搜索</string>

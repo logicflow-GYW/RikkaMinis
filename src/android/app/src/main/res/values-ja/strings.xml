@@ -738,7 +738,7 @@
     <string name="chat_menu_clear_chat">チャットをクリア</string>
     <string name="chat_menu_open_terminal">ターミナルを開く</string>
     <string name="appearance_section_chat_menu">チャットメニュー</string>
-    <string name="appearance_chat_menu_summary">チャット「…」メニューの項目を表示・非表示・並べ替えます</string>
+    <string name="appearance_chat_menu_summary">チャットのボタン、メニュー、履歴ドロワーをカスタマイズ</string>
     <string name="appearance_chat_menu_footer">チャット「…」メニューに表示する項目とその順序を選択します。項目を非表示にしてもデータや機能には一切影響しません。メニューから消えるだけで、いつでも再度表示できます。</string>
     <string name="chat_menu_drag_handle">ドラッグして並べ替え</string>
     <string name="chat_menu_open_browser">ブラウザを開く</string>
@@ -1076,6 +1076,8 @@
     <string name="notif_storage_low_space_body">この端末の空きは %1$s のみです。タップしてこのアプリの使用量を確認してください。</string>
     <string name="storage_section_shell_detail">シェルの内訳</string>
     <string name="appearance_chat_menu_section_topbar">トップバーボタン</string>
+    <string name="appearance_chat_menu_section_drawer_header">履歴ドロワーの上部バー</string>
+    <string name="appearance_chat_menu_footer_drawer_header">非表示にしたボタンはここで再表示できます。実行中のタスクには影響しません。</string>
     <string name="input_history_title">入力履歴</string>
     <string name="input_history_topbar_description">トップバーに検索可能なメッセージ一覧を表示します。項目をタップするとそのメッセージに直接ジャンプできます。</string>
     <string name="input_history_search">検索</string>
