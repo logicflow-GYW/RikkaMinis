@@ -75,6 +75,7 @@ class OpenAIProviderTest {
         assertEquals("stop", response.stopReason)
         assertEquals(10, response.usage?.inputTokens)
         assertEquals(5, response.usage?.outputTokens)
+        assertNull(response.usage?.cacheReadInputTokens)
     }
 
     @Test
@@ -97,14 +98,38 @@ class OpenAIProviderTest {
     }
 
     @Test
-    fun `sendMessage returns null cacheReadInputTokens when zero`() = runBlocking {
-        val responseBody = sseBody(
-            """{"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"prompt_tokens_details":{"cached_tokens":0}}}"""
-        )
+    fun `cache reporting preserves zero and positive DeepSeek fallback`() = runBlocking {
+        for ((fields, expected) in listOf(
+            """"prompt_tokens_details":{"cached_tokens":0}""" to 0,
+            """"prompt_cache_hit_tokens":0""" to 0,
+            """"prompt_tokens_details":{"cached_tokens":null}""" to null,
+            """"prompt_tokens_details":{"cached_tokens":0},"prompt_cache_hit_tokens":4""" to 4,
+        )) {
+            val body = sseBody(
+                """{"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5,$fields}}"""
+            )
+            server.enqueue(MockResponse().setBody(body).setHeader("Content-Type", "text/event-stream"))
+            val usage = provider.sendMessage(listOf(LLMMessage(LLMMessage.Role.USER, "Hi")), null, 1024).usage!!
+            assertEquals(expected, usage.cacheReadInputTokens)
+            assertEquals(10 - (expected ?: 0), usage.inputTokens)
+            assertEquals(10, usage.latestContextTokens)
+        }
+    }
 
-        server.enqueue(MockResponse().setBody(responseBody).setHeader("Content-Type", "text/event-stream"))
-        val response = provider.sendMessage(listOf(LLMMessage(LLMMessage.Role.USER, "Hi")), null, 1024)
-        assertNull(response.usage?.cacheReadInputTokens)
+    @Test
+    fun `Responses distinguishes zero cache reads from absent reports`() = runBlocking {
+        val responses = OpenAIProvider(apiKey = "test-key", basePath = server.url("/v1").toString(), useResponsesAPI = true)
+        for ((details, expected) in listOf("{}" to null, """{"cached_tokens":0}""" to 0)) {
+            val body = sseBody(
+                """{"type":"response.output_text.delta","delta":"ok"}""",
+                """{"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":10,"output_tokens":2,"input_tokens_details":$details}}}""",
+            )
+            server.enqueue(MockResponse().setBody(body).setHeader("Content-Type", "text/event-stream"))
+            val usage = responses.streamMessage(listOf(LLMMessage(LLMMessage.Role.USER, "Hi")), null, 128)
+                .toList().filterIsInstance<LLMStreamChunk.Usage>().single().usage
+            assertEquals(expected, usage.cacheReadInputTokens)
+            assertEquals(10, usage.inputTokens)
+        }
     }
 
     @Test

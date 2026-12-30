@@ -143,9 +143,6 @@ class AnthropicProviderTest {
 
     @Test
     fun `sendMessage leaves cache tokens null when the field is absent`() = runBlocking {
-        // [FIX-1 / F-197a] Companion: an ABSENT field is now the only thing that
-        // produces null. This is the half the old test could not distinguish
-        // from the explicit-zero case above.
         val responseBody = """
         {
             "content": [{"type": "text", "text": "ok"}],
@@ -164,6 +161,18 @@ class AnthropicProviderTest {
         assertEquals(10, response.usage?.latestContextTokens)
         assertNull(response.usage?.cacheCreationInputTokens)
         assertNull(response.usage?.cacheReadInputTokens)
+    }
+
+    @Test
+    fun `null and malformed cache reports are unknown`() = runBlocking {
+        server.enqueue(MockResponse().setBody("""
+            {"content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn",
+             "usage":{"input_tokens":10,"output_tokens":5,"cache_creation_input_tokens":null,"cache_read_input_tokens":"unknown"}}
+        """.trimIndent()))
+        val usage = provider.sendMessage(listOf(LLMMessage(LLMMessage.Role.USER, "Hi")), null, 1024).usage!!
+        assertEquals(10, usage.latestContextTokens)
+        assertNull(usage.cacheCreationInputTokens)
+        assertNull(usage.cacheReadInputTokens)
     }
 
     // -- Request construction --

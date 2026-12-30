@@ -19,26 +19,6 @@ import com.rikkaminis.app.R
 // ChatViewModel). Same pattern as ChatPromptAndTools / ChatErrorHandling.
 
 
-/**
- * Aggregated token usage for this session, computed from all persisted
- * `token_usage` JSON rows. Mirrors iOS [sessionTokenStats].
- *
- * @param context the most recent [LLMUsage.latestContextTokens] — reflects
- * how much of the model's context window was consumed at the last turn.
- * @param modelInteractionRounds client-dispatched logical rounds from the
- * persistent session execution ledger; null means no records with incomplete coverage.
- */
-data class SessionTokenStats(
-    val input: Long,
-    val output: Long,
-    val cacheRead: Long,
-    val cacheWrite: Long,
-    val context: Int,
-    val modelInteractionRounds: Long?,
-    val interactionCoverageComplete: Boolean = true,
-    val interactionCoverageReason: String? = null,
-)
-
 data class ThinkingInfo(
     val supported: Boolean,
     val enabled: Boolean,
@@ -57,7 +37,7 @@ fun ChatViewModel.thinkingInfo(): ThinkingInfo? {
     // turn that went out with thinking OFF.
     val level = effectiveThinkingLevel
     val enabled = level.isEnabled
-    val levelText = if (enabled) level.displayName else "—"
+    val levelText = level.localizedName(context)
     return ThinkingInfo(supported, enabled, levelText)
 }
 

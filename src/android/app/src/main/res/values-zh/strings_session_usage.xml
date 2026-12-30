@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="session_usage_totals">会话累计</string>
+    <string name="session_usage_cache_rounds">缓存与轮次</string>
+    <string name="session_usage_model_policy">模型与策略</string>
+    <string name="session_usage_last_report">最近上报</string>
+    <string name="session_usage_window">当前有效窗口</string>
+    <string name="session_usage_all_sessions">适用于所有会话</string>
+    <string name="session_usage_expanded">已展开</string>
+    <string name="session_usage_collapsed">已折叠</string>
+    <string name="session_usage_recorded">%1$s（仅已记录）</string>
+    <string name="session_usage_partial_tokens">部分用量缺失，仅累计已记录的 Token。</string>
+    <string name="session_usage_cache_missing">暂无缓存记录。</string>
+    <string name="session_usage_cache_partial">部分缓存明细缺失，已记录的读取和写入均计入输入。</string>
+    <string name="session_usage_cache_included">缓存读取和写入均已计入输入。</string>
+    <string name="session_usage_source">窗口来源</string>
+    <string name="session_usage_model">模型配置</string>
+    <string name="session_usage_estimate">估算</string>
+    <string name="session_usage_group">按组限制</string>
+    <string name="session_usage_model_limit">模型窗口</string>
+    <string name="session_usage_group_limit">分组上限</string>
+    <string name="session_usage_group_override">模型未上报窗口大小，当前使用分组上限代替估算值。</string>
+    <string name="session_usage_window_changed">最近上报值高于当前窗口，可能来自先前的模型或配置。</string>
+    <string name="session_usage_running">运行中</string>
+    <string name="session_usage_running_turns">运行中 · 本次剩余 %1$d 轮</string>
+    <string name="session_usage_tools">剩余工具调用</string>
+    <string name="session_usage_low">预算偏低 · %1$s %2$s</string>
+    <string name="session_usage_low_count">%1$s 等 %2$d 项</string>
+    <string name="session_usage_low_value">%1$s · 偏低</string>
+    <string name="session_usage_limit">已暂停 · 预算用尽（%1$s）</string>
+    <string name="session_usage_wait">请求限流 · 需等待 %1$s</string>
+    <string name="session_usage_quota">已暂停 · 服务商额度用尽</string>
+    <string name="session_usage_image">已暂停 · 图片容量不足</string>
+    <string name="session_usage_compact">已暂停 · 等待摘要压缩</string>
+    <string name="session_usage_pending">已暂停 · 内容待发送</string>
+    <string name="session_usage_context">已暂停 · 上下文容量不足</string>
+    <string name="session_usage_return_chat">请返回聊天查看可用操作。</string>
+</resources>

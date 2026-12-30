@@ -135,7 +135,7 @@ fun StandardChatSheet(
                 )
                 HorizontalDivider(thickness = 0.5.dp, color = ChatColors.separator)
             }
-            Box(modifier = Modifier.fillMaxSize()) {
+            Box(modifier = if (heightFraction == null) Modifier.fillMaxWidth() else Modifier.fillMaxSize()) {
                 content()
             }
         }

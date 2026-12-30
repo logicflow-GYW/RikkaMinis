@@ -2799,9 +2799,12 @@ class OpenAIProvider constructor(
         // of the OpenAI-native `prompt_tokens_details.cached_tokens`. Mirrors
         // iOS OpenAIProvider.swift:629-630. Without this fallback, DeepSeek V4
         // looked like it never cached even when it did, masking T122's win.
-        val cacheRead = usage.optJSONObject("prompt_tokens_details")
-            ?.optInt("cached_tokens")?.takeIf { it > 0 }
-            ?: usage.optInt("prompt_cache_hit_tokens", 0).takeIf { it > 0 }
+        // A zero still counts as a report. Keep the original precedence
+        // for positive counts, including relays with a zero placeholder.
+        val native = usage.optJSONObject("prompt_tokens_details")?.optInt("cached_tokens", -1) ?: -1
+        val cacheRead = native.takeIf { it > 0 }
+            ?: usage.optInt("prompt_cache_hit_tokens", -1).takeIf { it >= 0 }
+            ?: native.takeIf { it == 0 }
         // OpenAI/DeepSeek `prompt_tokens` is the FULL input (cached + fresh), so
         // subtract the cached portion to keep `inputTokens` meaning fresh-only —
         // matching the Anthropic convention. Otherwise the cached tokens are
@@ -3797,7 +3800,7 @@ class OpenAIProvider constructor(
         // cached Responses-API request showed cacheRead=0 in usage stats —
         // making T126's prompt_cache_key wiring look like it had no effect.
         val cacheRead = usage.optJSONObject("input_tokens_details")
-            ?.optInt("cached_tokens")?.takeIf { it > 0 }
+            ?.optInt("cached_tokens", -1)?.takeIf { it >= 0 }
         // `input_tokens` is the FULL input (cached subset included); subtract the
         // cached portion so `inputTokens` is fresh-only, matching Anthropic — else
         // the cache is counted twice in `input + cacheRead` (deflates hit rate).

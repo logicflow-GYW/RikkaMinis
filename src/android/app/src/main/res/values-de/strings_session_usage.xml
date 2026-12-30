@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="session_usage_totals">Sitzung gesamt</string>
+    <string name="session_usage_cache_rounds">Cache und Runden</string>
+    <string name="session_usage_model_policy">Modell und Regeln</string>
+    <string name="session_usage_last_report">Zuletzt gemeldet</string>
+    <string name="session_usage_window">Aktuelles Fenster</string>
+    <string name="session_usage_all_sessions">Für alle Chats</string>
+    <string name="session_usage_expanded">Ausgeklappt</string>
+    <string name="session_usage_collapsed">Eingeklappt</string>
+    <string name="session_usage_recorded">%1$s (nur erfasste)</string>
+    <string name="session_usage_partial_tokens">Einige Daten fehlen. Die Summe umfasst nur erfasste Tokens.</string>
+    <string name="session_usage_cache_missing">Keine Cache-Daten gemeldet.</string>
+    <string name="session_usage_cache_partial">Einige Cache-Daten fehlen. Erfasste Lese- und Schreibvorgänge sind in der Eingabe enthalten.</string>
+    <string name="session_usage_cache_included">Cache-Lese- und Schreibvorgänge sind in der Eingabe enthalten.</string>
+    <string name="session_usage_source">Fensterquelle</string>
+    <string name="session_usage_model">Modellkonfiguration</string>
+    <string name="session_usage_estimate">Geschätzt</string>
+    <string name="session_usage_group">Gruppenlimit</string>
+    <string name="session_usage_model_limit">Modellfenster</string>
+    <string name="session_usage_group_limit">Festgelegtes Gruppenlimit</string>
+    <string name="session_usage_group_override">Die Fenstergröße des Modells ist unbekannt. Es gilt das Gruppenlimit statt der Schätzung.</string>
+    <string name="session_usage_window_changed">Der letzte Wert übersteigt das aktuelle Fenster. Er kann von einem früheren Modell oder einer früheren Konfiguration stammen.</string>
+    <string name="session_usage_running">Läuft</string>
+    <string name="session_usage_running_turns">Läuft · Verbleibende Runden %1$d</string>
+    <string name="session_usage_tools">Verbleibende Tool-Aufrufe</string>
+    <string name="session_usage_low">Budget knapp · %1$s %2$s</string>
+    <string name="session_usage_low_count">%1$s (%2$d knappe Budgets)</string>
+    <string name="session_usage_low_value">%1$s · Knapp</string>
+    <string name="session_usage_limit">Pausiert · Budget verbraucht (%1$s)</string>
+    <string name="session_usage_wait">Anfragen begrenzt · Wartezeit %1$s</string>
+    <string name="session_usage_quota">Pausiert · Anbieterkontingent aufgebraucht</string>
+    <string name="session_usage_image">Pausiert · Bildgröße überschritten</string>
+    <string name="session_usage_compact">Pausiert · Warten auf Zusammenfassung</string>
+    <string name="session_usage_pending">Pausiert · Senden ausstehend</string>
+    <string name="session_usage_context">Pausiert · Kontextfenster zu klein</string>
+    <string name="session_usage_return_chat">Im Chat siehst du die nächsten Schritte.</string>
+</resources>

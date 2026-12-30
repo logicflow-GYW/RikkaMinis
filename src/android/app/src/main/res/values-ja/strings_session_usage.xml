@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="session_usage_totals">セッション合計</string>
+    <string name="session_usage_cache_rounds">キャッシュと回数</string>
+    <string name="session_usage_model_policy">モデルと設定</string>
+    <string name="session_usage_last_report">直近の報告値</string>
+    <string name="session_usage_window">現在の有効枠</string>
+    <string name="session_usage_all_sessions">すべての会話に適用</string>
+    <string name="session_usage_expanded">展開中</string>
+    <string name="session_usage_collapsed">折りたたみ中</string>
+    <string name="session_usage_recorded">%1$s（記録分のみ）</string>
+    <string name="session_usage_partial_tokens">一部の使用量が不明のため、記録済みのトークンのみを集計しています。</string>
+    <string name="session_usage_cache_missing">キャッシュ使用量の報告はありません。</string>
+    <string name="session_usage_cache_partial">一部のキャッシュ情報がありません。記録済みの読み書きは入力に含まれます。</string>
+    <string name="session_usage_cache_included">キャッシュの読み書きは入力に含まれます。</string>
+    <string name="session_usage_source">枠の決定元</string>
+    <string name="session_usage_model">モデル設定</string>
+    <string name="session_usage_estimate">推定</string>
+    <string name="session_usage_group">グループ制限</string>
+    <string name="session_usage_model_limit">モデルのウィンドウ</string>
+    <string name="session_usage_group_limit">グループの上限</string>
+    <string name="session_usage_group_override">モデルの枠が不明なため、推定値の代わりにグループの上限を使用しています。</string>
+    <string name="session_usage_window_changed">直近の報告値が現在の枠を超えています。以前のモデルや設定での値かもしれません。</string>
+    <string name="session_usage_running">実行中</string>
+    <string name="session_usage_running_turns">実行中 · 残り %1$d 回</string>
+    <string name="session_usage_tools">残りのツール呼び出し</string>
+    <string name="session_usage_low">残りわずか · %1$s %2$s</string>
+    <string name="session_usage_low_count">%1$s など %2$d 項目</string>
+    <string name="session_usage_low_value">%1$s · わずか</string>
+    <string name="session_usage_limit">一時停止 · 上限に到達（%1$s）</string>
+    <string name="session_usage_wait">リクエスト制限 · 残り %1$s</string>
+    <string name="session_usage_quota">一時停止 · プロバイダーの利用枠を消費</string>
+    <string name="session_usage_image">一時停止 · 画像サイズの上限を超過</string>
+    <string name="session_usage_compact">一時停止 · 要約の完了待ち</string>
+    <string name="session_usage_pending">一時停止 · 送信待ち</string>
+    <string name="session_usage_context">一時停止 · コンテキスト容量不足</string>
+    <string name="session_usage_return_chat">会話に戻り、利用可能な操作を確認してください。</string>
+</resources>

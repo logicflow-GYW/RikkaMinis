@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="session_usage_totals">Session totals</string>
+    <string name="session_usage_cache_rounds">Cache and rounds</string>
+    <string name="session_usage_model_policy">Model and rules</string>
+    <string name="session_usage_last_report">Last reported</string>
+    <string name="session_usage_window">Current window</string>
+    <string name="session_usage_all_sessions">Applies to all chats</string>
+    <string name="session_usage_expanded">Expanded</string>
+    <string name="session_usage_collapsed">Collapsed</string>
+    <string name="session_usage_recorded">%1$s (recorded only)</string>
+    <string name="session_usage_partial_tokens">Some usage data is missing. Totals include only recorded tokens.</string>
+    <string name="session_usage_cache_missing">No cache usage was reported.</string>
+    <string name="session_usage_cache_partial">Some cache data is missing. Recorded reads and writes are included in input.</string>
+    <string name="session_usage_cache_included">Cache reads and writes are included in input.</string>
+    <string name="session_usage_source">Window source</string>
+    <string name="session_usage_model">Model settings</string>
+    <string name="session_usage_estimate">Estimated</string>
+    <string name="session_usage_group">Group limit</string>
+    <string name="session_usage_model_limit">Model window</string>
+    <string name="session_usage_group_limit">Configured group limit</string>
+    <string name="session_usage_group_override">The model window is unknown. The group limit replaces the estimate.</string>
+    <string name="session_usage_window_changed">The last report exceeds this window. It may be from a previous model or configuration.</string>
+    <string name="session_usage_running">Running</string>
+    <string name="session_usage_running_turns">Running · Turns left %1$d</string>
+    <string name="session_usage_tools">Tool calls left</string>
+    <string name="session_usage_low">Low budget · %1$s %2$s</string>
+    <string name="session_usage_low_count">%1$s (%2$d limits low)</string>
+    <string name="session_usage_low_value">%1$s · Low</string>
+    <string name="session_usage_limit">Paused · Budget spent (%1$s)</string>
+    <string name="session_usage_wait">Rate limited · Wait %1$s</string>
+    <string name="session_usage_quota">Paused · Provider quota exhausted</string>
+    <string name="session_usage_image">Paused · Image size limit exceeded</string>
+    <string name="session_usage_compact">Paused · Waiting for summary</string>
+    <string name="session_usage_pending">Paused · Pending send</string>
+    <string name="session_usage_context">Paused · Insufficient context space</string>
+    <string name="session_usage_return_chat">Return to the chat to review the next steps.</string>
+</resources>
