@@ -76,8 +76,8 @@ internal fun ChatViewModel.compactAll(
     //    "Compact failed"，同窗口 134 次 compactAll 全部 silent=true，且失败在回合间会复发
     //    （provider 超时持续存在），正是会重复的卡片；下游仍有 trim 通知、
     //    发送前 context-full 提示与 Log.w，信息不丢。
-    if (_isStreaming.value && !allowInStream) {
-        AppLogger.info(ChatViewModel.TAG, "[Compact] aborted: stream in progress")
+    if ((_isStreaming.value && !allowInStream) || deletingUserTurn.get()) {
+        AppLogger.info(ChatViewModel.TAG, "[Compact] aborted: stream or deletion in progress")
         if (!silent) {
             appendSystemInfo(
                 text = context.getString(R.string.sysmsg_compact_busy_turn),
@@ -214,11 +214,15 @@ internal fun ChatViewModel.compactAll(
         if (!silent) appendSystemInfo(context.getString(R.string.sysmsg_compact_nothing), "compact")
         return
     }
+    val compactOwnerSessionId = activeSessionId
+    val compactOwnerEpoch = streamEpoch
+    val compactOwnerToken = Any()
+    compactOperationToken = compactOwnerToken
     _isCompacting.value = true
     // T7-A: 观察 —— compact 开始（advisory）
     // T7-C: compaction 预算耗尽 → 跳过 compact，不改变历史
     if (!traceObserver.t7ConsumeAndTrace(AgentTraceRecorder.DIMENSION_COMPACTION_CALLS) { it.consumeCompaction() }) {
-        _isCompacting.value = false
+        if (compactOperationToken === compactOwnerToken) _isCompacting.value = false
         // [fix/sweep1014-b13] Was ungated — the other 7 abort branches all
         // guard on !silent; an in-loop maybeAutoCompactInLoop(silent=true)
         // re-emitted this card every turn once the budget was exhausted.
@@ -319,7 +323,7 @@ internal fun ChatViewModel.compactAll(
                 return@launch
             }
 
-            val sid = realSessionId.ifEmpty { sessionId }
+            val sid = compactOwnerSessionId
             // v2 marker: lastCompactedMessageId IS the anchor — single
             // source of truth. The anchor we resolved above is guaranteed
             // to have a persisted dbMessageId. Legacy fields (firstKept /
@@ -454,12 +458,15 @@ internal fun ChatViewModel.compactAll(
                     e,
                 )
             }
-            _compactSummary.value = summary
-            // Keep the marker in memory so effectiveAgentHistory() can
-            // resolve the boundary on the very next outgoing turn.
-            // Mirrors iOS `cachedLatestMarker = marker`.
-            _cachedLatestMarker = marker
             withContext(Dispatchers.Main) {
+                // A committed marker may survive its caller. Publish only to
+                // the still-owned history; a clear/edit or newer compact must
+                // never receive this older operation's UI or summary state.
+                if (activeSessionId != compactOwnerSessionId || compactOperationToken !== compactOwnerToken ||
+                    agentHistory.none { it.dbMessageId == lastCompactedDbId }
+                ) return@withContext
+                _compactSummary.value = summary
+                _cachedLatestMarker = marker
                 // Gray out everything in the compacted range; the kept
                 // tail (last N user turns + tool/assistant follow-ups)
                 // stays full opacity. Determined by walking _messages
@@ -547,8 +554,8 @@ internal fun ChatViewModel.compactAll(
                         payload = summary,
                     )
                 }
+                compactSucceeded = true
             }
-            compactSucceeded = true
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -568,6 +575,7 @@ internal fun ChatViewModel.compactAll(
             // keeps the banner.
             if (!silent) {
                 withContext(Dispatchers.Main) {
+                    if (activeSessionId != compactOwnerSessionId || compactOperationToken !== compactOwnerToken) return@withContext
                     appendSystemInfo(
                         text = context.getString(R.string.sysmsg_compact_failed, e.message ?: e.javaClass.simpleName),
                         iconKind = "compact",
@@ -575,15 +583,20 @@ internal fun ChatViewModel.compactAll(
                 }
             }
         } finally {
-            _isCompacting.value = false
-            // T7-A: 观察 —— compact 结束（无论成败都回到调用模型阶段）
-            traceObserver.t7State(
-                ChatAgentTraceObserver.t7PhaseSchema(AgentRunPhase.COMPACTING),
-                ChatAgentTraceObserver.t7PhaseSchema(AgentRunPhase.CALLING_MODEL),
-                "CompactionFinished",
-            )
-            // T7-D: 旁路验证 —— compact 结束
-            traceObserver.t7Reduce(AgentRunEvent.CompactionFinished())
+            // Stop/clear can already have handed ownership to another compact.
+            if (compactOperationToken === compactOwnerToken) _isCompacting.value = false
+            // A late summary may commit its marker, but cannot revive a
+            // paused/ended run or move a newer run's reducer back into calling.
+            if (compactOperationToken === compactOwnerToken && _contextPause.value == null &&
+                activeSessionId == compactOwnerSessionId && streamEpoch == compactOwnerEpoch && _isStreaming.value
+            ) {
+                traceObserver.t7State(
+                    ChatAgentTraceObserver.t7PhaseSchema(AgentRunPhase.COMPACTING),
+                    ChatAgentTraceObserver.t7PhaseSchema(AgentRunPhase.CALLING_MODEL),
+                    "CompactionFinished",
+                )
+                traceObserver.t7Reduce(AgentRunEvent.CompactionFinished())
+            }
         }
         // [T-android-compact-queued-drain] A successful compact must let
         // any queued prompts proceed — previously nothing re-triggered the
@@ -596,7 +609,10 @@ internal fun ChatViewModel.compactAll(
         // and drains through the normal stream-slot machinery — no new
         // reentrancy path. Runs after `finally` so isCompacting is already
         // false. Mirrors the iOS fix for the same report.
-        if (compactSucceeded && _promptQueue.value.isNotEmpty()) {
+        if (compactSucceeded && compactOperationToken === compactOwnerToken && _contextPause.value == null &&
+            activeSessionId == compactOwnerSessionId && streamEpoch == compactOwnerEpoch &&
+            _promptQueue.value.isNotEmpty()
+        ) {
             AppLogger.info(ChatViewModel.TAG, "[Compact] success with ${_promptQueue.value.size} queued prompt(s) — kicking drain")
             resumeQueueAfterCancel()
         }

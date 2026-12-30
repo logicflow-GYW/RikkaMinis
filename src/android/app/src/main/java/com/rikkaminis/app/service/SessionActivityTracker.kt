@@ -390,6 +390,7 @@ object SessionActivityTracker {
      * run-scoping rule is unit-testable directly.
      */
     private val pendingErrorFlag = StreamErrorFlags()
+    private val pendingContextPauseFlag = StreamErrorFlags()
     private val pendingCancellationFlag = StreamCancellationFlags()
 
     /**
@@ -489,6 +490,7 @@ object SessionActivityTracker {
         // leave the id removed while the service had already been started.
         val wasIdle = synchronized(activeSessionsLock) {
             pendingErrorFlag.clear(sessionId)
+            pendingContextPauseFlag.clear(sessionId)
             pendingCancellationFlag.clear(sessionId)
             val was = !shouldRunService()
             _activeSessions.value = _activeSessions.value + sessionId
@@ -562,8 +564,9 @@ object SessionActivityTracker {
             // finally must not steal the stop intent from its owner.
             val wasError = pendingErrorFlag.consume(sessionId)
             val wasCancelled = pendingCancellationFlag.consume(sessionId)
+            val wasContextPaused = pendingContextPauseFlag.consume(sessionId)
             _activeSessions.value = _activeSessions.value - sessionId
-            was to SessionRunOutcome.fromFlags(wasError, wasCancelled)
+            was to SessionRunOutcome.fromFlags(wasError, wasCancelled, wasContextPaused)
         }
         synchronized(streamCancellers) { streamCancellers.remove(sessionId) }
         // [gpt62-chat-state S3] A run just ENDED. Any badge derivation that read
@@ -604,6 +607,7 @@ object SessionActivityTracker {
             when (outcome) {
                 SessionRunOutcome.ERROR -> _lastToolOutcome.value = ToolOutcome.Error
                 SessionRunOutcome.CANCELLED -> _lastToolOutcome.value = ToolOutcome.Cancelled
+                SessionRunOutcome.CONTEXT_PAUSED -> _lastToolOutcome.value = ToolOutcome.Unknown
                 SessionRunOutcome.SUCCESS -> Unit
             }
         }
@@ -682,6 +686,14 @@ object SessionActivityTracker {
      * handler calls this. Explicit stops are recorded by [markStreamCancelled]
      * and settle as [SessionRunOutcome.CANCELLED], even with an error pending.
      */
+    /** A saved capacity pause is a terminal outcome, independent of provider failures. */
+    fun markContextPaused(sessionId: String) {
+        synchronized(activeSessionsLock) {
+            pendingContextPauseFlag.mark(sessionId)
+            pendingErrorFlag.clear(sessionId)
+        }
+    }
+
     fun markStreamError(sessionId: String) {
         if (pendingErrorFlag.mark(sessionId)) {
             AppLogger.info(TAG, "Stream error flagged: $sessionId")

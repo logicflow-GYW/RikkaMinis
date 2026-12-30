@@ -2,6 +2,7 @@ package com.rikkaminis.app.ui.chat
 
 import com.rikkaminis.app.data.model.AgentContentPart
 import com.rikkaminis.app.data.model.LLMMessage
+import com.rikkaminis.app.provider.ImageBudget
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
@@ -22,6 +23,46 @@ import org.junit.Test
  * production constants, so a mutation cannot move the goalposts with it.
  */
 class ImageElisionPlanTest {
+
+    @Test fun legacyOnlyImagesKeepTheirProseAndReceiveReadableReferences() {
+        val bytes = byteArrayOf(1, 2, 3)
+        val original = LLMMessage(LLMMessage.Role.USER, "original prose",
+            imageParts = listOf(LLMMessage.ImagePart(bytes, "image/png")))
+        val out = planImageElision(listOf(original), setOf(hash(bytes)), ::placeholder) { "/saved.png" }
+        assertEquals(listOf(AgentContentPart.Text("original prose"), AgentContentPart.Text("ELIDED[/saved.png]")),
+            out.messages.single().contentParts)
+        assertTrue(out.messages.single().imageParts.isEmpty())
+        assertEquals(1, original.imageParts.size)
+        assertEquals(setOf(hash(bytes)), out.droppedIdsByMessage.single())
+    }
+
+    @Test fun partialLegacyElisionKeepsOtherMediaVisibleToTheWireAndEstimator() {
+        val old = byteArrayOf(1)
+        val kept = LLMMessage.ImagePart(byteArrayOf(2, 3), "image/png")
+        val audio = LLMMessage.AudioPart("wav", "AQID")
+        val original = LLMMessage(LLMMessage.Role.USER, "original prose",
+            imageParts = listOf(LLMMessage.ImagePart(old, "image/png"), kept),
+            audioParts = listOf(audio))
+        val out = planImageElision(listOf(original), setOf(hash(old)), ::placeholder) { "/saved.png" }
+        val projected = out.messages.single()
+        assertTrue(projected.contentParts.isEmpty())
+        assertEquals("original prose\nELIDED[/saved.png]", projected.content)
+        assertSame(kept, projected.imageParts.single())
+        assertSame(audio, projected.audioParts.single())
+        assertEquals(2L, requestImageBytes(out.messages))
+    }
+
+    @Test fun plannerDoesNotAssumeLaterCompressionWillSucceed() {
+        val old = byteArrayOf(1)
+        val latest = ByteArray(6 * 1024 * 1024)
+        val plan = ImageBudget.planRequestBudget(
+            listOf(old, latest).map { ImageBudget.BudgetImage(it, null, "image/png") },
+            maxBytes = latest.size.toLong(),
+        )
+        assertEquals(setOf(ImageBudget.ImagePartId.of(old)), plan.droppedIds)
+        assertEquals(latest.size.toLong(), plan.keptBytes)
+        assertEquals(1L, plan.elidedBytes)
+    }
 
     private fun placeholder(path: String?): String = "ELIDED[$path]"
 

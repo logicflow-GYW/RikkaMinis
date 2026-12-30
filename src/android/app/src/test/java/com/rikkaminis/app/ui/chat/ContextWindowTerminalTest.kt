@@ -71,18 +71,21 @@ class ContextWindowTerminalTest {
         } finally { dir.deleteRecursively() }
     }
     private fun assertFailed(h: FakeAgentLoopHost, trace: List<JSONObject>) {
-        assertEquals(listOf(h.string(R.string.error_context_window_exceeded)), h.inlineErrors)
+        // Context capacity now has a durable, resumable outcome; it is no
+        // longer classified as an ordinary terminal provider failure.
+        assertTrue(h.inlineErrors.isEmpty())
+        assertEquals(1, h.contextPauses.size)
         assertTrue("no EOF/empty/provider retry", h.autoRetryCalls.isEmpty())
         assertTrue("context is not a fallback attempt", h.fallbackTriggers.isEmpty())
         assertTrue(h.calls.none { it.startsWith("finalizeAtTurnLimit") || it.startsWith("finalizeBudgetStop") })
         val end = trace.single { it.optString("type") == "trace_end" }
         // Production errorLabel returns this only when terminalErrorSurfaced=true;
         // Failed/ExecutionFailed (with no budget) proves loopExitedNormally=false.
-        assertEquals("Failed", end.getString("terminal_state"))
-        assertEquals("all_fallbacks_exhausted", end.getString("terminal_reason"))
-        assertEquals("terminal_error_surfaced", end.getString("error"))
+        assertEquals("Interrupted", end.getString("terminal_state"))
+        assertEquals("context_limit_reached", end.getString("terminal_reason"))
+        assertEquals("context_paused:context_limit", end.getString("error"))
         val persisted = h.calls.indexOfLast { it.startsWith("persistAssistantTurn#") }
-        val banner = h.calls.indexOfLast { it.startsWith("setInlineError(") }
+        val banner = h.calls.indexOfLast { it == "pauseForContext" }
         assertTrue("the banner follows this turn's own durable row", persisted >= 0 && banner > persisted)
     }
     private fun assertSucceeded(h: FakeAgentLoopHost, trace: List<JSONObject>) {
@@ -140,21 +143,29 @@ class ContextWindowTerminalTest {
         assertEquals(1, h.persistedTurns.size)
     }
 
-    @Test fun contextToolRejectionAndPairingKeepExistingNextTurnBehavior() = runTest(dispatcher) {
+    @Test fun contextToolRejectionPersistsPairsThenPausesBeforeNextDispatch() = runTest(dispatcher) {
         for (closed in listOf(true, false)) {
             val h = FakeAgentLoopHost(agentTools = listOf(tool))
             val chunks = ProviderTerminalCompatibilityTest().anthropicToolTurn(reason, closed)
                 .map { ChatStreamJsonl.decode(ChatStreamJsonl.encode(it))!! }
             h.scripts.add(TurnScript(chunks))
             h.scripts.add(TurnScript(actualTextTurn("replanned answer", "end_turn")))
-            assertSucceeded(h, runWithTrace(h))
-            assertEquals(2, h.streamRequests.size)
+            assertFailed(h, runWithTrace(h))
+            assertEquals("a known context wall cannot trigger an unchanged request", 1, h.streamRequests.size)
+            assertEquals(1, h.modelDispatches.size)
+            assertEquals(1, h.persistedTurns.size)
+            assertEquals(1, h.persistedToolResults.size)
+            assertEquals(1, h.scripts.size) // follow-up answer stays undispatched
             assertTrue(h.toolExecutions.isEmpty())
             val parts = h.agentHistory.flatMap { it.contentParts }
             assertEquals(1, parts.filterIsInstance<AgentContentPart.ToolUse>().count { it.id == "fixture-id" })
             val result = parts.filterIsInstance<AgentContentPart.ToolResult>().single { it.id == "fixture-id" }
             assertTrue(result.isError)
             assertTrue(result.content.contains("context window"))
+            val pausedAt = h.calls.indexOf("pauseForContext")
+            assertTrue("the refused tool pair is durable before pause",
+                h.calls.indexOfLast { it.startsWith("persistToolResultMessage") } in 0 until pausedAt)
+            assertTrue(h.contextPauses.single().logicalRoundId != h.modelDispatches.single().roundId)
         }
     }
 

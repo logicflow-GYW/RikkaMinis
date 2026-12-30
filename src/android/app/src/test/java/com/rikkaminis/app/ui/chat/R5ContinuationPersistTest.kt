@@ -411,12 +411,19 @@ class R5ContinuationPersistTest {
     @Test
     fun emptyReplyTerminalsCarryTheUnpersistedSliceIntoTheirBannerRow() {
         val code = withoutComments(readRepoFile(engineRel))
-        assertEquals(
-            "no site may hand-write a blank parts list any more: it dropped every segment the " +
-                "continuation `continue` branches had already streamed",
-            0,
-            count(code, "listOf(AgentContentPart.Text(\"\")"),
-        )
+        // Capacity-pause branches have their own nonempty-slice fallbacks.
+        // Guard the two empty-reply banner rows themselves, so unrelated
+        // lossless save paths do not create false positives in this check.
+        val terminalRows = Regex(
+            """val carriedTurnParts\s*=\s*([\s\S]*?)markTurnPersisted\(loopState, carriedRowId\)""",
+        ).findAll(code).toList()
+        assertEquals("both banner-writing terminals must remain covered", 2, terminalRows.size)
+        terminalRows.forEach { row ->
+            assertTrue("the banner row must collect its existing continuation slice",
+                row.groupValues[1].startsWith("TerminalErrorPlacement.partsForTerminalError("))
+            assertFalse("never replace the carried slice with a hand-written blank row",
+                row.groupValues[1].contains("listOf(AgentContentPart.Text(\"\")"))
+        }
         assertEquals(
             "both empty-reply terminals route their parts through the placement helper",
             2,

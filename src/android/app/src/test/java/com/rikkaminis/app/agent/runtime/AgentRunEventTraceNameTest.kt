@@ -35,6 +35,7 @@ class AgentRunEventTraceNameTest {
         AgentRunEvent.UserCancelled().traceName(),
         AgentRunEvent.DeadlineReached().traceName(),
         AgentRunEvent.ProcessInterrupted().traceName(),
+        AgentRunEvent.ContextPaused(AgentTerminalReason.CONTEXT_LIMIT_REACHED).traceName(),
         AgentRunEvent.PersistenceFailed().traceName(),
         AgentRunEvent.RunFinalized(AgentTerminal.SUCCEEDED).traceName(),
     )
@@ -42,7 +43,7 @@ class AgentRunEventTraceNameTest {
     @Test
     fun `every event carries a distinct readable name`() {
         val names = everyName()
-        assertTrue("expected one name per event, saw ${names.size}", names.size == 16)
+        assertTrue("expected one name per event, saw ${names.size}", names.size == 17)
         assertTrue("two events share a name: $names", names.toSet().size == names.size)
         for (n in names) {
             // A single letter is exactly what R8 produced; anything this short

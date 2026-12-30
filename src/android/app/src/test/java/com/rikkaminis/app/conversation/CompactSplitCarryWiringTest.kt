@@ -79,11 +79,19 @@ class CompactSplitCarryWiringTest {
 
     @Test
     fun chatGatewayProjectsTheCanonicalHistoryAtEachRequest() {
-        val code = code("app/src/main/java/com/rikkaminis/app/ui/chat/ChatStreamTurnExt.kt")
+        // The projection moved before the final capacity check: checking for
+        // a second gateway-time rewrite would enforce the old size drift.
+        val host = code("app/src/main/java/com/rikkaminis/app/ui/chat/ChatViewModel.kt")
+        val prepare = code("app/src/main/java/com/rikkaminis/app/ui/chat/ContextRequestPreparation.kt")
+        val gateway = code("app/src/main/java/com/rikkaminis/app/ui/chat/ChatStreamTurnExt.kt")
         assertTrue(
             "canonical cold-loaded rows must never cross the provider gateway unprojected",
-            Regex("messages\\s*=\\s*redactToolHistoryForModel\\(messages\\)").containsMatchIn(code),
+            Regex("override fun projectMessagesForModel\\([^=]+?=\\s*redactToolHistoryForModel\\(messages\\)").containsMatchIn(host),
         )
+        val projection = prepare.indexOf("messages = host.projectMessagesForModel(withReminder)")
+        val estimate = prepare.indexOf("raw = ContextEstimator.estimateRequestTokens(messages")
+        assertTrue("measure the projected payload", projection >= 0 && estimate > projection)
+        assertTrue("send that measured snapshot", Regex("messages\\s*=\\s*messages,").containsMatchIn(gateway))
     }
 
     // ── helpers (independent of the scan gates on purpose) ────────────

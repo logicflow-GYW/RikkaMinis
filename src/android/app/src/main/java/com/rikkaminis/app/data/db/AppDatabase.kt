@@ -14,12 +14,17 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         CompactMarkerEntity::class,
         WebAppShortcutEntity::class,
         InternalUsageEventEntity::class,
+        ContextPauseEntity::class,
+        DurableQueuedInputEntity::class,
+        ModelDispatchEntity::class,
+        SessionExecutionCoverageEntity::class,
     ],
-    version = 15,
+    version = 16,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun chatDao(): ChatDao
+    abstract fun chatExecutionDao(): ChatExecutionDao
     abstract fun webAppShortcutDao(): WebAppShortcutDao
 
     companion object {
@@ -386,6 +391,22 @@ abstract class AppDatabase : RoomDatabase() {
         }
 
         /**
+         * Durable context pauses and client dispatch observations. Existing sessions
+         * explicitly keep incomplete coverage: their historical rounds cannot be inferred.
+         * There is no 16->15 downgrade: dropping these tables would lose saved progress
+         * and observations. The version guard keeps the newer database untouched.
+         */
+        val MIGRATION_15_16 = object : Migration(15, 16) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS `context_pauses` (`session_id` TEXT NOT NULL, `reason` TEXT NOT NULL, `run_id` TEXT NOT NULL, `logical_round_id` TEXT NOT NULL, `history_anchor` TEXT NOT NULL, `condition_fingerprint` TEXT NOT NULL, `model_id` TEXT NOT NULL, `input_tokens` INTEGER NOT NULL, `window_tokens` INTEGER NOT NULL, `output_floor` INTEGER NOT NULL, `created_at` INTEGER NOT NULL, `pending_continuation_tail` TEXT, `provider_window_tokens` INTEGER, PRIMARY KEY(`session_id`), FOREIGN KEY(`session_id`) REFERENCES `sessions`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE)")
+                db.execSQL("CREATE TABLE IF NOT EXISTS `model_dispatches` (`session_id` TEXT NOT NULL, `attempt_id` TEXT NOT NULL, `logical_round_id` TEXT NOT NULL, `run_id` TEXT NOT NULL, `purpose` TEXT NOT NULL, `model_id` TEXT NOT NULL, `dispatched_at` INTEGER NOT NULL, `delivery_state` TEXT NOT NULL DEFAULT 'unknown', PRIMARY KEY(`session_id`, `attempt_id`), FOREIGN KEY(`session_id`) REFERENCES `sessions`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE)")
+                db.execSQL("CREATE TABLE IF NOT EXISTS `session_execution_coverage` (`session_id` TEXT NOT NULL, `complete` INTEGER NOT NULL DEFAULT 0, `reason` TEXT, PRIMARY KEY(`session_id`), FOREIGN KEY(`session_id`) REFERENCES `sessions`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE)")
+                db.execSQL("CREATE TABLE IF NOT EXISTS `context_queued_inputs` (`session_id` TEXT NOT NULL, `id` TEXT NOT NULL, `payload_json` TEXT NOT NULL, `created_at` INTEGER NOT NULL, PRIMARY KEY(`session_id`, `id`), FOREIGN KEY(`session_id`) REFERENCES `sessions`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE)")
+                db.execSQL("INSERT INTO `session_execution_coverage` (`session_id`, `complete`, `reason`) SELECT `id`, 0, 'legacy_history' FROM `sessions`")
+            }
+        }
+
+        /**
          * [T-internal-usage-events] Downgrade counterpart of [MIGRATION_14_15].
          *
          * Deliberately DROP, even though the ledger is "just derived data":
@@ -500,10 +521,10 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "minis.db"
                 )
-                    // [T-android-downgrade-compat] 14 upgrades, 3 downgrades — see the
+                    // [T-android-downgrade-compat] 15 upgrades, 3 downgrades — see the
                     // MIGRATION_3_4 doc block above for why a downgrade pair belongs
                     // with its forward bump, not with this build.
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_12, MIGRATION_13_14, MIGRATION_14_13, MIGRATION_14_15, MIGRATION_15_14)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_12, MIGRATION_13_14, MIGRATION_14_13, MIGRATION_14_15, MIGRATION_15_14, MIGRATION_15_16)
                     .build()
                     .also { INSTANCE = it }
             }

@@ -88,11 +88,25 @@ object ContextOffload {
     private fun sanitize(name: String): String =
         name.ifEmpty { "tool" }.replace('/', '_')
 
+    /** Publish a reference only after the full payload is durable. A failed
+     * rewrite must also leave any earlier readable offload file untouched. */
+    private fun writeAtomically(file: File, bytes: ByteArray) {
+        val temporary = File(file.parentFile, ".${file.name}.${java.util.UUID.randomUUID()}.tmp")
+        try {
+            temporary.outputStream().use { output ->
+                output.write(bytes)
+                output.fd.sync()
+            }
+            check(temporary.renameTo(file)) { "Cannot commit context offload" }
+        } finally {
+            temporary.delete()
+        }
+    }
+
     /**
      * Write tool text content to disk and return the Linux-visible path
      * the model can later pass to `file_read`. Returns the empty string
-     * on any I/O failure — caller should still update the in-history part
-     * with a stub so the model isn't left holding the original bytes.
+     * on any I/O failure. Callers must retain the original part in that case.
      */
     fun offloadContent(
         context: Context,
@@ -102,12 +116,12 @@ object ContextOffload {
         toolName: String,
         ext: String = "txt",
     ): String {
-        val dir = ensureToolsDir(context, sessionId)
-        val fileName = "${sanitize(toolName)}_${shortToolId(toolId)}.$ext"
-        // [FIX-1 / F-232] Resolve through the containment guard before writing.
-        val file = resolveInside(dir, fileName) ?: return ""
         return try {
-            file.writeText(content)
+            val dir = ensureToolsDir(context, sessionId)
+            val fileName = "${sanitize(toolName)}_${shortToolId(toolId)}.$ext"
+            // [FIX-1 / F-232] Resolve through the containment guard before writing.
+            val file = resolveInside(dir, fileName) ?: return ""
+            writeAtomically(file, content.toByteArray(Charsets.UTF_8))
             "$LINUX_OFFLOADS_DIR/tools/$fileName"
         } catch (e: Exception) {
             AppLogger.warning(TAG, "offloadContent failed: ${e.message}")
@@ -135,12 +149,12 @@ object ContextOffload {
             "image/webp" -> "webp"
             else -> "bin"
         }
-        val dir = ensureToolsDir(context, sessionId)
-        val fileName = "image_${shortToolId(toolId)}.$ext"
-        // [FIX-1 / F-232] Resolve through the containment guard before writing.
-        val file = resolveInside(dir, fileName) ?: return ""
         return try {
-            file.writeBytes(bytes)
+            val dir = ensureToolsDir(context, sessionId)
+            val fileName = "image_${shortToolId(toolId)}.$ext"
+            // [FIX-1 / F-232] Resolve through the containment guard before writing.
+            val file = resolveInside(dir, fileName) ?: return ""
+            writeAtomically(file, bytes)
             "$LINUX_OFFLOADS_DIR/tools/$fileName"
         } catch (e: Exception) {
             AppLogger.warning(TAG, "offloadImage failed: ${e.message}")

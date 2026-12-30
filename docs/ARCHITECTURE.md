@@ -102,10 +102,11 @@
 
 ## 4. 数据层：双 Room 库 + 四层同步纪律
 
-- **ProviderDatabase v11**：ProviderInstance / ModelEntry / ModelGroup /
+- **ProviderDatabase v12**：ProviderInstance / ModelEntry / ModelGroup /
   ThinkingRule / 关联 ID 表——**provider 配置**。
-- **AppDatabase v15**：sessions / messages / compact_markers（压缩标记 v2
-  锚点模型）/ usage / webapp shortcuts——**会话与聊天**。
+- **AppDatabase v16**：sessions / messages / compact_markers（压缩标记 v2
+  锚点模型）/ usage / webapp shortcuts，以及上下文暂停、耐久待发队列、
+  模型分派记录与统计覆盖状态——**会话与聊天**。
 - Room 迁移在两个数据库类中显式登记；改 schema 时连同迁移路径一起验证。
 - **持久化四层同步**（Model → Entity → toSnapshot → toProviderConfig）：
   字段少同步任何一层都会**静默蒸发**。这条由 CI 前静态扫描
@@ -162,6 +163,46 @@
 | **error-shaped finish** | 如 `finish_reason=network_error` 伪正常结束 | 空回合 → 一次性重试；有半截 → stub 续写 |
 | 内容拦截 | 三方言 content_filter / SAFETY / refusal | 空输出 → 消费 fallback 链；有文本视为完成 |
 | 收尾验证 | 代码编辑无新鲜通过证据 | verification_stop 门控注入有界 nudge（≤2） |
+
+### 5.4 上下文管理、可恢复暂停与模型交互统计
+
+`runtime.autoContextOffloadEnabled`、`runtime.autoCompactEnabled`、
+`runtime.autoContextTrimEnabled` 是三个默认开启的独立全局策略。
+`AgentRuntimeLimitsPrefs` 同时供设置、配置 Registry 和执行侧读取；每次新操作
+重新检查自身策略，已启动的摘要链可以提交。关闭策略不撤销已有整理，也不取消
+模型窗口、最低输出、预检余量或请求图片预算。手动压缩独立于自动策略。
+
+`ContextRequestPreparer` 是主聊天最终容量准备入口，统一覆盖普通请求、续写、
+fallback 和服务商超限恢复。它按当前允许的卸载、摘要、裁剪做有界恢复，重新
+捕获投影后返回 `Ready` 或 `Blocked`。`Ready` 携带同一份已校验的消息、输出
+上限和思考参数；发送端不得再改写它们。在途摘要未完成时禁止并发裁剪其锚点。
+
+`Blocked` 通过 `ChatContextPause` 保存工作历史和暂停记录；工具批次先经原有
+转录提交入口保存完整配对，再在下一模型请求前停下。队列冻结，运行槽位释放。
+首次发送在等待摘要前已保存用户行和可读取附件。`resume()` 的上下文专用分支
+先只读重估；条件不变时不写 Continue、不消耗分派额度。设置变化、冷启动和
+晚摘要提交都不自动继续。缺失或损坏工作快照时从当前持久转录重建投影和续写
+意图，不把旧快照当作安全依据。Tracker 使用 `CONTEXT_PAUSED`，定时任务保存
+独立 paused 结果，Headless/RPC 返回需用户处理状态，均不按成功结算。
+
+“模型交互轮次”来自 `ChatExecutionDao` 对主聊天分派记录的 distinct
+`logical_round_id` 聚合。冷 Flow 的实际收集边界先保存客户端分派观察，再进入
+现有服务分派；同轮内部重试/fallback 使用不同 attempt、同一 round，工具下一轮
+和长度续写使用新 round。摘要等内部调用不混入。SQLite 与外部模型请求没有
+原子提交，因此记录保留 `delivery_state=unknown`，不能当作网络送达或计费凭证。
+
+会话侧表与消息单行生命周期分离：编辑、单条删除、失败回滚不撤销已发生轮次；
+清空/删除整会话才重置/删除。v15→16 迁移将旧会话显式标为未覆盖；新空会话
+为完整零次。聊天备份携带事件和覆盖状态，重复导入幂等，缺失、截断或冲突记录
+必须显示不完整。聊天导入与覆盖更新共用同一 Room 挂起事务；导入不恢复运行
+租约，不自动发送请求。
+
+主要行为测试为 `ContextControlsEngineTest`、`ContextCapacityPartialSaveTest`、
+`ContextPauseContinuationTest`、`ChatExecutionRepositoryTest`、
+`ChatExecutionImportIntegrationTest`、`QueuedMessageStableReceiptTest`；
+真实 Android/Room 接线由 `ContextPauseLifecycleInstrumentedTest` 和
+`ChatExecutionMigrationInstrumentedTest` 验证。测试源码或编译成功不代表设备执行
+通过，具体执行证据以对应交付报告为准。
 
 ## 6. 模型路由与 Provider
 

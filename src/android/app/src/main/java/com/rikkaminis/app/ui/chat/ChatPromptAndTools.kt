@@ -96,14 +96,17 @@ internal fun ChatViewModel.streamFlushThrottleMs(len: Int): Long = when {
  * user knows older images were compacted into placeholders.
  */
 internal fun ChatViewModel.applyRequestImageBudget(messages: List<LLMMessage>): List<LLMMessage> {
+    if (!com.rikkaminis.app.data.AgentRuntimeLimitsPrefs.autoContextOffloadEnabled()) return messages
     // Collect every image in chronological order so the planner can
     // walk in reverse and protect the most recent images.
     data class ImageRef(val msgIdx: Int, val partIdx: Int, val image: ImageBudget.BudgetImage)
     val images = mutableListOf<ImageRef>()
     messages.forEachIndexed { mi, msg ->
+        val seen = java.util.IdentityHashMap<ByteArray, Boolean>()
         msg.contentParts.forEachIndexed { pi, part ->
             when (part) {
                 is AgentContentPart.ImageData -> {
+                    seen[part.data] = true
                     images.add(
                         ImageRef(
                             mi, pi,
@@ -114,6 +117,7 @@ internal fun ChatViewModel.applyRequestImageBudget(messages: List<LLMMessage>): 
                 is AgentContentPart.ToolResult -> {
                     val img = part.imageData
                     if (img != null) {
+                        seen[img] = true
                         images.add(
                             ImageRef(
                                 mi, pi,
@@ -129,6 +133,12 @@ internal fun ChatViewModel.applyRequestImageBudget(messages: List<LLMMessage>): 
                 else -> Unit
             }
         }
+        // Old/imported rows can carry images only in the legacy list.
+        msg.imageParts.forEach { part ->
+            if (seen.put(part.data, true) == null) images.add(ImageRef(
+                mi, -1, ImageBudget.BudgetImage(part.data, part.linuxPath, part.mimeType),
+            ))
+        }
     }
     if (images.isEmpty()) return messages
 
@@ -140,18 +150,23 @@ internal fun ChatViewModel.applyRequestImageBudget(messages: List<LLMMessage>): 
     val attachmentsRoot = activeSessionId?.let { sid ->
         java.io.File(context.filesDir, "minis-sessions/$sid/attachments")
     }
-    val droppedHashes = plan.droppedIds.mapTo(HashSet<Int>()) { it.identityHash }
+    val droppedHashes = HashSet<Int>()
     val resolvedPaths = HashMap<Int, String?>()
     for (ref in images) {
         val id = ImageBudget.ImagePartId.of(ref.image.data)
         if (id !in plan.droppedIds) continue
-        val existing = ref.image.linuxPath
-        resolvedPaths[id.identityHash] = when {
-            existing != null -> existing
-            attachmentsRoot != null -> ImageBudget.ensureSpillover(
+        // A historical Linux path can name a deleted temporary file. Commit
+        // the bytes we actually have to private, content-addressed storage
+        // before authorizing their removal from the working projection.
+        val path = attachmentsRoot?.let {
+            ImageBudget.ensureSpillover(
                 attachmentsRoot, ref.image.data, ref.image.mimeType,
             )
-            else -> null
+        }
+        // An I/O failure cannot authorise replacing readable bytes with a broken reference.
+        if (path != null) {
+            resolvedPaths[id.identityHash] = path
+            droppedHashes.add(id.identityHash)
         }
     }
 
@@ -168,6 +183,21 @@ internal fun ChatViewModel.applyRequestImageBudget(messages: List<LLMMessage>): 
         placeholder = ImageBudget::elidedImagePlaceholder,
         pathFor = { hash -> resolvedPaths[hash] },
     )
+
+    // Commit the same byte removals to the working history. Otherwise turning
+    // off automatic offload on the next request would silently restore images
+    // that this pass already replaced. Keep Room's readable transcript intact;
+    // pause persistence owns the resumable working projection.
+    val workingElision = planImageElision(
+        messages = agentHistory,
+        droppedIds = droppedHashes,
+        placeholder = ImageBudget::elidedImagePlaceholder,
+        pathFor = { hash -> resolvedPaths[hash] },
+    )
+    if (workingElision.mutated) {
+        for (index in agentHistory.indices) agentHistory[index] = workingElision.messages[index]
+        clearAnthropicReplays(agentHistory)
+    }
 
     _requestBudgetEvent.tryEmit(plan)
     AppLogger.info(

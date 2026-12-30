@@ -1088,6 +1088,7 @@ object ConfigBackup {
             // side — made peak heap grow with the whole window instead of
             // with the backup, so a heavy install OOMed before the budget
             // could trim anything.
+            var remainingExecutionEvents = ChatExecutionBackup.MAX_EVENTS_TOTAL
             val sessionJsons = sessions.map { session ->
                 JSONObject().apply {
                     put("id", session.id)
@@ -1103,6 +1104,11 @@ object ConfigBackup {
                     put("pinnedAt", session.pinnedAt)
                     put("editCount", session.editCount)
                     put("thinkingOverride", session.thinkingOverride)
+                    chatRepo.execution?.let { execution ->
+                        val ledger = ChatExecutionBackup.export(execution, session.id, remainingExecutionEvents)
+                        remainingExecutionEvents -= ledger.getJSONArray("dispatches").length()
+                        put(ChatExecutionBackup.KEY, ledger)
+                    }
                 }
             }
 
@@ -1169,6 +1175,12 @@ object ConfigBackup {
             for (m in packed.messages) chatMessageList.add(m)
 
             if (packed.sessionsDropped > 0 || packed.messagesDropped > 0 || chatReadFailures > 0 || chatLimitDropped > 0) {
+                packed.sessions.forEach { session ->
+                    session.optJSONObject(ChatExecutionBackup.KEY)?.apply {
+                        put("complete", false)
+                        put("reason", "incomplete_export")
+                    }
+                }
                 chatTruncated = JSONObject().apply {
                     put("sessionsDropped", packed.sessionsDropped)
                     put("messagesDropped", packed.messagesDropped)
@@ -2093,6 +2105,7 @@ object ConfigBackup {
                     // every restored session to its stale modelId.
                     groupIdMap = groupIdMap,
                     entryIdMap = entryIdMap,
+                    historyIncomplete = root.optJSONObject("chatTruncated") != null,
                 )
             chatSessionsImported += sessionsImported
             chatMessagesImported += messagesImported
@@ -3563,9 +3576,14 @@ internal suspend fun importChatSections(
     skipped: MutableList<String>,
     groupIdMap: Map<String, String> = emptyMap(),
     entryIdMap: Map<String, String> = emptyMap(),
-): Pair<Int, Int> {
+    historyIncomplete: Boolean = false,
+): Pair<Int, Int> = withChatImportTransaction(chatRepo) {
     var chatSessionsImported = 0
     var chatMessagesImported = 0
+    data class PendingLedger(val sessionId: String, val json: JSONObject?, val isNewSession: Boolean)
+    val ledgers = mutableListOf<PendingLedger>()
+    val sessionsWithAddedHistory = mutableSetOf<String>()
+    val sessionsWithImportFailures = mutableSetOf<String>()
     if (chatSessionsArr != null) {
         for (i in 0 until chatSessionsArr.length()) {
             val s = chatSessionsArr.optJSONObject(i) ?: continue
@@ -3599,11 +3617,14 @@ internal suspend fun importChatSections(
                     editCount = s.optInt("editCount", 0),
                     thinkingOverride = scalars.thinkingOverride,
                 )
-                if (chatRepo.dao.getSession(session.id) == null) {
+                val isNewSession = chatRepo.dao.getSession(session.id) == null
+                if (isNewSession) {
                     chatRepo.dao.insertSession(session)
                     chatSessionsImported++
                 }
+                ledgers.add(PendingLedger(session.id, s.optJSONObject(ChatExecutionBackup.KEY), isNewSession))
             } catch (t: Throwable) {
+                if (t is kotlinx.coroutines.CancellationException) throw t
                 skipped.add("chat session \"$label\": ${t.message ?: "import failed"}")
             }
         }
@@ -3643,14 +3664,48 @@ internal suspend fun importChatSections(
                 if (chatRepo.dao.getMessage(message.id) == null) {
                     chatRepo.dao.insertMessage(message)
                     chatMessagesImported++
+                    sessionsWithAddedHistory.add(message.sessionId)
                 }
             } catch (t: Throwable) {
+                if (t is kotlinx.coroutines.CancellationException) throw t
+                sessionsWithImportFailures.add(m.optString("sessionId"))
                 skipped.add("chat message #${i + 1}: ${t.message ?: "import failed"}")
             }
         }
     }
-    return chatSessionsImported to chatMessagesImported
+    chatRepo.execution?.let { execution ->
+        // Old or partial backups may carry new message rows without their session
+        // header. They still add unrecorded history to an existing conversation.
+        val sessionsWithHeaders = ledgers.mapTo(mutableSetOf()) { it.sessionId }
+        for (sessionId in sessionsWithAddedHistory - sessionsWithHeaders) {
+            ledgers.add(PendingLedger(sessionId, null, isNewSession = false))
+        }
+        for (pending in ledgers) {
+            try {
+                val ledger = ChatExecutionBackup.decode(
+                    pending.sessionId, pending.json,
+                    historyIncomplete || pending.sessionId in sessionsWithImportFailures,
+                )
+                execution.importDispatches(
+                    pending.sessionId, ledger.events, ledger.complete, ledger.reason,
+                    pending.isNewSession, addsHistory = pending.sessionId in sessionsWithAddedHistory,
+                )
+            } catch (t: Throwable) {
+                if (t is kotlinx.coroutines.CancellationException) throw t
+                // History with stale complete coverage must never commit if its
+                // execution metadata could not be written in this transaction.
+                throw IllegalStateException("chat execution records ${pending.sessionId}: ${t.message ?: "import failed"}", t)
+            }
+        }
+    }
+    chatSessionsImported to chatMessagesImported
 }
+
+/** Keeps the entire chat merge inside the database that owns both DAOs. */
+private suspend fun withChatImportTransaction(
+    chatRepo: ChatRepository,
+    block: suspend () -> Pair<Int, Int>,
+): Pair<Int, Int> = chatRepo.execution?.withImportTransaction(block) ?: block()
 
 // --- [fix/dv18-4 A-07] Model-group run-config seams for the backup import
 // path. The `groups[]` section carries five run-config fields on export

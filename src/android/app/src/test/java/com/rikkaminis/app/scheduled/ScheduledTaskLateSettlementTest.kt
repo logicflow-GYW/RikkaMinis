@@ -160,6 +160,34 @@ class ScheduledTaskLateSettlementTest {
         assertNull(res.file.running)
     }
 
+    @Test
+    fun `context pause releases marker preserves failure streak and freezes this schedule instance`() {
+        val running = doc(tasks = listOf(task("t-1", failStreak = 2)), running = marker("t-1", "s-paused"))
+        val paused = ScheduledTaskTransitions.completeRun(
+            running, ScheduledRunRef("t-1", "s-paused"), ScheduledTask.RESULT_PAUSED, "2026-12-30",
+        )
+        assertEquals(ScheduledTask.RESULT_PAUSED, paused.task?.lastResult)
+        assertEquals("s-paused", paused.task?.lastPausedSessionId)
+        assertEquals(2, paused.task?.failStreak)
+        assertTrue(paused.task!!.enabled)
+        assertFalse(paused.fuseTripped)
+        assertNull(paused.file.running)
+        assertEquals(
+            ScheduledTaskPolicy.PassVerdict.Skip("t-1", ScheduledTaskPolicy.SkipReason.ALREADY_RAN),
+            ScheduledTaskPolicy.evaluate("2026-12-30", 8 * 60, paused.file.tasks, null).single(),
+        )
+        // A later daily instance still follows normal scheduling; the task
+        // itself was not permanently disabled to hide the paused context.
+        assertEquals(
+            ScheduledTaskPolicy.PassVerdict.Fire("t-1"),
+            ScheduledTaskPolicy.evaluate("2026-12-31", 8 * 60, paused.file.tasks, null).single(),
+        )
+        val duplicate = ScheduledTaskTransitions.completeRun(
+            paused.file, ScheduledRunRef("t-1", "s-paused"), ScheduledTask.RESULT_OK, "2026-12-30",
+        )
+        assertSame(paused.file, duplicate.file)
+    }
+
     /** A repeated settle (tracker fires twice) is a no-op, not a second credit. */
     @Test
     fun `duplicate settle after the first one is refused`() {

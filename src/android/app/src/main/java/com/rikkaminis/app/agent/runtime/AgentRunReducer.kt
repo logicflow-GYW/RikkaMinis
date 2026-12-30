@@ -78,6 +78,9 @@ sealed class AgentRunEvent {
     /** 进程死亡 / 系统回收 / 执行结果未知（任意运行中状态 → FINALIZING）。 */
     data class ProcessInterrupted(val reason: String? = null) : AgentRunEvent()
 
+    /** Capacity is blocked after saved progress; only explicit user continuation starts a new run. */
+    data class ContextPaused(val reason: AgentTerminalReason) : AgentRunEvent()
+
     /** 必需持久化失败（任意运行中状态 → FINALIZING，并禁止 SUCCEEDED）。 */
     data class PersistenceFailed(val what: String? = null) : AgentRunEvent()
 
@@ -116,6 +119,7 @@ fun AgentRunEvent.traceName(): String = when (this) {
     is AgentRunEvent.UserCancelled -> "UserCancelled"
     is AgentRunEvent.DeadlineReached -> "DeadlineReached"
     is AgentRunEvent.ProcessInterrupted -> "ProcessInterrupted"
+    is AgentRunEvent.ContextPaused -> "ContextPaused"
     is AgentRunEvent.PersistenceFailed -> "PersistenceFailed"
     is AgentRunEvent.RunFinalized -> "RunFinalized"
 }
@@ -152,6 +156,12 @@ enum class AgentRunRejectionReason {
     /** 发生过持久化失败时不允许 SUCCEEDED。 */
     SUCCEED_WITH_PERSISTENCE_FAILURE,
 
+    /** ContextPaused accepts only the three typed capacity reasons. */
+    INVALID_CONTEXT_PAUSE_REASON,
+
+    /** A saved capacity pause must retain its INTERRUPTED outcome and reason. */
+    CONTEXT_PAUSE_FINALIZATION_CONFLICT,
+
     /** 事件与当前阶段不匹配（其余非法转换）。 */
     INVALID_PHASE_FOR_EVENT,
 }
@@ -182,6 +192,11 @@ data class AgentRunBatchResult(
  * 状态机 reducer。纯函数：相同的 (state, event) 恒返回相同的判定结果。
  */
 object AgentRunReducer {
+    private val CONTEXT_PAUSE_REASONS = setOf(
+        AgentTerminalReason.CONTEXT_LIMIT_REACHED,
+        AgentTerminalReason.IMAGE_BUDGET_EXCEEDED,
+        AgentTerminalReason.CONTEXT_COMPACTION_PENDING,
+    )
 
     /** ProviderAttemptStarted 的合法来源阶段。 */
     private val PROVIDER_START_SOURCES = setOf(
@@ -258,7 +273,8 @@ object AgentRunReducer {
 
                 is AgentRunEvent.UserCancelled,
                 is AgentRunEvent.DeadlineReached,
-                is AgentRunEvent.ProcessInterrupted -> noChange(state) // 已在收尾，重复终止信号 no-op
+                is AgentRunEvent.ProcessInterrupted,
+                is AgentRunEvent.ContextPaused -> noChange(state) // 已在收尾，重复终止信号 no-op
 
                 is AgentRunEvent.RunStarted -> rejected(
                     state, event,
@@ -392,6 +408,14 @@ object AgentRunReducer {
             is AgentRunEvent.ProcessInterrupted ->
                 accepted(state.copy(phase = AgentRunPhase.FINALIZING))
 
+            is AgentRunEvent.ContextPaused ->
+                if (event.reason in CONTEXT_PAUSE_REASONS) {
+                    accepted(state.copy(phase = AgentRunPhase.FINALIZING, terminalReason = event.reason))
+                } else {
+                    rejected(state, event, AgentRunRejectionReason.INVALID_CONTEXT_PAUSE_REASON,
+                        "ContextPaused requires a capacity reason, got ${event.reason}")
+                }
+
             is AgentRunEvent.PersistenceFailed ->
                 accepted(
                     state.copy(
@@ -474,6 +498,11 @@ object AgentRunReducer {
 
     private fun finalizeFrom(state: AgentRunState, event: AgentRunEvent.RunFinalized): AgentRunTransition {
         val terminal = event.terminal
+        val pauseReason = state.terminalReason?.takeIf { it in CONTEXT_PAUSE_REASONS }
+        if (pauseReason != null && (terminal != AgentTerminal.INTERRUPTED || (event.reason != null && event.reason != pauseReason))) {
+            return rejected(state, event, AgentRunRejectionReason.CONTEXT_PAUSE_FINALIZATION_CONFLICT,
+                "saved context pause requires INTERRUPTED/$pauseReason")
+        }
         if (terminal == AgentTerminal.SUCCEEDED) {
             if (state.hasOutcomeUnknownTool) {
                 return rejected(
@@ -490,7 +519,7 @@ object AgentRunReducer {
                 )
             }
         }
-        val reason = event.reason ?: defaultReasonFor(terminal)
+        val reason = event.reason ?: pauseReason ?: defaultReasonFor(terminal)
         return accepted(
             state.copy(
                 phase = AgentRunPhase.ofTerminal(terminal),

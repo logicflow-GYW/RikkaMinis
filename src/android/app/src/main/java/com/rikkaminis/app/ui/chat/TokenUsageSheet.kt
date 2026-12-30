@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
@@ -23,11 +24,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.rikkaminis.app.R
+import com.rikkaminis.app.data.AgentRuntimeLimitsPrefs
 import com.rikkaminis.app.data.model.LLMModel
+import com.rikkaminis.app.ui.components.MinisTextButton
+import com.rikkaminis.app.ui.settings.RuntimeLimitsScreen
 import com.rikkaminis.app.ui.components.pollWhileStarted
 
 /**
@@ -40,7 +45,7 @@ import com.rikkaminis.app.ui.components.pollWhileStarted
  *   - Thinking (only when the model supports reasoning): On/Off / Level / Supported
  *   - Tokens (Session Total): Input (incl. cache) / Output
  *   - Cache (Session Total): Cache Read / Cache Write / Cache Hit Rate
- *   - Agent Loop: Total Loops
+ *   - Agent execution: persisted logical model-interaction rounds
  *
  * Poll [ChatViewModel.loadSessionTokenStats] every second while the sheet is
  * open and its host is STARTED. Refresh immediately on return; dismissing
@@ -51,7 +56,27 @@ fun TokenUsageSheet(
     viewModel: ChatViewModel,
     onDismiss: () -> Unit,
 ) {
+    var showContextSettings by remember { mutableStateOf(false) }
+    if (showContextSettings) {
+        StandardChatSheet(
+            title = null,
+            onDismiss = { showContextSettings = false },
+            onBackPress = { showContextSettings = false },
+            heightFraction = 0.95f,
+            showClose = false,
+        ) {
+            RuntimeLimitsScreen(onBack = { showContextSettings = false })
+        }
+        return
+    }
     var stats by remember { mutableStateOf<SessionTokenStats?>(null) }
+    var contextPolicy by remember {
+        mutableStateOf(Triple(
+            AgentRuntimeLimitsPrefs.autoContextOffloadEnabled(),
+            AgentRuntimeLimitsPrefs.autoCompactEnabled(),
+            AgentRuntimeLimitsPrefs.autoContextTrimEnabled(),
+        ))
+    }
     // [audit-0917] These were remember{} with no keys, so they were captured
     // once at composition while `stats` refreshes every second. Switching
     // model/group while the sheet is open left the context-window, group
@@ -73,6 +98,11 @@ fun TokenUsageSheet(
             groupLimit = viewModel.currentGroupContextLimit
             maxOutput = viewModel.currentModelMaxOutputTokens
             thinking = viewModel.thinkingInfo()
+            contextPolicy = Triple(
+                AgentRuntimeLimitsPrefs.autoContextOffloadEnabled(),
+                AgentRuntimeLimitsPrefs.autoCompactEnabled(),
+                AgentRuntimeLimitsPrefs.autoContextTrimEnabled(),
+            )
         }
     }
 
@@ -80,7 +110,7 @@ fun TokenUsageSheet(
         title = stringResource(R.string.token_usage_sheet_title),
         onDismiss = onDismiss,
         // Fit-content: the sheet grows to hold every stat section (Context /
-        // Thinking / Tokens / Cache / Agent Loop) so they're all visible the
+        // Thinking / Tokens / Cache / Agent execution) so they're all visible the
         // moment it opens — a fixed 0.5 detent (the old T148 choice, iOS
         // `.medium` parity) clipped the lower sections behind a scroll.
         heightFraction = null,
@@ -149,6 +179,12 @@ fun TokenUsageSheet(
                     }
                 }
                 maxOutput?.let { StatRow(stringResource(R.string.token_usage_max_output), formatTokens(it)) }
+                StatRow(stringResource(R.string.runtime_auto_context_offload), if (contextPolicy.first) onText else offText)
+                StatRow(stringResource(R.string.runtime_auto_compact), if (contextPolicy.second) onText else offText)
+                StatRow(stringResource(R.string.runtime_auto_context_trim), if (contextPolicy.third) onText else offText)
+                MinisTextButton(onClick = { showContextSettings = true }) {
+                    Text(stringResource(R.string.context_management_settings))
+                }
             }
 
             thinking?.let { t ->
@@ -176,7 +212,23 @@ fun TokenUsageSheet(
             }
 
             StatSection(title = stringResource(R.string.token_usage_section_agent_loop)) {
-                StatRow(stringResource(R.string.token_usage_total_loops), (s?.loopCount ?: 0).toString())
+                StatRow(stringResource(R.string.token_usage_total_loops), s?.modelInteractionRounds?.toString() ?: "—")
+                Text(
+                    text = stringResource(R.string.token_usage_rounds_description),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (s != null && !s.interactionCoverageComplete) {
+                    Text(
+                        text = stringResource(
+                            if (s.interactionCoverageReason == "legacy_history") R.string.token_usage_rounds_legacy
+                            else R.string.token_usage_rounds_incomplete,
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
             }
         }
     }
@@ -206,16 +258,18 @@ private fun StatRow(label: String, value: String) {
     ) {
         Text(
             text = label,
+            modifier = Modifier.weight(1f),
             fontSize = 14.sp,
             color = MaterialTheme.colorScheme.onSurface,
         )
         Spacer(modifier = Modifier.width(12.dp))
-        Spacer(modifier = Modifier.weight(1f))
         Text(
             text = value,
+            modifier = Modifier.widthIn(max = 180.dp),
             fontSize = 14.sp,
             fontFamily = FontFamily.Monospace,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.End,
         )
     }
     HorizontalDivider(

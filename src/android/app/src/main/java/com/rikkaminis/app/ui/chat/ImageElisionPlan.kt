@@ -89,18 +89,32 @@ internal fun planImageElision(
             newParts[i] = replaced
             if (replaced !== original) droppedHere.add(id)
         }
+        val structuredIds = msg.contentParts.mapNotNull(::imageIdOf).toHashSet()
+        for (image in msg.imageParts) {
+            val id = System.identityHashCode(image.data)
+            if (id !in droppedIds || id in structuredIds || id in droppedHere) continue
+            // Legacy-only media still needs both a readable reference and
+            // its original prose when converted to structured content.
+            if (newParts.isEmpty() && msg.content.isNotEmpty()) newParts.add(AgentContentPart.Text(msg.content))
+            newParts.add(AgentContentPart.Text(placeholder(pathFor(id))))
+            droppedHere.add(id)
+        }
         droppedByMessage.add(droppedHere)
         if (droppedHere.isEmpty()) {
             out.add(msg)
             continue
         }
         mutated = true
-        out.add(
-            msg.copy(
-                contentParts = newParts,
-                imageParts = filterImagePartsByHash(msg.imageParts, droppedHere),
-            )
-        )
+        val keptImages = filterImagePartsByHash(msg.imageParts, droppedHere)
+        // OpenAI and the token estimator read legacy media only when there
+        // are no structured parts. Adding just the reference as a Text part
+        // would silently hide the images and audio that are still present.
+        if (msg.contentParts.isEmpty() && (keptImages.isNotEmpty() || msg.audioParts.isNotEmpty())) {
+            val text = newParts.filterIsInstance<AgentContentPart.Text>().joinToString("\n") { it.text }
+            out.add(msg.copy(content = text, imageParts = keptImages))
+        } else {
+            out.add(msg.copy(contentParts = newParts, imageParts = keptImages))
+        }
     }
     return ImageElision(if (mutated) out else messages, droppedByMessage)
 }

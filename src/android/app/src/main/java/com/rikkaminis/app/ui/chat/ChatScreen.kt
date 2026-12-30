@@ -256,6 +256,8 @@ fun ChatScreen(
     val hasOlderMessages = window.hasOlderMessages
     val isStreaming by viewModel.isStreaming.collectAsState()
     val canResume by viewModel.canResume.collectAsState()
+    val contextPause by viewModel.contextPause.collectAsState()
+    var showContextPauseSettings by remember { mutableStateOf(false) }
     val fallbackContinue by viewModel.fallbackContinue.collectAsState()
     val error by viewModel.error.collectAsState()
     val modelName by viewModel.modelName.collectAsState()
@@ -3712,7 +3714,7 @@ fun ChatScreen(
                         } else null,
                         onOpenTerminalWithCommand = onOpenTerminalWithCommand,
                         onOpenDetail = { viewModel.openToolDetail(it) },
-                        onRerunFromHere = if (!isStreaming) ({
+                        onRerunFromHere = if (!isStreaming && !menuCompacting) ({
                             followState = dispatchFollow(sessionId, followState, FollowEvent.Retry, listState, isUserDragging, isStreaming)
                             safeBottomScrollIndex(listState.layoutInfo.totalItemsCount)?.let { idx ->
                                 coroutineScope.launch { tracedScrollToItem("RERUN-FROM-AGG-TOOL", idx, 0) }
@@ -4146,7 +4148,8 @@ fun ChatScreen(
                                 // option reappears. Gating execution alone
                                 // wasn't enough — users still saw a tappable
                                 // Retry that silently no-op'd.
-                                onRetry = if (isStreaming) null else ({
+                                // A queued bubble has no transcript row to retry.
+                                onRetry = if (isStreaming || menuCompacting || item.message.isQueued) null else ({
                                     // [incr1118 D1-F05] A retry starts a NEW
                                     // stream. Jumping the viewport to the bottom
                                     // without telling the follow reducer left a
@@ -4171,7 +4174,7 @@ fun ChatScreen(
                                 // from this turn (inclusive) before persisting
                                 // the edited content. Gated on isStreaming the
                                 // same way Retry is.
-                                onEdit = if (isStreaming || item.message.isQueued) null else ({
+                                onEdit = if (isStreaming || menuCompacting || item.message.isQueued) null else ({
                                     val prefill = viewModel.editMessage(item.message.id)
                                     if (prefill != null) {
                                         // [dv24/B-05] Caret at the end (user sees the tail),
@@ -4197,7 +4200,7 @@ fun ChatScreen(
                                 // no persisted row yet. Streaming gates it for
                                 // the same reason Retry/Edit do: the live
                                 // assistant row IS the tail being written.
-                                onDelete = if (isStreaming || item.message.isQueued) null else ({
+                                onDelete = if (isStreaming || menuCompacting || item.message.isQueued) null else ({
                                     pendingDeleteMessageId = item.message.id
                                 }),
                                 onPreviewFile = { uri, name ->
@@ -4285,7 +4288,37 @@ fun ChatScreen(
                     item(key = "__typing_band__", contentType = "typing_band") {
                         TranscriptTypingBand(typingAssistant(mergedMessages), viewModel)
                     }
-                    if (canResume && !isStreaming && error == null && !lastAssistantHasError) {
+                    if (contextPause != null && !isStreaming) {
+                        item(key = "__context_pause__", contentType = "context_pause") {
+                            androidx.compose.material3.Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
+                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(stringResource(R.string.context_pause_title), style = MaterialTheme.typography.titleSmall)
+                                    Text(stringResource(when (contextPause?.reason) {
+                                        ContextPauseDescriptor.IMAGE_BUDGET -> R.string.context_pause_image_message
+                                        ContextPauseDescriptor.COMPACT_IN_FLIGHT -> R.string.context_pause_waiting_compact_message
+                                        "preparing_request" -> R.string.context_pause_pending_send_message
+                                        else -> R.string.context_pause_message
+                                    }), style = MaterialTheme.typography.bodySmall)
+                                    val compactSupported = viewModel.canManuallyCompactContext()
+                                    val compacting by viewModel.isCompacting.collectAsState()
+                                    androidx.compose.material3.TextButton(onClick = { viewModel.runCompactNow() }, enabled = compactSupported && !compacting) {
+                                        Text(stringResource(R.string.context_pause_manual_compact))
+                                    }
+                                    if (!compactSupported) Text(stringResource(R.string.context_pause_compact_unsupported), style = MaterialTheme.typography.bodySmall)
+                                    androidx.compose.material3.TextButton(onClick = { showModelPicker = true }) {
+                                        Text(stringResource(R.string.context_pause_switch_model))
+                                    }
+                                    androidx.compose.material3.TextButton(onClick = { showContextPauseSettings = true }) {
+                                        Text(stringResource(R.string.context_management_settings))
+                                    }
+                                    androidx.compose.material3.Button(onClick = { viewModel.resume() }) {
+                                        Text(stringResource(R.string.context_pause_resume))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (contextPause == null && canResume && !isStreaming && error == null && !lastAssistantHasError) {
                         item(key = "__resume_banner__", contentType = "resume_banner") {
                             ResumeBanner(onResume = {
                                 viewModel.resume()
@@ -4884,6 +4917,17 @@ fun ChatScreen(
     }
 
     // Model Picker bottom sheet
+    if (showContextPauseSettings) {
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { showContextPauseSettings = false },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            androidx.compose.material3.Surface(Modifier.fillMaxSize()) {
+                com.rikkaminis.app.ui.settings.RuntimeLimitsScreen(onBack = { showContextPauseSettings = false })
+            }
+        }
+    }
+
     if (showModelPicker) {
         val config by providerRepository.config.collectAsState()
         val activeEntryId by viewModel.activeEntryId.collectAsState()

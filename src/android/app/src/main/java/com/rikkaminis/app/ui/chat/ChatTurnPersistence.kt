@@ -586,6 +586,7 @@ internal suspend fun ChatViewModel.runRerunStreamTail(
             // session's concurrency slot was never returned — the next send for
             // that session then queued forever behind a phantom holder.
             try {
+                clearContextPauseForHistoryRewrite()
                 activateClaimedStream(sendEpoch, claimToken)
                 val activeFallbackStrategy = run {
                     val groupId = _selectedGroupId.value
@@ -594,13 +595,16 @@ internal suspend fun ChatViewModel.runRerunStreamTail(
                 }
                 val fallbackProviders = buildFallbackProviders(launchedProvider)
                 AppLogger.info(ChatViewModel.TAG_STREAM, "$label runAgentLoop CALL")
-                runAgentLoop(
+                val loopResult = runAgentLoop(
                     provider = launchedProvider,
                     systemPrompt = systemPrompt,
                     fallbackProviders = fallbackProviders,
                     fallbackStrategy = activeFallbackStrategy,
                 )
-                AppLogger.info(ChatViewModel.TAG_STREAM, "$label runAgentLoop RETURN normal")
+                when (loopResult) {
+                    AgentLoopRunResult.Completed -> AppLogger.info(ChatViewModel.TAG_STREAM, "$label runAgentLoop RETURN completed")
+                    is AgentLoopRunResult.ContextPaused -> AppLogger.info(ChatViewModel.TAG_STREAM, "$label runAgentLoop RETURN context-paused")
+                }
             } catch (e: CancellationException) {
                 AppLogger.info(ChatViewModel.TAG_STREAM, "$label runAgentLoop CANCELLED")
                 Log.d(ChatViewModel.TAG, "Agent loop cancelled")

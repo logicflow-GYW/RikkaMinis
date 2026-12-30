@@ -59,9 +59,9 @@ class ChatRefusedSendRestoreTest {
         val src = chatSrc("ChatViewModel.kt")
         val funAt = src.indexOf("fun sendMessage(")
         assertTrue("sendMessage not found", funAt >= 0)
-        val claimAt = src.indexOf("_isStreaming.value = true", funAt)
-        assertTrue("turn-claim enqueue point not found", claimAt > funAt)
-        return src.substring(funAt, claimAt).lines()
+        val setupAt = src.indexOf("val currentAttachments =", funAt)
+        assertTrue("send setup boundary not found", setupAt > funAt)
+        return src.substring(funAt, setupAt).lines()
     }
 
     /**
@@ -101,8 +101,10 @@ class ChatRefusedSendRestoreTest {
             t.startsWith("//") || t.startsWith("*") || t.startsWith("/*")
         }
         val offenders = mutableListOf<String>()
+        var checked = 0
         for ((i, line) in lines.withIndex()) {
-            if (line.trim() != "return") continue
+            if (line.trim() != "return SendAdmission.REJECTED") continue
+            checked++
             val window = lines.subList(maxOf(0, i - 8), i)
             // NOTE: the blank-draft guard needs no exemption — it writes `return`
             // on the same line as its condition, so it never reaches this loop.
@@ -113,22 +115,55 @@ class ChatRefusedSendRestoreTest {
                 offenders += "line ${i + 1}: ${window.joinToString(" | ") { it.trim() }}"
             }
         }
+        assertTrue("the nonempty rejected-send branches must be inspected", checked >= 4)
         assertTrue(
             "these refusals returned without restoring the composer:\n" + offenders.joinToString("\n"),
             offenders.isEmpty(),
         )
     }
 
+    private fun queueRejectionRestoresText(body: String): Boolean {
+        val queue = body.indexOf("val queued = enqueuePromptIfStreaming(text)")
+        if (queue < 0) return false
+        val reject = body.indexOf("if (!queued) {", queue)
+        if (reject < 0) return false
+        val branch = braceBlockAt(body, reject)
+        val restore = branch.indexOf("restoreComposerAfterRefusal(text)")
+        val refused = branch.indexOf("return SendAdmission.REJECTED")
+        return restore >= 0 && refused > restore
+    }
+
     @Test
-    fun `compaction refusal is one of the paths that restores the text`() {
-        val body = sendMessageRefusalRegion().joinToString("\n")
-        val at = body.indexOf("if (_isCompacting.value)")
-        assertTrue("compaction gate not found", at >= 0)
-        val gate = body.substring(at, minOf(body.length, at + 900))
-        assertTrue(
-            "the compaction branch must hand the text back before returning",
-            handBack.any { gate.contains(it) },
-        )
+    fun `an enqueue race rejection restores the cleared composer`() {
+        // The stream can finish on IO between the initial busy read and the
+        // queue's second admission check. A refusal still owes the text back.
+        val source = chatSrc("ChatViewModel.kt")
+        val body = braceBlockAt(source, source.indexOf("fun sendMessage("))
+        assertTrue("the failed queue admission must restore before rejecting", queueRejectionRestoresText(body))
+        val queue = body.indexOf("val queued = enqueuePromptIfStreaming(text)")
+        val restore = body.indexOf("restoreComposerAfterRefusal(text)", queue)
+        val mutated = body.removeRange(restore, restore + "restoreComposerAfterRefusal(text)".length)
+        assertTrue("deleting only the failed-queue restore must fail the same pin",
+            !queueRejectionRestoresText(mutated))
+    }
+
+    @Test
+    fun `a shared compact waits only after the input is durable`() {
+        // Capacity admission now belongs to the final request projection. A
+        // shared compact must preserve the send before waiting, including
+        // attachments, rather than refuse it using stale compact/usage state.
+        val source = chatSrc("ChatViewModel.kt")
+        val body = braceBlockAt(source, source.indexOf("fun sendMessage("))
+        assertTrue("old compact refusal must not precede request preparation",
+            !sendMessageRefusalRegion().joinToString("\n").contains("if (_isCompacting.value)"))
+        val attachments = body.indexOf("prepareUserAttachments(currentAttachments, activeSessionId)")
+        val persisted = body.indexOf("appendMessage(activeSessionId, \"user\", userPartsJson)")
+        val staged = body.indexOf("stageContextPendingSend()")
+        val awaited = body.indexOf("awaitAutoCompactIfNeeded()")
+        assertTrue("attachment preparation must exist", attachments >= 0)
+        assertTrue("user row must persist prepared attachments", persisted > attachments)
+        assertTrue("restartable pending intent must be saved after the user row", staged > persisted)
+        assertTrue("compact wait must occur after the restartable send is saved", awaited > staged)
     }
 
     @Test

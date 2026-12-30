@@ -171,8 +171,8 @@
     <string name="token_usage_section_cache">Cache (Sitzung gesamt)</string>
     <string name="token_usage_cache_read">Cache-Lesen</string>
     <string name="token_usage_cache_write">Cache-Schreiben</string>
-    <string name="token_usage_section_agent_loop">Agenten-Schleife</string>
-    <string name="token_usage_total_loops">Schleifen gesamt</string>
+    <string name="token_usage_section_agent_loop">Agent-Ausführungsstatistik (Sitzung gesamt)</string>
+    <string name="token_usage_total_loops">Modellinteraktionsrunden</string>
     <string name="common_on">An</string>
     <string name="common_off">Aus</string>
     <string name="common_yes">Ja</string>
@@ -1546,10 +1546,10 @@
     <string name="chat_tuning_glass_tint">Glasdichte</string>
     <string name="chat_tuning_glass_tint_desc">Wie stark die Oberflächenfarbe die Unschärfe überdeckt. Eingabe: 0 % reine Unschärfe, 100 % deckend. Titelleisten und Menüs erhalten 25 Prozentpunkte mehr für lesbare Beschriftungen.</string>
     <string name="chat_tuning_glass_footer">Den Glass-Schalter findest du unter Einstellungen → Darstellung im Abschnitt „Milchglas“. Ist er aus, haben Unschärfe und Tönung keine Wirkung.</string>    <!-- [feat/chat-tuning-panel-b] Runtime-Limits — Kontext/Speicher- und Medien/Werkzeug-Budgets. -->
-    <string name="appearance_glass_title">Glas für schwebende Oberflächen</string>    <string name="runtime_limits_section_context">Kontext &amp; Speicher</string>
+    <string name="appearance_glass_title">Glas für schwebende Oberflächen</string>    <string name="runtime_limits_section_context">Kontextverwaltung</string>
     <string name="appearance_section_glass">Milchglas</string>
     <string name="appearance_glass_footer">Gilt für Chat-Eingabe und Titelleiste, Titelleisten in scrollbaren Einstellungen und nativen Markdown-Vorschauen sowie Menüs mit lokalem Hintergrund. Webinhalte, andere Einstellungen und Menüs ohne Quelle bleiben deckend. Radius und Dichte: Chat-Feintuning. Unter Android 12 bleibt alles deckend.</string>    <string name="runtime_limits_compact_tail">Auto-Kompaktierung: Token-Untergrenze</string>
-    <string name="runtime_limits_compact_tail_desc">Die Auto-Kompaktierung kürzt nie unter so viele Tail-Token — die neueste Unterhaltung bleibt wörtlich erhalten. Standard 8000.</string>
+    <string name="runtime_limits_compact_tail_desc">Die Auto-Kompaktierung kürzt nie unter so viele Tail-Token — die neueste Unterhaltung bleibt wörtlich erhalten. Standard 8000. Wird auch bei einigen manuellen Kompaktierungs-Ausweichpfaden verwendet.</string>
     <string name="runtime_limits_compact_interval">Auto-Kompaktierung: Intervall (Min.)</string>
     <string name="runtime_limits_compact_interval_desc">Mindestabstand in Minuten zwischen Auto-Kompaktierungen derselben Unterhaltung. Standard 5.</string>
     <string name="runtime_limits_compact_model">Kompaktionsmodell</string>
@@ -1787,4 +1787,29 @@
     <string name="runtime_limits_seconds_value">%1$d s</string>
     <string name="model_service_not_accepted">Der lokale Modelldienst hat die Annahme innerhalb von %1$d Sekunden nicht bestätigt. Anfrage gestoppt; bitte manuell erneut versuchen.</string>
     <string name="usage_source_memory_maintenance">Speicherwartung</string>
+
+    <!-- Context policy, recoverable pause and recorded model interactions. -->
+    <string name="runtime_auto_context_offload">Große Ergebnisse automatisch auslagern</string>
+    <string name="runtime_auto_context_offload_desc">Ältere Werkzeugergebnisse und Bilder in Dateien speichern und in Modellanfragen durch Dateiverweise ersetzen.</string>
+    <string name="runtime_auto_compact">Kontext automatisch zusammenfassen</string>
+    <string name="runtime_auto_compact_desc">Automatische Zusammenfassungen vor dem Senden, während Aufgaben und bei Kapazitätsengpässen erlauben.</string>
+    <string name="runtime_auto_context_trim">Alten Kontext automatisch kürzen</string>
+    <string name="runtime_auto_context_trim_desc">Bei Platzbedarf ältere Runden aus späteren Modellanfragen entfernen.</string>
+    <string name="runtime_context_management_desc">Nach dem Ausschalten werden neue automatische Vorgänge dieser Art übersprungen. Passt die Anfrage weiterhin nicht, wird der Fortschritt gespeichert und die Aufgabe bis zur ausdrücklichen Fortsetzung pausiert. Vorhandene Dateiverweise, Zusammenfassungen und gekürzter Arbeitskontext werden nicht automatisch wiederhergestellt.</string>
+    <string name="runtime_context_tool_limits_desc">Grenzen für Werkzeugausgaben, Dateiseiten sowie Bildgröße und Kodierung gelten weiterhin bei der Erzeugung. Sie sind unabhängig von automatischen Änderungen am vorhandenen Verlauf.</string>
+    <string name="runtime_limits_section_memory">Gedächtnis</string>
+    <string name="context_management_settings">Kontexteinstellungen</string>
+    <string name="token_usage_rounds_description">Vom Client erfasste Modellinteraktionen dieser Sitzung. Werkzeugstapel, Text- und Denkblöcke erhöhen den Wert nicht; interne Wiederholungen und Ausweichmodelle bleiben in derselben Runde. Kein Abrechnungsnachweis.</string>
+    <string name="token_usage_rounds_legacy">Verläufe älterer Versionen wurden nicht erfasst. Angezeigt werden nur neu erfasste Interaktionen.</string>
+    <string name="token_usage_rounds_incomplete">Der Interaktionsverlauf ist unvollständig. Der Wert enthält nur erfasste Interaktionen.</string>
+    <string name="context_pause_title">Kontextkapazität erreicht – Aufgabe pausiert</string>
+    <string name="context_pause_message">Die erlaubten Methoden konnten nicht genug Platz schaffen. Der Fortschritt wurde gespeichert. Manuell zusammenfassen, ein Modell mit größerem Fenster wählen oder die Kontexteinstellungen anpassen, dann fortsetzen.</string>
+    <string name="context_pause_image_message">Die Anfrage überschreitet das Bilddatenbudget. Der Fortschritt wurde gespeichert. Vor dem Fortsetzen manuell zusammenfassen, Kontexteinstellungen anpassen oder Bilder entfernen.</string>
+    <string name="context_pause_waiting_compact_message">Eine Zusammenfassung läuft noch. Der Fortschritt wurde gespeichert. Nach ihrem Abschluss ausdrücklich fortsetzen.</string>
+    <string name="context_pause_resume">Nach Behebung fortsetzen</string>
+    <string name="context_pause_manual_compact">Manuell zusammenfassen</string>
+    <string name="context_pause_switch_model">Modell wechseln</string>
+    <string name="context_pause_compact_unsupported">Das aktuelle Modell kann diese Unterhaltung nicht zusammenfassen. Ein geeignetes Modell wählen oder die Kontexteinstellungen anpassen.</string>
+    <string name="scheduled_state_paused">Pausiert; Benutzereingriff erforderlich</string>
+    <string name="context_pause_pending_send_message">Der ausstehende Inhalt wurde gespeichert, aber die Vorbereitung der Anfrage wurde unterbrochen. Modell und Kontexteinstellungen prüfen, dann fortsetzen.</string>
 </resources>

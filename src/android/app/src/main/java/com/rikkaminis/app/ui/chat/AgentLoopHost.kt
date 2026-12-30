@@ -29,6 +29,19 @@ import kotlinx.coroutines.flow.Flow
  * Anything NOT here stays on the VM — the engine cannot reach it by design.
  */
 internal interface AgentLoopHost {
+    val contextManagementPolicy: ContextManagementPolicy get() = ContextManagementPolicy.current()
+    val isContextCompacting: Boolean get() = false
+    suspend fun awaitContextCompaction(): Boolean = true
+    val pendingContextLogicalRoundId: String? get() = null
+    val pendingContextContinuationTail: String? get() = null
+    /** A previously reported window belongs only to its original provider route. */
+    val pendingProviderWindow: Pair<String, Int>? get() = null
+    suspend fun pauseForContext(descriptor: ContextPauseDescriptor) {}
+    suspend fun onContextRequestReady() {}
+    suspend fun recordModelDispatch(logicalRoundId: String, attemptId: String, runId: String, modelId: String) {}
+    fun publishContextPausedAssistant(assistantId: String, text: String, blocks: List<AssistantBlock>) {
+        updateAssistantMessage(assistantId, text, false, blocks)
+    }
     // ── identity & session ────────────────────────────────────────────────
     val activeSessionId: String
 
@@ -47,6 +60,8 @@ internal interface AgentLoopHost {
     fun sanitizeAgentHistory()
     fun effectiveContextWindowTokens(): Int?
     fun effectiveAgentHistory(): List<LLMMessage>
+    /** Final privacy/replay projection, before measuring the actual request. */
+    fun projectMessagesForModel(messages: List<LLMMessage>): List<LLMMessage> = messages
     fun applyRequestImageBudget(messages: List<LLMMessage>): List<LLMMessage>
     fun checkContextBeforeSend(): Boolean
     /**
@@ -76,6 +91,14 @@ internal interface AgentLoopHost {
      */
     fun offloadContextIfNeeded(contextWindow: Int, lastContextTokens: Int, force: Boolean = false): Int?
     fun trimContextHistoryWindow(contextWindow: Int, lastContextTokens: Int)
+    fun trimContextHistoryResult(contextWindow: Int, lastContextTokens: Int): HistoryActionResult {
+        if (!contextManagementPolicy.trim) return HistoryActionResult.Disabled
+        if (isContextCompacting) return HistoryActionResult.InFlight
+        val before = agentHistory.toList()
+        trimContextHistoryWindow(contextWindow, lastContextTokens)
+        return if (before == agentHistory) HistoryActionResult.Unchanged
+            else HistoryActionResult.Changed((before.size - agentHistory.size).coerceAtLeast(0))
+    }
     /**
      * [T-auto-compact-in-loop] Turn-boundary automatic summarization: before
      * the loop falls back to the hard [trimContextHistoryWindow] (which drops

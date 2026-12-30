@@ -29,6 +29,8 @@ data class ScheduledTask(
     val lastRunDate: String? = null,
     /** "ok" | "error" | "timeout" | "cancelled" — outcome of the last settled run. */
     val lastResult: String? = null,
+    /** Last paused run identity survives releasing the running marker. */
+    val lastPausedSessionId: String? = null,
     val failStreak: Int = 0,
     val suspendedByFuse: Boolean = false,
 ) {
@@ -41,6 +43,7 @@ data class ScheduledTask(
         const val RESULT_ERROR = "error"
         const val RESULT_TIMEOUT = "timeout"
         const val RESULT_CANCELLED = "cancelled"
+        const val RESULT_PAUSED = "paused"
     }
 }
 
@@ -154,6 +157,7 @@ object ScheduledTasksCodec {
                 maxEstimatedTokens = budget.optLong("maxEstimatedTokens", 0L).takeIf { it > 0 } ?: ScheduledTask.DEFAULT_MAX_TOKENS,
                 lastRunDate = optNullableString(o, "lastRunDate"),
                 lastResult = optNullableString(o, "lastResult"),
+                lastPausedSessionId = optNullableString(o, "lastPausedSessionId"),
                 failStreak = o.optInt("failStreak", 0).coerceAtLeast(0),
                 suspendedByFuse = o.optBoolean("suspendedByFuse", false),
             )
@@ -204,6 +208,7 @@ object ScheduledTasksCodec {
                     )
                     t.lastRunDate?.let { put("lastRunDate", it) }
                     t.lastResult?.let { put("lastResult", it) }
+                    t.lastPausedSessionId?.let { put("lastPausedSessionId", it) }
                     put("failStreak", t.failStreak)
                     put("suspendedByFuse", t.suspendedByFuse)
                 },

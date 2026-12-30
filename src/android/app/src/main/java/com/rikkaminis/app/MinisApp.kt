@@ -585,6 +585,7 @@ class MinisApp : Application(), ImageLoaderFactory {
         chatRepository = ChatRepository(
             database.chatDao(),
             com.rikkaminis.app.data.storage.SessionFileStore(this),
+            execution = com.rikkaminis.app.data.repository.ChatExecutionRepository(database.chatExecutionDao()),
             // [fix/da1021-A] Cross-db session cleanup: a deleted session's
             // skill/mcp overrides (skill_session_overrides /
             // mcp_session_overrides) leaked into later sessions reusing the
@@ -1058,7 +1059,9 @@ class MinisApp : Application(), ImageLoaderFactory {
             isAppForeground = ::isAppForeground,
         )
         SessionActivityTracker.setCompletionListener { sessionId, outcome ->
-            if (outcome != com.rikkaminis.app.service.SessionRunOutcome.CANCELLED) {
+            if (outcome == com.rikkaminis.app.service.SessionRunOutcome.SUCCESS ||
+                outcome == com.rikkaminis.app.service.SessionRunOutcome.ERROR
+            ) {
                 backgroundTaskNotifier.notifyTaskCompleted(
                     sessionId,
                     outcome == com.rikkaminis.app.service.SessionRunOutcome.ERROR,

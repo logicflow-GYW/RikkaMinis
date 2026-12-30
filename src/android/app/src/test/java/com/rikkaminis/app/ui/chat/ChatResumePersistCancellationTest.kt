@@ -95,7 +95,9 @@ class ChatResumePersistCancellationTest {
     @Test
     fun `the resume reminder uses the non-swallowing helper before touching history`() {
         val src = codeOnly(readRepoFile(ViewModelPath))
-        val block = memberBody(src, "if (agentHistory.lastOrNull()?.role == LLMMessage.Role.ASSISTANT)")
+        // A context-specific resume preserves history without inserting Continue.
+        // Ordinary resume still uses the same cancellation-safe reminder write.
+        val block = memberBody(src, "if (contextPauseAtResume == null && agentHistory.lastOrNull()?.role == LLMMessage.Role.ASSISTANT)")
         assertTrue(
             "the reminder persist must go through attemptUnlessCancelled:\n$block",
             block.contains("attemptUnlessCancelled("),

@@ -171,8 +171,8 @@
     <string name="token_usage_section_cache">キャッシュ（セッション合計）</string>
     <string name="token_usage_cache_read">キャッシュ読み取り</string>
     <string name="token_usage_cache_write">キャッシュ書き込み</string>
-    <string name="token_usage_section_agent_loop">エージェントループ</string>
-    <string name="token_usage_total_loops">合計ループ数</string>
+    <string name="token_usage_section_agent_loop">エージェント実行統計（会話累計）</string>
+    <string name="token_usage_total_loops">モデルとのやり取りの回数</string>
     <string name="common_on">オン</string>
     <string name="common_off">オフ</string>
     <string name="common_yes">はい</string>
@@ -1545,10 +1545,10 @@
     <string name="chat_tuning_glass_tint">ガラスの濃さ</string>
     <string name="chat_tuning_glass_tint_desc">背景色でぼかしを覆う程度。入力欄は 0% がぼかしのみ、100% が不透明。上部バーとメニューは文字を読みやすくするため 25 ポイント加算します。</string>
     <string name="chat_tuning_glass_footer">「設定 → 外観」ページの「すりガラス」セクションにあるスイッチで切り替えます。オフの間はぼかしと色合いの設定は反映されません。</string>    <!-- [feat/chat-tuning-panel-b] 実行時リミット — コンテキスト/メモリ・メディア/ツール予算セクション。 -->
-    <string name="appearance_glass_title">フローティング面のすりガラス</string>    <string name="runtime_limits_section_context">コンテキストとメモリ</string>
+    <string name="appearance_glass_title">フローティング面のすりガラス</string>    <string name="runtime_limits_section_context">コンテキスト管理</string>
     <string name="appearance_section_glass">すりガラス</string>
     <string name="appearance_glass_footer">チャットの入力欄と上部バー、スクロール可能な設定画面とネイティブ Markdown プレビューの上部バー、同じ画面の背景ソースがあるメニューに適用。Web コンテンツ、その他の設定画面、ソースのないメニューは不透明です。半径と濃さは「チャット調整」にあります。Android 12 未満はすべて不透明です。</string>    <string name="runtime_limits_compact_tail">自動圧縮の末尾トークン下限</string>
-    <string name="runtime_limits_compact_tail_desc">自動圧縮はこの数の末尾トークンを下回って切り詰めません — 直近の会話はそのまま残ります。既定 8000。</string>
+    <string name="runtime_limits_compact_tail_desc">自動圧縮はこの数の末尾トークンを下回って切り詰めません — 直近の会話はそのまま残ります。既定 8000。 一部の手動圧縮の代替処理でも使用します。</string>
     <string name="runtime_limits_compact_interval">自動圧縮の間隔（分）</string>
     <string name="runtime_limits_compact_interval_desc">同じ会話で自動圧縮を繰り返す最小間隔（分）。既定 5。</string>
     <string name="runtime_limits_compact_model">圧縮モデル</string>
@@ -1785,4 +1785,29 @@
     <string name="runtime_limits_seconds_value">%1$d 秒</string>
     <string name="model_service_not_accepted">端末のモデルサービスが %1$d 秒以内に受付を確認しませんでした。リクエストを停止しました。手動で再試行してください。</string>
     <string name="usage_source_memory_maintenance">記憶メンテナンス</string>
+
+    <!-- Context policy, recoverable pause and recorded model interactions. -->
+    <string name="runtime_auto_context_offload">大きな結果を自動退避</string>
+    <string name="runtime_auto_context_offload_desc">古いツール結果や画像をファイルに保存し、モデルへのリクエストではファイル参照に置き換えます。</string>
+    <string name="runtime_auto_compact">コンテキストを自動要約</string>
+    <string name="runtime_auto_compact_desc">送信前、タスク実行中、容量回復時の自動要約を許可します。</string>
+    <string name="runtime_auto_context_trim">古いコンテキストを自動削減</string>
+    <string name="runtime_auto_context_trim_desc">空き容量が必要な場合、以後のモデルリクエストから古いラウンドを除外します。</string>
+    <string name="runtime_context_management_desc">オフにした方法は以後の自動整理で使われません。それでもリクエストが収まらない場合、進捗を保存して一時停止し、対処後の明示的な再開を待ちます。既存のファイル参照、要約、削減済みの作業コンテキストは自動では元に戻りません。</string>
+    <string name="runtime_context_tool_limits_desc">ツール結果の出力取得上限、ファイルのページ分割、画像の寸法やエンコード制限は引き続き適用されます。既存の履歴を自動整理する設定とは独立しています。</string>
+    <string name="runtime_limits_section_memory">メモリ</string>
+    <string name="context_management_settings">コンテキスト設定</string>
+    <string name="token_usage_rounds_description">この会話でクライアントが記録したモデルとのやり取り。ツールの一括呼び出し、テキストや思考ブロックで回数は増えません。同一ラウンド内の再試行や代替モデルへの切り替えは重複計上しません。請求記録ではありません。</string>
+    <string name="token_usage_rounds_legacy">旧バージョンの履歴は記録されていません。新たに記録したやり取りのみ表示します。</string>
+    <string name="token_usage_rounds_incomplete">やり取りの履歴は不完全です。記録済みのやり取りのみ表示します。</string>
+    <string name="context_pause_title">コンテキスト容量不足のため一時停止中</string>
+    <string name="context_pause_message">許可された整理方法では十分な空きを確保できませんでした。進捗は保存済みです。手動で要約する、より大きなウィンドウのモデルに切り替える、またはコンテキスト設定を変更してから再開してください。</string>
+    <string name="context_pause_image_message">リクエストが画像のバイト数上限を超えています。進捗は保存済みです。手動要約、コンテキスト設定の変更、または画像の削除後に再開してください。</string>
+    <string name="context_pause_waiting_compact_message">要約がまだ進行中です。進捗は保存済みです。完了を待ち、明示的に再開してください。</string>
+    <string name="context_pause_resume">対処後に再開</string>
+    <string name="context_pause_manual_compact">手動で要約</string>
+    <string name="context_pause_switch_model">モデルを切り替え</string>
+    <string name="context_pause_compact_unsupported">現在のモデルはこの会話を要約できません。要約に対応したモデルに切り替えるか、コンテキスト設定を変更してください。</string>
+    <string name="scheduled_state_paused">一時停止中・操作が必要です</string>
+    <string name="context_pause_pending_send_message">送信待ちの内容は保存されましたが、リクエストの準備が中断されました。現在のモデルとコンテキスト設定を確認してから再開してください。</string>
 </resources>

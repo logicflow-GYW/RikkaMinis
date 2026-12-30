@@ -1,0 +1,459 @@
+package com.rikkaminis.app.ui.chat
+
+import android.net.Uri
+import com.rikkaminis.app.data.AgentRuntimeLimitsPrefs
+import com.rikkaminis.app.data.db.ContextPauseEntity
+import com.rikkaminis.app.data.db.DurableQueuedInputEntity
+import com.rikkaminis.app.data.model.AgentContentPart
+import com.rikkaminis.app.data.model.LLMMessage
+import com.rikkaminis.app.provider.LLMProvider
+import com.rikkaminis.app.service.SessionActivityTracker
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.security.MessageDigest
+
+/** Deterministic across deserialization, including image bytes and tool argument objects. */
+internal fun contextProjectionFingerprint(
+    history: List<LLMMessage>,
+    model: String,
+    window: Int?,
+    policy: List<Boolean>,
+    summary: String?,
+    systemPrompt: String?,
+    toolSchemas: List<String>,
+): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    fun value(text: String?) {
+        val bytes = text.orEmpty().toByteArray(Charsets.UTF_8)
+        digest.update(bytes.size.toString().toByteArray())
+        digest.update(0)
+        digest.update(bytes)
+    }
+    value(model); value(window.toString()); value(policy.joinToString()); value(summary); value(systemPrompt)
+    toolSchemas.forEach(::value)
+    history.forEach { message ->
+        value(message.role.value); value(message.dbMessageId); value(message.content); value(message.reasoningContent)
+        message.imageParts.forEach { image -> value(image.mimeType); digest.update(image.data) }
+        message.audioParts.forEach { audio -> value(audio.format); value(audio.base64Data) }
+        message.contentParts.forEach { part ->
+            when (part) {
+                is AgentContentPart.Text -> { value("text"); value(part.text) }
+                is AgentContentPart.ToolUse -> { value("tool_use"); value(part.id); value(part.name); value(canonicalContextJson(part.input)) }
+                is AgentContentPart.ToolResult -> {
+                    value("tool_result"); value(part.id); value(part.name); value(part.content); value(part.isError.toString())
+                    value(part.imageMimeType); part.imageData?.let(digest::update)
+                }
+                is AgentContentPart.ImageData -> { value("image"); value(part.mimeType); digest.update(part.data) }
+            }
+        }
+    }
+    return digest.digest().joinToString("") { "%02x".format(it) }
+}
+
+private fun canonicalContextJson(value: Any?): String = when (value) {
+    is JSONObject -> value.keys().asSequence().toList().sorted().joinToString(prefix = "{", postfix = "}") {
+        JSONObject.quote(it) + ":" + canonicalContextJson(value.opt(it))
+    }
+    is JSONArray -> (0 until value.length()).joinToString(prefix = "[", postfix = "]") { canonicalContextJson(value.opt(it)) }
+    is String -> JSONObject.quote(value)
+    null, JSONObject.NULL -> "null"
+    else -> value.toString()
+}
+
+/** Same model id can have different capacities on different accounts or gateways.
+ * Keep the route digest separate so changing a user budget preserves a known
+ * provider ceiling. Neither the URL nor its query parameters enter Room. */
+internal fun LLMProvider.contextWindowScope(): String {
+    val instance = instanceContext
+    val route = listOf(
+        instance?.id, instance?.providerType?.name ?: name, instance?.customBaseURL?.trimEnd('/'),
+        instance?.appendV1Suffix, instance?.useResponsesAPI, instance?.azureMode, requestScope, model.id,
+    )
+    return contextDigest(route.joinToString("\u0000").toByteArray(Charsets.UTF_8))
+}
+
+/** Old unscoped fingerprints and missing projections require a fresh check. */
+internal fun ContextPauseEntity.scopedProviderWindow(): Pair<String, Int>? {
+    val limit = providerWindowTokens ?: return null
+    val scope = conditionFingerprint.substringBefore(':', missingDelimiterValue = "")
+    return if (scope.isEmpty()) null else scope to limit
+}
+
+internal fun ChatViewModel.contextConditionFingerprint(
+    providerScope: String = currentProvider?.contextWindowScope().orEmpty(),
+): String = providerScope + ":" + contextProjectionFingerprint(
+    history = redactToolHistoryForModel(effectiveAgentHistory()),
+    model = "${liveEffectiveModel()}:${_activeEntryId.value}",
+    window = effectiveContextWindowTokens(),
+    policy = listOf(AgentRuntimeLimitsPrefs.autoContextOffloadEnabled(), AgentRuntimeLimitsPrefs.autoCompactEnabled(), AgentRuntimeLimitsPrefs.autoContextTrimEnabled(), _isCompacting.value || compactJob?.isActive == true),
+    summary = _compactSummary.value,
+    systemPrompt = systemPromptForSession(),
+    toolSchemas = agentTools.map { canonicalContextJson(it.toOpenAIJson()) } + listOf(
+        com.rikkaminis.app.provider.ImageBudget.requestMaxBytes().toString(),
+        AgentRuntimeLimitsPrefs.autoCompactMinTailTokens().toString(),
+        AgentRuntimeLimitsPrefs.autoCompactMinIntervalMin().toString(),
+        effectiveThinkingLevel.name,
+        currentProvider?.let { dynamicMaxTokens(it) }.toString(),
+        // A cooldown changes eligibility only at this boundary, not on every
+        // clock tick. Repeated Resume while it remains closed stays read-only.
+        (lastAutoCompactAtMs <= 0 ||
+            System.currentTimeMillis() - lastAutoCompactAtMs >= AgentRuntimeLimitsPrefs.autoCompactMinIntervalMin() * 60_000L).toString(),
+    ),
+)
+
+/** Called only after the engine's complete tool batch and transcript barriers. */
+internal suspend fun ChatViewModel.pauseForContext(descriptor: ContextPauseDescriptor) {
+    val sid = activeSessionId
+    val ownerToken = streamingClaimToken
+    val ownerEpoch = streamingClaimEpoch
+    val previousPause = _contextPause.value ?: pendingContextSend
+    val execution = requireNotNull(chatRepository.execution) { "Context pause storage is unavailable" }
+    var pause = ContextPauseEntity(
+        sessionId = sid,
+        reason = descriptor.reason,
+        runId = descriptor.runId,
+        logicalRoundId = descriptor.logicalRoundId,
+        historyAnchor = agentHistory.lastOrNull { !it.dbMessageId.isNullOrBlank() }?.dbMessageId.orEmpty(),
+        conditionFingerprint = contextConditionFingerprint(descriptor.providerScope),
+        modelId = descriptor.modelId,
+        inputTokens = descriptor.inputTokens.coerceIn(0, Int.MAX_VALUE.toLong()).toInt(),
+        windowTokens = descriptor.windowTokens,
+        outputFloor = descriptor.outputFloor,
+        continuationTail = descriptor.continuationTail,
+        providerWindowTokens = descriptor.providerWindowTokens,
+    )
+    // Cover inputs accepted after the first queue snapshot but before the
+    // saved pause is published. They must schedule their own durable save,
+    // just as inputs arriving during first-send preparation already do.
+    // Preserve any existing preparing record so Stop still owns its cleanup.
+    val savingPause = pause
+    var installedSavingPause = false
+    try {
+        withContext(Dispatchers.Main.immediate) {
+            synchronized(_isStreaming) {
+                if (streamingClaimToken !== ownerToken || streamingClaimEpoch != ownerEpoch || !_isStreaming.value) {
+                    throw CancellationException("Context pause belongs to a stopped run")
+                }
+                if (pendingContextSend == null) {
+                    pendingContextSend = savingPause
+                    installedSavingPause = true
+                }
+            }
+        }
+        persistContextQueuedInputs()
+        // Do not advertise saved progress until Room commits. A thrown save
+        // error follows the run's real persistence-failure path.
+        saveContextWorkingHistory(pause)
+        pause = pause.copy(conditionFingerprint = contextConditionFingerprint(descriptor.providerScope))
+        currentCoroutineContext().ensureActive()
+        execution.savePause(pause)
+        withContext(Dispatchers.Main.immediate) {
+            synchronized(_isStreaming) {
+                if (streamingClaimToken !== ownerToken || streamingClaimEpoch != ownerEpoch || !_isStreaming.value) {
+                    throw CancellationException("Context pause belongs to a stopped run")
+                }
+                flushAllStreamingDeltas()
+                resetAwaitingResponseSince()
+                resetQueueWaitingAhead()
+                _contextPause.value = pause
+                if (pendingContextSend === savingPause ||
+                    (previousPause != null && pendingContextSend === previousPause)
+                ) {
+                    pendingContextSend = null
+                }
+                _canResume.value = true
+                _error.value = null
+                _fallbackContinue.value = _fallbackContinue.value.clear()
+                SessionActivityTracker.markContextPaused(sid)
+            }
+        }
+        if (previousPause != null && (previousPause.runId != pause.runId || previousPause.logicalRoundId != pause.logicalRoundId)) {
+            contextWorkingOperationDirectory(previousPause).deleteRecursively()
+        }
+    } catch (cancelled: CancellationException) {
+        // A Stop racing Room's commit must not resurrect a paused task on restart.
+        withContext(NonCancellable) {
+            execution.clearPauseIfOwned(sid, pause.runId, pause.logicalRoundId)
+            contextWorkingOperationDirectory(pause).deleteRecursively()
+        }
+        throw cancelled
+    } finally {
+        if (installedSavingPause) withContext(NonCancellable + Dispatchers.Main.immediate) {
+            // Save failure, Stop, or a newer run must not leave this temporary
+            // flag behind or let its cleanup erase someone else's pending send.
+            if (pendingContextSend === savingPause) pendingContextSend = null
+        }
+    }
+}
+
+internal suspend fun ChatViewModel.onContextRequestReady() {
+    val pause = _contextPause.value ?: pendingContextSend ?: return
+    requireNotNull(chatRepository.execution).clearPauseIfOwned(pause.sessionId, pause.runId, pause.logicalRoundId)
+    // Another run may already have staged a newer snapshot in this session.
+    contextWorkingOperationDirectory(pause).deleteRecursively()
+    withContext(Dispatchers.Main.immediate) {
+        if (_contextPause.value == pause) {
+            _contextPause.value = null
+            _canResume.value = false
+        }
+        if (pendingContextSend === pause) pendingContextSend = null
+    }
+}
+
+/** Copy temporary picker grants before a capacity pause can outlive the process. */
+internal suspend fun ChatViewModel.persistContextQueuedInputs() = contextQueuePersistenceMutex.withLock {
+    val sid = activeSessionId
+    val execution = requireNotNull(chatRepository.execution) { "Queued input storage is unavailable" }
+    val existing = execution.queued(sid).associateBy { it.id }
+    var sequence = existing.values.maxOfOrNull { it.createdAt } ?: 0L
+    val snapshot = _promptQueue.value
+    val durable = snapshot.map { prompt ->
+        if (prompt.id in existing) return@map prompt
+        val directory = File(context.filesDir, "minis-sessions/$sid/attachments/pending").apply { mkdirs() }
+        val attachments = prompt.attachments.map { attachment ->
+            val destination = File(directory, java.util.UUID.nameUUIDFromBytes((prompt.id + attachment.id).toByteArray()).toString())
+            if (!destination.isFile) {
+                val temporary = File(directory, "${destination.name}.tmp")
+                try {
+                    // Stream directly to disk with a fixed-size copy buffer.
+                    // Documents keep their existing streaming size semantics.
+                    context.contentResolver.openInputStream(attachment.uri)?.use { input ->
+                        temporary.outputStream().use { output ->
+                            input.copyTo(output, bufferSize = 8 * 1024)
+                            output.fd.sync()
+                        }
+                    } ?: error("Cannot save attachment ${attachment.fileName}")
+                    check(temporary.renameTo(destination)) { "Cannot commit attachment ${attachment.fileName}" }
+                } finally { temporary.delete() }
+            }
+            attachment.copy(uri = Uri.fromFile(destination))
+        }
+        val saved = prompt.copy(attachments = attachments)
+        sequence = maxOf(System.currentTimeMillis(), sequence + 1)
+        execution.saveQueued(DurableQueuedInputEntity(sid, saved.id, encodeContextQueuedInput(saved), sequence))
+        saved
+    }
+    withContext(Dispatchers.Main.immediate) {
+        val byId = durable.associateBy { it.id }
+        _promptQueue.value = _promptQueue.value.map { byId[it.id] ?: it }
+    }
+    // Withdrawal/consumption can occur while attachment copies suspend. Do not
+    // resurrect those entries through a late durable write.
+    val liveIds = _promptQueue.value.mapTo(hashSetOf()) { it.id }
+    val removed = durable.map { it.id }.filterNot { it in liveIds }
+    if (removed.isNotEmpty()) execution.deleteQueued(sid, removed)
+}
+
+internal suspend fun ChatViewModel.deleteContextQueuedInputs(sessionId: String, ids: List<String>) =
+    contextQueuePersistenceMutex.withLock { chatRepository.execution?.deleteQueued(sessionId, ids) }
+
+private fun encodeContextQueuedInput(prompt: QueuedPrompt): String = JSONObject().apply {
+    put("text", prompt.text)
+    put("attachments", JSONArray().apply {
+        prompt.attachments.forEach { attachment -> put(JSONObject().apply {
+            put("id", attachment.id); put("fileName", attachment.fileName); put("uri", attachment.uri.toString())
+            put("mimeType", attachment.mimeType); put("kind", attachment.kind.name)
+        }) }
+    })
+}.toString()
+
+internal suspend fun ChatViewModel.restoreContextQueuedInputs() {
+    val execution = chatRepository.execution ?: return
+    val rows = execution.queued(activeSessionId)
+    val restored = rows.mapNotNull { row ->
+        if (chatRepository.dao.sessionIdOf("queued-user:${activeSessionId}:${row.id}") == activeSessionId) {
+            execution.deleteQueued(activeSessionId, listOf(row.id))
+            return@mapNotNull null
+        }
+        val json = JSONObject(row.payloadJson)
+        val array = json.optJSONArray("attachments") ?: JSONArray()
+        val attachments = (0 until array.length()).map { index ->
+            val item = array.getJSONObject(index)
+            InputAttachment(item.getString("id"), item.getString("fileName"), Uri.parse(item.getString("uri")), item.getString("mimeType"),
+                if (item.optString("kind") == "IMAGE") InputAttachment.Kind.IMAGE else InputAttachment.Kind.DOCUMENT)
+        }
+        QueuedPrompt(row.id, json.optString("text"), attachments)
+    }
+    val present = _promptQueue.value.mapTo(mutableSetOf()) { it.id }
+    _promptQueue.value = _promptQueue.value + restored.filterNot { it.id in present }
+}
+
+/** Explicit transcript rewrites terminate the old suspended logical interaction. */
+internal suspend fun ChatViewModel.clearContextPauseForHistoryRewrite() {
+    val pause = _contextPause.value ?: return
+    requireNotNull(chatRepository.execution).clearPauseIfOwned(pause.sessionId, pause.runId, pause.logicalRoundId)
+    contextWorkingOperationDirectory(pause).deleteRecursively()
+    withContext(Dispatchers.Main.immediate) {
+        if (_contextPause.value == pause) {
+            _contextPause.value = null
+            _canResume.value = false
+        }
+        if (pendingContextSend === pause) pendingContextSend = null
+    }
+}
+
+private fun contextDigest(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256")
+    .digest(bytes).joinToString("") { "%02x".format(it) }
+
+private fun contextTranscriptFingerprint(rows: List<com.rikkaminis.app.data.db.MessageEntity>): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    // Summary notices/dividers do not change the model's saved transcript.
+    // A manual summary may finish after a pause and append such a system row.
+    rows.filter { it.role != "system" }.forEach { row ->
+        listOf(row.id, row.sortOrder.toString(), row.role, row.partsJson, row.reasoningContent.orEmpty()).forEach { value ->
+            val bytes = value.toByteArray(Charsets.UTF_8)
+            digest.update(bytes.size.toString().toByteArray()); digest.update(0); digest.update(bytes)
+        }
+    }
+    return digest.digest().joinToString("") { "%02x".format(it) }
+}
+
+/** Rebuild request-only continuation intent from the current durable transcript,
+ * never from a missing/corrupt snapshot or a possibly edited old tail. An empty
+ * assistant tail is meaningful for thinking-only output. */
+internal fun contextContinuationTailAfterProjectionLoss(history: List<LLMMessage>): String? =
+    history.lastOrNull()?.takeIf { it.role == LLMMessage.Role.ASSISTANT }?.let { last ->
+        last.content.ifEmpty {
+            last.contentParts.filterIsInstance<AgentContentPart.Text>().joinToString("") { it.text }
+        }.takeLast(80)
+    }
+
+internal fun ChatViewModel.contextWorkingDirectory(sessionId: String = activeSessionId): File =
+    File(context.filesDir, "minis-sessions/$sessionId/context-pauses")
+
+private fun ChatViewModel.contextWorkingOperationDirectory(pause: ContextPauseEntity): File =
+    File(contextWorkingDirectory(pause.sessionId), contextDigest((pause.runId + ":" + pause.logicalRoundId).toByteArray()))
+
+private fun ChatViewModel.contextWorkingFile(pause: ContextPauseEntity): File =
+    File(contextWorkingOperationDirectory(pause), "history")
+
+internal fun ChatViewModel.discardContextWorkingHistory(pause: ContextPauseEntity) {
+    contextWorkingOperationDirectory(pause).deleteRecursively()
+}
+
+internal suspend fun ChatViewModel.saveContextWorkingHistory(pause: ContextPauseEntity) {
+    val directory = contextWorkingOperationDirectory(pause).apply { check(mkdirs() || isDirectory) }
+    val snapshot = ContextWorkingHistory(pause.runId, pause.logicalRoundId,
+        contextTranscriptFingerprint(chatRepository.loadMessages(pause.sessionId)), agentHistory.toList())
+    val imageKeys = java.util.IdentityHashMap<ByteArray, String>()
+    val imageReference: (ByteArray) -> String = { bytes ->
+        imageKeys[bytes] ?: contextDigest(bytes).also { key ->
+            val file = File(directory, "image-$key")
+            if (!file.isFile) {
+                val atomic = android.util.AtomicFile(file)
+                val stream = atomic.startWrite()
+                try { stream.write(bytes); atomic.finishWrite(stream) }
+                catch (failure: Throwable) { atomic.failWrite(stream); throw failure }
+            }
+            imageKeys[bytes] = key
+        }
+    }
+    val atomic = android.util.AtomicFile(contextWorkingFile(pause))
+    val stream = atomic.startWrite()
+    try {
+        ContextWorkingHistoryCodec.write(stream, snapshot, imageReference)
+        atomic.finishWrite(stream)
+    } catch (failure: Throwable) {
+        atomic.failWrite(stream)
+        throw failure
+    }
+}
+
+/** Apply only to the exact saved transcript. Edits/imports trigger a fresh check. */
+internal suspend fun ChatViewModel.restoreContextWorkingHistory(
+    pause: ContextPauseEntity,
+    rows: List<com.rikkaminis.app.data.db.MessageEntity>,
+) {
+    val file = contextWorkingFile(pause)
+    if (!file.isFile) {
+        // Imported/old partial state cannot claim an unchanged safe projection.
+        val recheck = pause.copy(conditionFingerprint = "",
+            continuationTail = contextContinuationTailAfterProjectionLoss(agentHistory))
+        if (recheck != pause) {
+            chatRepository.execution?.savePause(recheck)
+            _contextPause.value = recheck
+        }
+        return
+    }
+    try {
+        val originals = agentHistory.toList()
+        val images = HashMap<String, ByteArray>()
+        originals.forEach { message ->
+            message.imageParts.forEach { images[contextDigest(it.data)] = it.data }
+            message.contentParts.forEach { part ->
+                val bytes = when (part) {
+                    is AgentContentPart.ImageData -> part.data
+                    is AgentContentPart.ToolResult -> part.imageData
+                    else -> null
+                }
+                if (bytes != null) images[contextDigest(bytes)] = bytes
+            }
+        }
+        val restored = android.util.AtomicFile(file).openRead().use { input ->
+            ContextWorkingHistoryCodec.read(input, originals) { key ->
+                require(key.matches(Regex("[0-9a-f]{64}")))
+                images[key] ?: File(contextWorkingOperationDirectory(pause), "image-$key").readBytes().also { bytes ->
+                    require(contextDigest(bytes) == key) { "Saved context image failed integrity check" }
+                    images[key] = bytes
+                }
+            }
+        }
+        require(restored.runId == pause.runId && restored.logicalRoundId == pause.logicalRoundId)
+        require(restored.transcriptFingerprint == contextTranscriptFingerprint(rows)) { "Saved transcript changed" }
+        val knownIds = rows.mapTo(hashSetOf()) { it.id }
+        require(restored.history.all { it.dbMessageId == null || it.dbMessageId in knownIds })
+        agentHistory.clear()
+        agentHistory.addAll(restored.history)
+    } catch (failure: Exception) {
+        if (failure is kotlinx.coroutines.CancellationException) throw failure
+        com.rikkaminis.app.logging.AppLogger.warning(ChatViewModel.TAG, "Saved context requires a fresh projection: ${failure.javaClass.simpleName}")
+        val recheck = pause.copy(conditionFingerprint = "",
+            continuationTail = contextContinuationTailAfterProjectionLoss(agentHistory))
+        chatRepository.execution?.savePause(recheck)
+        _contextPause.value = recheck
+    }
+}
+
+/** Durable pending intent covers process death while the first send awaits a shared summary. */
+internal suspend fun ChatViewModel.stageContextPendingSend() {
+    val ownerToken = streamingClaimToken
+    val ownerEpoch = streamingClaimEpoch
+    val pause = ContextPauseEntity(
+        sessionId = activeSessionId, reason = "preparing_request",
+        runId = java.util.UUID.randomUUID().toString(), logicalRoundId = java.util.UUID.randomUUID().toString(),
+        historyAnchor = agentHistory.lastOrNull { it.dbMessageId != null }?.dbMessageId.orEmpty(),
+        conditionFingerprint = "", modelId = currentProvider?.model?.id.orEmpty(), inputTokens = 0,
+        windowTokens = effectiveContextWindowTokens() ?: 0, outputFloor = 0,
+    )
+    val execution = requireNotNull(chatRepository.execution)
+    try {
+        currentCoroutineContext().ensureActive()
+        saveContextWorkingHistory(pause)
+        execution.savePause(pause)
+        withContext(Dispatchers.Main.immediate) {
+            synchronized(_isStreaming) {
+                if (streamingClaimToken !== ownerToken || streamingClaimEpoch != ownerEpoch || !_isStreaming.value) {
+                    throw CancellationException("Pending send belongs to a stopped run")
+                }
+                pendingContextSend = pause
+            }
+        }
+        // Includes inputs accepted during the user-row/attachment save above.
+        // Later enqueue operations see pendingContextSend and persist themselves.
+        persistContextQueuedInputs()
+    } catch (cancelled: CancellationException) {
+        withContext(NonCancellable) {
+            execution.clearPauseIfOwned(pause.sessionId, pause.runId, pause.logicalRoundId)
+            discardContextWorkingHistory(pause)
+        }
+        throw cancelled
+    }
+}

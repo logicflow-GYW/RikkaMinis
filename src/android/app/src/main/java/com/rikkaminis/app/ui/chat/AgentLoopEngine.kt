@@ -25,11 +25,9 @@ import com.rikkaminis.app.agent.runtime.ProviderAttemptOutcome
 import com.rikkaminis.app.data.model.LLMMessage
 import com.rikkaminis.app.data.model.LLMStreamChunk
 import com.rikkaminis.app.data.model.LLMUsage
+import com.rikkaminis.app.data.model.ThinkingLevel
 import com.rikkaminis.app.logging.AppLogger
 import com.rikkaminis.app.conversation.ContextCalibration
-import com.rikkaminis.app.conversation.ContextEstimator
-import com.rikkaminis.app.conversation.PreflightVerdict
-import com.rikkaminis.app.conversation.preflightContextBudget
 import com.rikkaminis.app.provider.LLMProvider
 import com.rikkaminis.app.sandbox.offload.TranscriptCommit
 import com.rikkaminis.app.sandbox.offload.TranscriptCommitHandle
@@ -40,6 +38,7 @@ import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.yield
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -524,7 +523,7 @@ internal class AgentLoopEngine(
         systemPrompt: String?,
         fallbackProviders: List<FallbackCandidate> = emptyList(),
         fallbackStrategy: com.rikkaminis.app.data.model.FallbackStrategy = com.rikkaminis.app.data.model.FallbackStrategy.default,
-    ) {
+    ): AgentLoopRunResult {
         AppLogger.info(TAG_STREAM, "runAgentLoop ENTER provider=${provider.javaClass.simpleName} historySize=${host.agentHistory.size}")
         // [dv1101-review F-04] Key the loop guard on the session THIS loop belongs to,
         // captured once at entry. Reading host.activeSessionId at each tool call keyed a
@@ -643,7 +642,7 @@ internal class AgentLoopEngine(
         // the streaming side-channel has a canonical message id to overlay onto.
         // Without it the live reply never renders (only appears after a cold
         // reload re-builds the transcript from DB).
-        host.addAssistantPlaceholder(loopState.assistantId, host.thinkingLevel)
+        var placeholderCreated = false
 
         // T7-D: 终态 reducer 状态机入口已在 RunStarted 前初始化（见上）；
         // 此处不再重复 init —— 重复 `AgentRunState.initial()` 会重置已经把
@@ -665,6 +664,12 @@ internal class AgentLoopEngine(
         // order no matter how many turns the bubble spans.
         var attemptIndex = 0
         var pendingToolTurn: CompletedToolTurnPersistence? = null
+        var contextPause: ContextPauseDescriptor? = null
+        var retryLogicalRoundId: String? = null
+        var retryRequestPreparer: ContextRequestPreparer? = null
+        val correctedWindows = mutableMapOf<String, Int>().apply {
+            host.pendingProviderWindow?.let { (scope, limit) -> put(scope, limit) }
+        }
 
         try {
         // [feat/runtime-limits-panel] 循环上界从 prefs 读（默认 256）。取一次局部
@@ -696,7 +701,7 @@ internal class AgentLoopEngine(
         // A wall records intent, NOT a capability decision for the previous
         // request. The next preflight/retry may change its cap or provider.
         // Request-only reminders never enter the persisted transcript.
-        var pendingLengthWallTail: String? = null
+        var pendingLengthWallTail: String? = host.pendingContextContinuationTail
         // [audit3 F-02] LABELED loop — do not drop the `turnLoop@`.
         // Two execution-budget gates live INSIDE this turn body's retry loop
         // (`while (!collectDone)` further down): the deadline gate and the
@@ -753,118 +758,13 @@ internal class AgentLoopEngine(
                 break
             }
 
-            // Context window management: offload large tool outputs in older
-            // messages to disk when the policy threshold for this model's
-            // context window is crossed. Stubs in host.agentHistory still tell the
-            // model where to file_read the original content. Mirrors iOS
-            // AIChatViewModel.swift:4549.
-            // [T-anthropic-context-window] Use contextWindowTokens (heuristic-
-            // backed) instead of the raw nullable field, so offload triggers at
-            // the correct fraction for heuristic-only Claude/Gemini models (1M)
-            // rather than never firing when contextWindow is unset.
-            // [T-context-window-live-read] Live read per loop turn — a stale
-            // snapshot inside a long-running agent turn is exactly the iOS
-            // fcc22b66 item-3 bug.
-            host.effectiveContextWindowTokens()?.takeIf { it > 0 }?.let { window ->
-                // [fix/offload-stale-token-compact] When the offload pass
-                // actually shrunk the history, it returns the post-offload
-                // estimate (same accounting basis as lastContextTokens); use
-                // that for the compact + hard-trim decisions below instead of
-                // the pre-offload figure. 2026-09-25 real-session evidence:
-                // two runs offloaded down to 117470/250000 and 91107/200000 —
-                // both already BELOW their compact lines (162457 / 131639) —
-                // yet still triggered a summary wait (92 s / 38 s) because
-                // the decisions ran on the stale 166806 / 147380. Null (no
-                // offload happened) falls back to the previous behavior.
-                val postOffloadTokens = host.offloadContextIfNeeded(
-                    contextWindow = window,
-                    lastContextTokens = loopState.lastContextTokens,
-                )
-                val decisionTokens = postOffloadTokens ?: loopState.lastContextTokens
-                // [T-auto-compact-in-loop] Before falling back to the hard trim
-                // (which drops the oldest turns verbatim and inserts a jarring
-                // "trimmed N messages" line mid-answer), try to summarise the
-                // old turns into a `<context-summary>` instead. Summarising
-                // preserves semantic continuity; the hard trim remains the
-                // last-resort structural shrink only when a compact can't fire
-                // (still-compacting / debounced / tail too small / at the hard
-                // ceiling). This is what makes "context reached the limit"
-                // feel like a clean fold instead of an abrupt cut while the
-                // model is mid-task.
-                val compacted = host.maybeAutoCompactInLoop(
-                    contextWindow = window,
-                    lastContextTokens = decisionTokens,
-                )
-                // [fix/diff-audit-0904-F3] When auto-compact just fired, SKIP the
-                // trim this turn. Compact does NOT shrink agentHistory (it only
-                // writes the marker; effectiveAgentHistory does the summary+tail
-                // projection at request time), so trimContextHistoryWindow would
-                // still see baseTokens > budget with the SAME stale
-                // lastContextTokens and drop the oldest turns — the very turns
-                // the just-written marker anchors on. Losing the anchor makes
-                // effectiveAgentHistory degrade to full history (summary silently
-                // discarded), and next turn re-compacts + re-trims in a loop,
-                // burning one summary API call per turn. The hard cap is still
-                // honored: effectiveAgentHistory's summary+tail projection is what
-                // is actually sent, and the next turn's Usage chunk refreshes
-                // lastContextTokens so a genuinely over-budget history still
-                // trims on the next iteration.
-                // [fix/compact-anchor-resolution] `compacted` now means the
-                // compact ACTUALLY folded a range (see
-                // ChatContextWindowExt.maybeAutoCompactInLoop) — not merely that
-                // one was requested. A compact that early-returns
-                // ("already compacted" / no anchor / empty range) leaves the
-                // history untouched, so the reasoning above (skip the trim to
-                // keep the marker's anchor alive) does not apply: nothing is
-                // preserving anything, and skipping the trim would let the
-                // context grow on every turn with no fallback left.
-                if (!compacted) {
-                    host.trimContextHistoryWindow(
-                        contextWindow = window,
-                        lastContextTokens = decisionTokens,
-                    )
-                } else {
-                    AppLogger.info(TAG_STREAM, "auto-compact folded old turns; skipping hard trim this turn (anchor preserved)")
-                }
-
-                // [fix/compact-stale-context-tokens-1010] Both rewrites above
-                // change what the NEXT request actually carries — the offload
-                // pass replaces tool results with disk stubs (postOffloadTokens
-                // != null ⇒ it did free parts) and the auto-compact fold
-                // replaces whole turns with a summary — yet
-                // `loopState.lastContextTokens` still describes the PRE-rewrite
-                // request. Two consumers read it within seconds and both fail
-                // in the same direction:
-                //   * dynamicMaxTokens() computes `remaining = window − input`
-                //     from it, so a pre-rewrite figure at/over the window pins
-                //     the output budget at MIN_MAX_TOKENS; and
-                //   * isContextExhausted() reads the same figure (via
-                //     _lastTurnContextTokens) to refuse the empty-length retry
-                //     with "context is at/over the window ceiling".
-                // Field evidence 2026-10-10 23:22:30 (session efbb18b6): the
-                // rescue compact had just folded 24 entries (anchor 328→365) yet
-                // the next request went out with input=467879 vs window=220000
-                // → maxTokens=1024 → the model spent the entire budget on
-                // reasoning, returned finish=length with an EMPTY body, and the
-                // retry gate re-read the same stale figure and gave up — the run
-                // died silently ~2 min later (no reply, no error). The
-                // offload-only turn just before it (23:22:07, input figure
-                // already over window, no compact) survived only because the
-                // model happened to fit its tool calls inside 1024.
-                // The figure is provider-reported (it is the only writer of that
-                // field, :1023/:1029), so re-tuning the local char estimate
-                // would not have prevented this. Clearing to 0 = "unknown,
-                // re-estimate": offload falls back to a fresh estimate,
-                // dynamicMaxTokens sends its full (still ceiling-bounded)
-                // budget — the same request shape every first turn of a run
-                // already sends today — and the retry gate stops claiming a
-                // ceiling it cannot substantiate. The next Usage chunk (this
-                // turn's stream) repopulates the figure from the provider.
-                if (postOffloadTokens != null || compacted) {
-                    loopState.lastContextTokens = 0
-                    host.setLastTurnContextTokens(0)
-                }
-            }
+            // The final request preparer below owns all history recovery.
+            // Old usage is pressure evidence, never a send admission verdict.
+            val logicalRoundId = retryLogicalRoundId ?: if (turn == 0) host.pendingContextLogicalRoundId
+                ?: java.util.UUID.randomUUID().toString() else java.util.UUID.randomUUID().toString()
+            val requestPreparer = retryRequestPreparer ?: ContextRequestPreparer(host)
+            retryLogicalRoundId = null
+            retryRequestPreparer = null
 
             // Mark where this turn's blocks start in loopState.allToolBlocks so we can persist
             // only the NEW parts from this turn (not the full accumulated history).
@@ -981,145 +881,16 @@ internal class AgentLoopEngine(
                     contentParts = listOf(AgentContentPart.Text(reminder)),
                 )
             }
-            var preflightBaseMessages = host.applyRequestImageBudget(guardAnthropicReplayHistory(host.effectiveAgentHistory(), host.agentHistory))
-            var preflightMessages = preflightBaseMessages
-            // Do not budget a hypothetical reminder yet: a legal assistant
-            // prefill does not send those extra tokens. The request branch below
-            // adds and re-budgets it only when this provider/cap requires it.
-            // [audit2 BUG-02] Window / output budget follow the provider that
-            // will actually serve this turn, same reason as `currentCtxKey`.
-            val preflightMaxTokens = host.dynamicMaxTokens(loopState.currentProvider, loopState.lastContextTokens)
-            // rawEstimate：provider 无关的本地原始口径 —— 校准观察（流结束/
-            // 400-teacher）只用它，否则校准学到"系数化的自己"，闭环坍缩到 1.0。
-            // [fix/prewindow-budget-1015] var：NEEDS_COMPACTION 分支重捕消息后
-            // 必须重算——400-teacher 与 usage 校准回填都拿它做 localEstimate，
-            // 若仍持压缩前的估算，观测比值 = 压缩后 usage / 压缩前估算，
-            // 系统性偏低且带内不可拒，会拖偏校准中位数。
-            var rawEstimate = ContextEstimator.estimateRequestTokens(
-                messages = preflightMessages,
-                systemPrompt = systemPrompt,
-                tools = host.agentTools,
-            )
-            // [audit2 BUG-02] Calibration is per (providerType, baseUrl, model)
-            // — charging this turn the OLD member's coefficient after a
-            // fallback both mis-estimates the window and re-observes samples
-            // under the wrong key.
-            var preflightEstimate = rawEstimate * calibrationRatioFor(loopState.currentProvider) / 100
-            suspend fun recoverPreflightHistory(pressureEstimate: Long) {
-                val windowNow = host.effectiveContextWindowTokens() ?: 0
-                val pressureReading = pressureEstimate.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-                val postOffload = host.offloadContextIfNeeded(
-                    contextWindow = windowNow,
-                    lastContextTokens = pressureReading,
-                    force = true,
-                )
-                val compacted = host.maybeAutoCompactInLoop(
-                    contextWindow = windowNow,
-                    lastContextTokens = postOffload ?: pressureReading,
-                )
-                if (!compacted) {
-                    host.trimContextHistoryWindow(
-                        contextWindow = windowNow,
-                        lastContextTokens = postOffload ?: pressureReading,
-                    )
-                }
-                // 裁剪后按最小输出重试一次：trim 的预算本身按 window 收，
-                // 若裁后仍超（尾部太大），下一轮预检会再次禁发并走同样
-                // 管线 —— 不会死循环（每轮都实际收缩历史）。
-                // [fix/prewindow-budget-1015] 重捕请求消息：管线写入的
-                // compact marker（effectiveAgentHistory 在请求时做
-                // summary+tail 投影）与 trim 砍掉的历史，只有重新调用
-                // effectiveAgentHistory 才能取到 —— 上面 :643 捕获的快照
-                // 是管线前的投影，直接发出去等于压缩白跑（本 turn 仍 400）。
-                // 重捕后同步重算本地估算：400-teacher 与流结束的 usage
-                // 校准回填都以 rawEstimate 为 localEstimate，必须对应
-                // 实际发出的（压缩后）请求，否则观测比值系统性失真。
-                preflightBaseMessages = host.applyRequestImageBudget(guardAnthropicReplayHistory(host.effectiveAgentHistory(), host.agentHistory))
-                preflightMessages = preflightBaseMessages
-                rawEstimate = ContextEstimator.estimateRequestTokens(
-                    messages = preflightMessages,
-                    systemPrompt = systemPrompt,
-                    tools = host.agentTools,
-                )
-                preflightEstimate = rawEstimate * calibrationRatioFor(loopState.currentProvider) / 100
-            }
-
-            val preflightVerdict = preflightContextBudget(
-                window = host.effectiveContextWindowTokens() ?: 0,
-                estimatedInput = preflightEstimate,
-                requestedMaxTokens = preflightMaxTokens,
-                outputFloor = MIN_MAX_TOKENS_CONST,
-            )
-            AppLogger.info(
-                TAG_STREAM,
-                "[Preflight] turn=$turn ${preflightVerdict.toLogLine()} " +
-                    "window=${host.effectiveContextWindowTokens() ?: 0} " +
-                    "providerEst=${loopState.lastContextTokens} calib=${calibrationRatioFor(loopState.currentProvider)}",
-            )
-            var maxTokens = when (preflightVerdict.decision) {
-                PreflightVerdict.Decision.SHRINK_OUTPUT -> preflightVerdict.suggestedMaxTokens ?: preflightMaxTokens
-                PreflightVerdict.Decision.NEEDS_COMPACTION -> {
-                    // 输入本身就装不下：先走既有的 offload → auto-compact →
-                    // hard-trim 管线（和上方窗口管理同一段），然后用裁剪后的
-                    // 历史重估一次；仍装不下 → 硬 trim 兜底后按最小输出发。
-                    // 这个分支替代旧世界"发出必然 400"的死法。
-                    // 读数用预检估算（loopState.lastContextTokens 可能刚被
-                    // window-mgmt 清零，而预检估算恰恰是此刻唯一可信的压力
-                    // 证据 —— 本地口径，与 provider 无关）。
-                    recoverPreflightHistory(preflightEstimate)
-                    MIN_MAX_TOKENS_CONST
-                }
-                PreflightVerdict.Decision.PASS -> preflightMaxTokens
-            }
-
-            // [deep-audit-1016 6a] ONE definition, consumed by both fallback
-            // switches below. A switch replaces the member that serves the next
-            // attempt, so everything the preflight captured from the OLD member
-            // has to be re-derived from the NEW one: the calibration key (its
-            // per-(provider, model) coefficient) and the output budget
-            // (`dynamicMaxTokens` reads the member's own output ceiling and the
-            // now-updated window). Leaving `maxTokens` as captured is what sent
-            // a 64K `max_tokens` to a 4K-output fallback member (HTTP 400).
-            //
-            // Reuse the unadapted base snapshot on a member switch. The final
-            // request stage derives that member's reminder projection afresh;
-            // reusing the previous member's projection would retain its nudge
-            // or budget a user turn the new member will never send.
+            var preflightMessages = emptyList<LLMMessage>()
+            var rawEstimate = 0L
+            var preflightEstimate = 0L
+            var maxTokens = host.dynamicMaxTokens(loopState.currentProvider, 0)
+            var requestThinkingLevel = ThinkingLevel.OFF
             fun rebudgetForSwitchedProvider(site: String) {
-                // The member we left reported ITS input口径; carrying that
-                // reading into the new member's window is the T321 shape. The
-                // turn-entry gate treats a reading whose source key does not
-                // match the current provider as unknown (0) — a mid-turn switch
-                // must do the same, and it must happen BEFORE dynamicMaxTokens
-                // sizes the output from it.
                 loopState.lastContextTokens = 0
                 host.setLastTurnContextTokens(0)
-                val rebudget = RequestBudgetRecompute.forProvider(
-                    messages = preflightBaseMessages,
-                    systemPrompt = systemPrompt,
-                    tools = host.agentTools,
-                    calibrationRatioPercent = calibrationRatioFor(loopState.currentProvider),
-                    windowTokens = host.effectiveContextWindowTokens() ?: 0,
-                    providerMaxTokens = host.dynamicMaxTokens(
-                        loopState.currentProvider,
-                        loopState.lastContextTokens,
-                    ),
-                    outputFloor = MIN_MAX_TOKENS_CONST,
-                )
-                // The final request stage below updates estimates once more
-                // if it adds a necessary reminder to this base snapshot.
-                rawEstimate = rebudget.rawEstimateTokens
-                preflightEstimate = rebudget.calibratedEstimateTokens
-                maxTokens = rebudget.maxTokens
-                AppLogger.info(
-                    TAG_STREAM,
-                    "[Preflight] re-budget after provider switch ($site) turn=$turn " +
-                        "${rebudget.verdict.toLogLine()} " +
-                        "window=${host.effectiveContextWindowTokens() ?: 0} " +
-                        "providerEst=${loopState.lastContextTokens} " +
-                        "calib=${calibrationRatioFor(loopState.currentProvider)} " +
-                        "member=${loopState.currentProvider?.model?.id ?: "?"}",
-                )
+                maxTokens = host.dynamicMaxTokens(loopState.currentProvider, 0)
+                AppLogger.info(TAG_STREAM, "[Preflight] provider changed ($site); final projection will be prepared again")
             }
 
             val toolCalls = mutableListOf<Triple<String, String, JSONObject>>() // id, name, args
@@ -1179,6 +950,33 @@ internal class AgentLoopEngine(
                     break@turnLoop
                 }
                 try {
+                    val capacityKey = loopState.currentProvider.contextWindowScope()
+                    when (val prepared = requestPreparer.prepare(
+                        provider = loopState.currentProvider,
+                        systemPrompt = systemPrompt,
+                        requestedMaxTokens = maxTokens,
+                        outputFloor = MIN_MAX_TOKENS_CONST,
+                        calibrationPercent = calibrationRatioFor(loopState.currentProvider),
+                        reminder = continuationRequestReminder,
+                        windowOverride = correctedWindows[capacityKey],
+                    )) {
+                        is PrepareContextResult.Ready -> {
+                            preflightMessages = prepared.messages
+                            rawEstimate = prepared.rawEstimate
+                            preflightEstimate = prepared.calibratedEstimate
+                            maxTokens = prepared.maxTokens
+                            requestThinkingLevel = prepared.thinkingLevel
+                        }
+                        is PrepareContextResult.Blocked -> {
+                            contextPause = ContextPauseDescriptor(
+                                prepared.reason, runId, logicalRoundId,
+                                capacityKey, loopState.currentProvider.model.id,
+                                prepared.inputTokens, prepared.windowTokens, prepared.outputFloor, pendingLengthWallTail,
+                                correctedWindows[capacityKey],
+                            )
+                            break@turnLoop
+                        }
+                    }
                     // T7-A: provider attempt 开始（每次 retry/fallback 都会重新进入）
                     // T7-C: provider attempt 预算耗尽 → 不再尝试（不走 fallback）
                     if (!traceObserver.t7ConsumeAndTrace(AgentTraceRecorder.DIMENSION_PROVIDER_ATTEMPTS) { it.consumeProviderAttempt() }) {
@@ -1241,62 +1039,13 @@ internal class AgentLoopEngine(
                     )
                     loopState.currentTranscriptTurnId = attemptTurnId
                     loopState.pendingTranscriptCommits.add(attemptCommitHandle)
-                    // Capture the EFFECTIVE host level exactly once per attempt:
-                    // query and worker get the same input, and each uses the
-                    // real provider clamp/emitter rather than a cached last call.
-                    val requestThinkingLevel = host.thinkingLevel
-                    if (continuationRequestReminder != null) {
-                        // Base snapshots never contain this attempt's synthetic
-                        // reminder. Retry/fallback derive a new projection rather
-                        // than treating the previous projection as user history.
-                        var baseMessages = preflightBaseMessages
-                        var canPrefill = loopState.currentProvider.supportsPrefillForRequest(
-                            maxTokens, requestThinkingLevel,
-                        )
-                        if (!canPrefill) {
-                            val withReminder = RequestBudgetRecompute.forProvider(
-                                messages = baseMessages + continuationRequestReminder,
-                                systemPrompt = systemPrompt,
-                                tools = host.agentTools,
-                                calibrationRatioPercent = calibrationRatioFor(loopState.currentProvider),
-                                windowTokens = host.effectiveContextWindowTokens() ?: 0,
-                                providerMaxTokens = maxTokens,
-                                outputFloor = MIN_MAX_TOKENS_CONST,
-                            )
-                            maxTokens = minOf(maxTokens, withReminder.maxTokens)
-                            if (withReminder.verdict.decision == PreflightVerdict.Decision.NEEDS_COMPACTION) {
-                                // This reminder was required at the preflight
-                                // cap. Do not let shrinking max_tokens make the
-                                // earlier NEEDS_COMPACTION verdict disappear;
-                                // run the shared recovery pipeline first, then
-                                // derive capability from the new base and cap.
-                                recoverPreflightHistory(withReminder.calibratedEstimateTokens)
-                                baseMessages = preflightBaseMessages
-                            }
-                            canPrefill = loopState.currentProvider.supportsPrefillForRequest(
-                                maxTokens, requestThinkingLevel,
-                            )
-                        }
-                        preflightMessages = if (canPrefill) baseMessages else baseMessages + continuationRequestReminder
-                        rawEstimate = ContextEstimator.estimateRequestTokens(
-                            messages = preflightMessages,
-                            systemPrompt = systemPrompt,
-                            tools = host.agentTools,
-                        )
-                        preflightEstimate = rawEstimate * calibrationRatioFor(loopState.currentProvider) / 100
-                        val actualProjectionVerdict = preflightContextBudget(
-                            window = host.effectiveContextWindowTokens() ?: 0,
-                            estimatedInput = preflightEstimate,
-                            requestedMaxTokens = maxTokens,
-                            outputFloor = MIN_MAX_TOKENS_CONST,
-                        )
-                        if (actualProjectionVerdict.decision == PreflightVerdict.Decision.NEEDS_COMPACTION) {
-                            // A no-op/insufficient recovery cannot authorise an
-                            // over-budget send. No upstream attempt has happened.
-                            throw com.rikkaminis.app.data.model.LLMError.ProviderError(
-                                "Continuation exceeds the context budget after recovery; shorten the conversation or choose a larger context window",
-                            )
-                        }
+                    // Use the final projection's captured thinking input. Reading
+                    // it again here could change prefill legality after validation.
+                    // Capacity is now proven for the exact reminder/prefill
+                    // projection. Resume clears its durable pause only here.
+                    if (!placeholderCreated) {
+                        host.addAssistantPlaceholder(loopState.assistantId, requestThinkingLevel)
+                        placeholderCreated = true
                     }
                     host.streamChatTurnOffloaded(
                         provider = loopState.currentProvider,
@@ -1321,7 +1070,20 @@ internal class AgentLoopEngine(
                         // its terminal cleanup on it.
                         turnId = attemptTurnId,
                         transcriptCommit = attemptCommitHandle,
-                    ).collect { chunk ->
+                    ).onStart {
+                        currentCoroutineContext().ensureActive()
+                        try {
+                            host.recordModelDispatch(
+                                logicalRoundId = logicalRoundId,
+                                attemptId = "$runId:$attemptIndex",
+                                runId = runId,
+                                modelId = loopState.currentProvider.model.id,
+                            )
+                            host.onContextRequestReady()
+                        } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                            throw ChatDispatchPersistenceException(e)
+                        }
+                    }.collect { chunk ->
                 replayAttempt.observe(chunk)
                 // [stream-timing 2026-09-14] one-shot marks: Started (server
                 // accepted the request) and the first user-visible content chunk.
@@ -1776,6 +1538,7 @@ internal class AgentLoopEngine(
                     currentCoroutineContext().ensureActive()
                     if (e is CancellationException && e.cause == null) throw e  // real job cancellation
                     val actual = unwrapFlowExceptionImpl(e)
+                    if (actual is ChatDispatchPersistenceException) throw actual
                     // [fix/prewindow-budget-1015] 400-teacher：上下文超限 400 的
                     // 正文带着该端点自己报的精确 input_tokens（"your prompt
                     // contains at least 920577 input tokens"）。预检的本地估算
@@ -1820,84 +1583,109 @@ internal class AgentLoopEngine(
                     // and a history long enough for the trimmer to actually free
                     // space, so an unrelated 400 that merely contains "context
                     // length" cannot drop the user's history.
-                    if (isContextTooLargeError(actual) &&
-                        overshootRetry.shouldShrinkAndRetry(
-                            isContextTooLarge = true,
-                            estimatedInput = preflightEstimate,
-                            window = host.effectiveContextWindowTokens() ?: 0,
-                            historyMessages = host.agentHistory.size,
+                    if (isContextTooLargeError(actual)) {
+                        val capacityKey = loopState.currentProvider.contextWindowScope()
+                        val windowNow = ContextOvershootRetry.effectiveWindow(
+                            host.effectiveContextWindowTokens() ?: 0, correctedWindows[capacityKey],
                         )
-                    ) {
-                        val windowNow = host.effectiveContextWindowTokens() ?: 0
-                        // [incr1113 F-03] Calibrate the window against what the
-                        // endpoint says its own ceiling is. `windowNow` is a
-                        // GUESS whenever the model id is unrecognised (1M), and
-                        // BOTH decisions below divide by it: the trim budget
-                        // (`contextWindow * 95 / 100`) and the re-estimate. With
-                        // a real 128K window mis-guessed as 1M, a 600K-token
-                        // history trims to 950K — i.e. nothing is dropped, the
-                        // "freed nothing" guard below fires, and the user pays
-                        // the whole fallback chain for a request we could have
-                        // fixed. Parsing the reported limit is best-effort: no
-                        // number found ⇒ keep the window as-is (never narrower
-                        // than the truth we already had, never wider).
                         val reportedLimit = ContextOvershootRetry.parseReportedLimit(
                             (actual as? com.rikkaminis.app.data.model.LLMError.ProviderError)?.detail,
                         )
                         val calibratedWindow = ContextOvershootRetry.effectiveWindow(windowNow, reportedLimit)
-                        val before = host.agentHistory.size
-                        AppLogger.warning(
-                            TAG_STREAM,
-                            "[Overshoot] context-too-large from ${loopState.currentProvider.model.id} " +
-                                "(est=$preflightEstimate window=$windowNow reportedLimit=${reportedLimit ?: -1} " +
-                                "effectiveWindow=$calibratedWindow history=$before) — " +
-                                "trimming and retrying the same turn",
-                        )
-                        host.trimContextHistoryWindow(
-                            contextWindow = calibratedWindow,
-                            lastContextTokens = preflightEstimate.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
-                        )
-                        // Re-capture the request snapshot: trim mutates
-                        // agentHistory, and `preflightMessages` was captured
-                        // before it. Sending the stale snapshot would re-send the
-                        // exact request that just 400'd.
-                        preflightBaseMessages = host.applyRequestImageBudget(guardAnthropicReplayHistory(host.effectiveAgentHistory(), host.agentHistory))
-                        preflightMessages = preflightBaseMessages
-                        val rawReEstimate = ContextEstimator.estimateRequestTokens(
-                            messages = preflightMessages,
-                            systemPrompt = systemPrompt,
-                            tools = host.agentTools,
-                        )
-                        rawEstimate = rawReEstimate
-                        preflightEstimate = rawReEstimate * calibrationRatioFor(loopState.currentProvider) / 100
-                        // [review1112-p1-5] Re-shrink the OUTPUT budget too.
-                        //
-                        // `maxTokens` was decided BEFORE the loop from a preflight
-                        // that trusted the same over-estimated window: with a real
-                        // 128K window mis-guessed as 1M, a 100K-token history and
-                        // a 128K output budget both pass preflight, then 400. The
-                        // trim frees input space but leaves the output budget at
-                        // the value that helped blow the real ceiling, so the
-                        // retry can 400 again for a different reason. The retry's
-                        // purpose is "get this turn out"; the output floor is the
-                        // safe budget for that. A second overshoot is not retried
-                        // (the latch is spent), so this is the only chance.
-                        maxTokens = MIN_MAX_TOKENS_CONST
-                        AppLogger.warning(
-                            TAG_STREAM,
-                            "[Overshoot] history $before → ${host.agentHistory.size} msgs, " +
-                                "re-estimated input=$preflightEstimate, maxTokens→$maxTokens",
-                        )
-                        if (host.agentHistory.size >= before) {
-                            // The trimmer declined (history already within its keep
-                            // window / nothing to drop). Retrying would re-send the
-                            // same oversized request, so fall through to the normal
-                            // fallback path instead of burning a round trip.
-                            AppLogger.warning(
-                                TAG_STREAM,
-                                "[Overshoot] trim freed nothing — falling through to the normal failure path",
+                        if (reportedLimit != null && reportedLimit > 0) {
+                            // Persist only the provider's own ceiling. The
+                            // effective value may also contain a smaller user
+                            // budget, which the user can legitimately raise.
+                            correctedWindows[capacityKey] = minOf(
+                                correctedWindows[capacityKey] ?: reportedLimit, reportedLimit,
                             )
+                        }
+                        val beforeMessages = preflightMessages
+                        val beforeMax = maxTokens
+                        // A provider rejection is proof of pressure. Correct the
+                        // capacity even when every history action is disabled.
+                        // One output-only retry is legal; history recovery still
+                        // goes through the same bounded, policy-aware preparer.
+                        val prepared = requestPreparer.prepare(
+                            loopState.currentProvider, systemPrompt, MIN_MAX_TOKENS_CONST,
+                            MIN_MAX_TOKENS_CONST, calibrationRatioFor(loopState.currentProvider),
+                            continuationRequestReminder, calibratedWindow,
+                        )
+                        val ready = prepared as? PrepareContextResult.Ready
+                        val changed = ready != null &&
+                            (ready.messages != beforeMessages || ready.maxTokens != beforeMax)
+                        val retryAllowed = overshootRetry.claimChangedRequestRetry(changed)
+                        if (!retryAllowed) {
+                            // A stream can report capacity after emitting content.
+                            // This exit bypasses the normal turn fold: materialize
+                            // its throttled tails and commit them before pausing.
+                            materializeActiveTextBlock()
+                            loopState.pendingChunkSb.setLength(0)
+                            flushThinkingTailIfPending(loopState, turn, turnThinking, turnTextSb)
+                            loopState.finishThinkingBlock(turn)
+                            loopState.resetStreamThrottle()
+                            // Calls collected in this failed attempt have never
+                            // reached tool execution. Keep the received prose,
+                            // without saving orphan calls or inventing results.
+                            for (index in loopState.allToolBlocks.lastIndex downTo turnStartBlockIndex) {
+                                val block = loopState.allToolBlocks[index]
+                                if (block.kind == "tool_use") {
+                                    loopState.allToolBlocks.removeAt(index)
+                                    loopState.allToolInputs.remove(block.id)
+                                    loopState.toolInputChunkRings.remove(block.id)
+                                }
+                            }
+                            attemptIds.rollback()
+                            toolCalls.clear()
+                            var savedReasoning = turnReasoningBlob
+                                ?: turnThinking.toString().takeIf { it.isNotEmpty() }
+                            val partialParts = host.buildTurnParts(
+                                loopState.allToolBlocks, loopState.unpersistedBlockStart, loopState.allToolInputs,
+                            ).ifEmpty {
+                                if (savedReasoning != null) listOf(AgentContentPart.Text("")) else emptyList()
+                            }
+                            if (partialParts.isNotEmpty()) {
+                                // Kept continuation segments share this row.
+                                // Replace only their still-uncommitted history
+                                // entries after the write receives a real receipt.
+                                var replaceFrom = host.agentHistory.size
+                                while (replaceFrom > 0) {
+                                    val previous = host.agentHistory[replaceFrom - 1]
+                                    if (previous.role == LLMMessage.Role.ASSISTANT && previous.dbMessageId == null) {
+                                        savedReasoning = previous.reasoningContent?.let { it + savedReasoning.orEmpty() }
+                                            ?: savedReasoning
+                                    } else if (!ContinuationHistoryMerge.isContinuationReminder(previous)) break
+                                    replaceFrom--
+                                }
+                                val rowId = checkNotNull(persistTranscriptRow(
+                                    loopState, partialParts, lastUsage, savedReasoning,
+                                    turnBlockMeta(loopState), loopState.currentProvider.model.id, host.activeEntryId,
+                                )) { "Failed to save capacity-paused response" }
+                                while (host.agentHistory.size > replaceFrom) host.agentHistory.removeAt(host.agentHistory.lastIndex)
+                                host.agentHistory.add(LLMMessage(
+                                    role = LLMMessage.Role.ASSISTANT,
+                                    content = partialParts.filterIsInstance<AgentContentPart.Text>().joinToString("") { it.text },
+                                    contentParts = partialParts,
+                                    dbMessageId = rowId,
+                                    reasoningContent = savedReasoning,
+                                ))
+                                markTurnPersisted(loopState, rowId)
+                            }
+                            loopState.accumulatedText += turnTextSb.toString()
+                            contextPause = ContextPauseDescriptor(
+                                (prepared as? PrepareContextResult.Blocked)?.reason ?: ContextPauseDescriptor.CONTEXT_LIMIT,
+                                runId, logicalRoundId, capacityKey, loopState.currentProvider.model.id,
+                                (prepared as? PrepareContextResult.Blocked)?.inputTokens ?: preflightEstimate,
+                                calibratedWindow, MIN_MAX_TOKENS_CONST,
+                                if (partialParts.isNotEmpty()) loopState.accumulatedText.takeLast(80) else pendingLengthWallTail,
+                                correctedWindows[capacityKey],
+                            )
+                            break@turnLoop
                         } else {
+                            preflightMessages = ready!!.messages
+                            rawEstimate = ready.rawEstimate
+                            preflightEstimate = ready.calibratedEstimate
+                            maxTokens = ready.maxTokens
                             // Same turn-level reset the transient-retry branch does
                             // before its `continue` — without it the retried
                             // stream's deltas double-append on top of this
@@ -2735,6 +2523,8 @@ internal class AgentLoopEngine(
                         // placeholder injected by sanitizeAgentHistory). The
                         // retry request re-reads history as-is, which is
                         // exactly the [audit-0907 B1] intent.
+                        retryLogicalRoundId = logicalRoundId
+                        retryRequestPreparer = requestPreparer
                         continue
                     }
                     AppLogger.warning(
@@ -2855,6 +2645,10 @@ internal class AgentLoopEngine(
                     // next attempt is served by a different member, so the
                     // captured budget/calibration must be re-derived from it.
                     rebudgetForSwitchedProvider("content-filter-fallback")
+                    // This outer-loop hop is another attempt of the same
+                    // interaction, just like the inner-loop error fallback.
+                    retryLogicalRoundId = logicalRoundId
+                    retryRequestPreparer = requestPreparer
                     // skip the rest of this turn's post-processing (history
                     // add / persist) — `continue` targets the OUTER for(turn)
                     // loop, same as the length-wall and EOF-stub branches.
@@ -2987,8 +2781,26 @@ internal class AgentLoopEngine(
                 // this turn's single persist (which also owns an empty row).
                 // Mark it before verify/residue nudges can revive the run.
                 if (TruncatedToolCallPolicy.isContextWindowTruncated(turnFinishReason)) {
-                    loopState.pendingInlineError = host.string(R.string.error_context_window_exceeded)
-                    loopState.terminalErrorSurfaced = true
+                    val contextParts = host.buildTurnParts(
+                        loopState.allToolBlocks, loopState.unpersistedBlockStart, toolInputMap,
+                    ).ifEmpty { listOf(AgentContentPart.Text("")) }
+                    val rowId = checkNotNull(persistTranscriptRow(
+                        loopState, contextParts, lastUsage, turnReasoningContent,
+                        turnBlockMeta(loopState), loopState.currentProvider.model.id, host.activeEntryId,
+                    )) { "Failed to save context-truncated response" }
+                    markTurnPersisted(loopState, rowId)
+                    val capacityKey = loopState.currentProvider.contextWindowScope()
+                    val window = ContextOvershootRetry.effectiveWindow(
+                        host.effectiveContextWindowTokens() ?: 0, correctedWindows[capacityKey],
+                    )
+                    contextPause = ContextPauseDescriptor(
+                        ContextPauseDescriptor.CONTEXT_LIMIT, runId, java.util.UUID.randomUUID().toString(),
+                        capacityKey, loopState.currentProvider.model.id,
+                        preflightEstimate, window, MIN_MAX_TOKENS_CONST,
+                        turnText.takeLast(80).ifEmpty { pendingLengthWallTail },
+                        correctedWindows[capacityKey],
+                    )
+                    break@turnLoop
                 }
                 // [T-length-wall-continue] finish_reason="length" means the
                 // output was truncated mid-stream, NOT that the model finished.
@@ -3080,7 +2892,9 @@ internal class AgentLoopEngine(
                         // `[AutoCompactLoop] skipped: EXHAUSTED` and each
                         // followed by a fresh `chat stream offload ->
                         // :modelservice`. 2m33s of "thinking" for an error.
-                        val contextExhausted = host.isContextExhausted()
+                        // The next final-projection preparation owns capacity.
+                        // A previous provider usage cannot reject the new history.
+                        val contextExhausted = false
                         // [audit-1015 BUG-03A] The deterministic-empty threshold
                         // above may already have surfaced the terminal banner
                         // (terminalErrorSurfaced=true, the ONLY setter that
@@ -3596,6 +3410,10 @@ internal class AgentLoopEngine(
                         "runAgentLoop turn=$turn EOF-truncated stream with no visible content — one-shot retry (drop empty turn)",
                     )
                     if (!removeEmptyContinuationTurn()) host.agentHistory.removeAt(host.agentHistory.size - 1)
+                    // No answer was produced: this is another network attempt
+                    // of the same interaction, unlike a visible continuation.
+                    retryLogicalRoundId = logicalRoundId
+                    retryRequestPreparer = requestPreparer
                     continue
                 }
 
@@ -4728,6 +4546,26 @@ internal class AgentLoopEngine(
                 break@turnLoop
             }
 
+            // A context-window terminal may also contain tool calls. Their
+            // arguments were refused above and both transcript sides are now
+            // durable. The provider's capacity verdict still ends this run:
+            // never inject queued input or resend the unchanged context just
+            // because a tool_result carrier made this a tool-shaped turn.
+            if (TruncatedToolCallPolicy.isContextWindowTruncated(turnFinishReason)) {
+                val capacityKey = loopState.currentProvider.contextWindowScope()
+                contextPause = ContextPauseDescriptor(
+                    ContextPauseDescriptor.CONTEXT_LIMIT, runId, java.util.UUID.randomUUID().toString(),
+                    capacityKey, loopState.currentProvider.model.id,
+                    preflightEstimate,
+                    ContextOvershootRetry.effectiveWindow(
+                        host.effectiveContextWindowTokens() ?: 0, correctedWindows[capacityKey],
+                    ),
+                    MIN_MAX_TOKENS_CONST,
+                    providerWindowTokens = correctedWindows[capacityKey],
+                )
+                break@turnLoop
+            }
+
             // [T-android-queued-message-interrupt-on-toolclose] iOS d14174d3
             // parity. User report: "怎么样了" queued bubble (dashed border,
             // red X) stayed pending behind a long sync→export→read→gh-issue
@@ -4805,6 +4643,39 @@ internal class AgentLoopEngine(
                 // through to normal next-turn dispatch so the queue doesn't
                 // pin the loop indefinitely.
             }
+        }
+        contextPause?.let { descriptor ->
+            // Tool batches reach this boundary only after both rows have been
+            // persisted. A continuation's remaining text is a strict durability
+            // barrier here: a failed write is a real save error, never a pause
+            // claiming that progress is safe.
+            pendingToolTurn?.flush()
+            if (ContinuationFlushPolicy.mustFlushBeforeFinalize(
+                    loopState.unpersistedBlockStart, loopState.allToolBlocks.size,
+                )) {
+                checkNotNull(flushUnpersistedTurnRow(loopState, lastSegmentUsage, lastSegmentReasoning)) {
+                    "Failed to save context-paused progress"
+                }
+            }
+            if (placeholderCreated) withContext(Dispatchers.Main) {
+                host.publishContextPausedAssistant(loopState.assistantId, loopState.accumulatedText, loopState.allToolBlocks)
+            }
+            host.pauseForContext(descriptor)
+            val pauseReason = when (descriptor.reason) {
+                ContextPauseDescriptor.IMAGE_BUDGET -> AgentTerminalReason.IMAGE_BUDGET_EXCEEDED
+                ContextPauseDescriptor.COMPACT_IN_FLIGHT -> AgentTerminalReason.CONTEXT_COMPACTION_PENDING
+                else -> AgentTerminalReason.CONTEXT_LIMIT_REACHED
+            }
+            traceObserver.t7Reduce(AgentRunEvent.ContextPaused(pauseReason))
+            traceObserver.t7EndRun(
+                terminal = AgentTerminal.INTERRUPTED,
+                reason = pauseReason,
+                durationMs = System.currentTimeMillis() - traceStartMs,
+                error = "context_paused:${descriptor.reason}",
+            )
+            traceObserver.traceRunFile = null
+            traceObserver.t7BudgetStopReason = null
+            return AgentLoopRunResult.ContextPaused(descriptor)
         }
         // [R5-C2] Flush BEFORE any finalize hand-holding. Both finalizers below
         // write their banner through `updateLastAssistantError` = "the session's
@@ -4933,6 +4804,7 @@ internal class AgentLoopEngine(
         )
         traceObserver.traceRunFile = null
         traceObserver.t7BudgetStopReason = null
+        return AgentLoopRunResult.Completed
         } catch (e: CancellationException) {
             // [surgery-1120 A-01 review] A stopped / superseded attempt will
             // never be committed, so its spool must not stay "uncommitted" for

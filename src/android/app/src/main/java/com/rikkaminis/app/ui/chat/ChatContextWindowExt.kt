@@ -179,6 +179,11 @@ internal fun ChatViewModel.checkContextBeforeSend(): Boolean {
  * tail estimate) and runs the existing compact pipeline.
  */
 internal fun ChatViewModel.maybeTriggerAutoCompact() {
+    if (!AgentRuntimeLimitsPrefs.autoContextOffloadEnabled()) offloadUnderDelivered = false
+    if (!AgentRuntimeLimitsPrefs.autoCompactEnabled()) {
+        offloadUnderDelivered = false
+        return
+    }
     val tokens = _lastTurnContextTokens.value
     // [fix/send-prompt-bloat] Cheap O(1) gates BEFORE the O(history) tail
     // walk. This function runs synchronously on the main thread for every
@@ -270,6 +275,11 @@ internal suspend fun ChatViewModel.maybeAutoCompactInLoop(
     contextWindow: Int,
     lastContextTokens: Int,
 ): Boolean {
+    if (!AgentRuntimeLimitsPrefs.autoContextOffloadEnabled()) offloadUnderDelivered = false
+    if (!AgentRuntimeLimitsPrefs.autoCompactEnabled()) {
+        offloadUnderDelivered = false
+        return false
+    }
     if (_isCompacting.value) return false
     if (contextWindow <= 0 || lastContextTokens <= 0) return false
     val policy = effectiveContextPolicy(contextWindow)
@@ -476,17 +486,19 @@ internal suspend fun ChatViewModel.maybeAutoCompactInLoop(
  * the persisted user message is appended AFTER the compacted range and
  * the request the agent loop assembles is summary + tail + new message.
  * Bounded by [ContextCompactor.AUTO_COMPACT_MAX_WAIT_MS] — on timeout we
- * send anyway (provider-side too-large handling still applies).
+ * return an unfinished result; final request preparation decides whether the
+ * current projection can run safely or needs a recoverable waiting pause.
  */
-internal suspend fun ChatViewModel.awaitAutoCompactIfNeeded() {
-    if (!_isCompacting.value) return
+internal suspend fun ChatViewModel.awaitAutoCompactIfNeeded(): Boolean {
+    if (!_isCompacting.value) return true
     val deadline = System.currentTimeMillis() + ContextCompactor.AUTO_COMPACT_MAX_WAIT_MS
     while (_isCompacting.value) {
         if (System.currentTimeMillis() > deadline) {
-            AppLogger.warning(ChatViewModel.TAG, "[AutoCompact] timed out waiting for compact ($deadline); sending without it")
-            return
+            AppLogger.warning(ChatViewModel.TAG, "[AutoCompact] timed out waiting for compact ($deadline); request must be checked against the current projection")
+            return false
         }
         delay(ContextCompactor.AUTO_COMPACT_POLL_MS)
     }
-    AppLogger.info(ChatViewModel.TAG, "[AutoCompact] compact finished; proceeding with send")
+    AppLogger.info(ChatViewModel.TAG, "[AutoCompact] compact finished; preparing current request")
+    return true
 }

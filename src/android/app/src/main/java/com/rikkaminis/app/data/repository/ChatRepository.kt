@@ -47,6 +47,8 @@ class ChatRepository(
     // spurious error for work that is already done).
     val onSessionDeleted: ((String) -> Unit)? = null,
     val onHistorySessionDeleted: ((String) -> Map<String, Boolean>)? = null,
+    /** Always provided by MinisApp; nullable only for existing platform-free test construction. */
+    val execution: ChatExecutionRepository? = null,
 ) {
 
     suspend fun historyMetadata(id: String? = null): List<com.rikkaminis.app.data.SessionHistoryMetadata> =
@@ -101,6 +103,7 @@ class ChatRepository(
             thinkingOverride = thinkingLevel,
         )
         dao.insertSession(session)
+        execution?.initializeSession(session.id)
         return session
     }
 
@@ -169,6 +172,13 @@ class ChatRepository(
             return null
         }
         val result = HashSet<String>()
+        try {
+            execution?.let { result.addAll(it.pausedSessionIds()) }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            AppLogger.warning("ChatRepository", "interruptedSessionIds: pause query failed: ${e.message}")
+            return null
+        }
         for (row in tails) {
             if (isInterruptedTail(row.role, row.partsJson)) result.add(row.sessionId)
         }
@@ -801,7 +811,32 @@ class ChatRepository(
         // CancellationException still propagates in both modes: a cancelled
         // coroutine must never be reported as a successful append.
         tolerateDerivedMetadataFailure: Boolean = false,
+        // Durable queued inputs reuse a stable row after a process restart.
+        // This opt-in returns its original receipt without reordering the row.
+        reuseExistingStableId: Boolean = false,
     ): MessageEntity {
+        if (reuseExistingStableId) {
+            require(!stableId.isNullOrBlank()) { "Reusing a message requires a stable id" }
+            dao.sessionIdOf(stableId)?.let { owner ->
+                require(owner == sessionId) { "Stable message identity belongs to another conversation" }
+                // Recovery is rare; keep this bounded page walk on the same tolerant
+                // read path as every transcript reader instead of loading a large row
+                // directly through a CursorWindow. An unreadable/deleted receipt must
+                // fail rather than append a duplicate or move its sortOrder.
+                val total = messageCount(sessionId)
+                var offset = 0
+                while (offset < total) {
+                    val page = loadMessagePageRaw(sessionId, offset, LOAD_PAGE_SIZE)
+                    page.firstOrNull { it.id == stableId }?.let { existing ->
+                        require(existing.role == role) { "Stable message identity belongs to another role" }
+                        return existing
+                    }
+                    if (page.isEmpty()) break
+                    offset += LOAD_PAGE_SIZE
+                }
+                error("The saved message receipt is no longer readable")
+            }
+        }
         // [Diag-appendMessage] Step markers so a hang between tool-END and the
         // next LLM round can be pinned to the exact DAO call that never returns
         // (nextSortOrder / insertMessage / updateLastMessage). [log-observability

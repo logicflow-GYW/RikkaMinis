@@ -1,5 +1,6 @@
 package com.rikkaminis.app.ui.chat
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -29,6 +30,35 @@ import org.junit.Test
  */
 class QueuedDrainPersistenceTest {
 
+    @Test
+    fun `prepared head must still be pending and unpaused before either queue consumer commits`() {
+        val prepared = QueuedPrompt("selected", "Read my attachment")
+        val next = QueuedPrompt("next", "Read my attachment")
+        assertTrue(listOf(prepared.copy(), next).canConsumeQueuedPrompt(prepared.id, paused = false))
+        assertFalse(listOf(prepared, next).canConsumeQueuedPrompt(prepared.id, paused = true))
+        assertFalse(listOf(next).canConsumeQueuedPrompt(prepared.id, paused = false))
+        assertFalse(emptyList<QueuedPrompt>().canConsumeQueuedPrompt(prepared.id, paused = false))
+        for (body in listOf(injectBody(), drainBody())) {
+            val prepare = body.indexOf("prepareUserAttachments(")
+            val check = body.indexOf(".canConsumeQueuedPrompt(")
+            val consume = body.indexOf("if (combinedParts.isEmpty())")
+            assertTrue(prepare >= 0 && check > prepare && consume > check)
+        }
+    }
+
+    @Test
+    fun `a rewind restores only live prompts once in queue order after the replacement`() {
+        val first = QueuedPrompt("first", "Next")
+        val second = QueuedPrompt("second", "Later")
+        val stale = queuedPromptBubble(QueuedPrompt("gone", "Withdrawn"))
+        val edited = ChatMessage("saved", "user", "Edited")
+        val live = listOf(first, second)
+        val result = listOf(stale, queuedPromptBubble(second), edited).withQueuedPrompts(live)
+        assertEquals(listOf(edited, queuedPromptBubble(first), queuedPromptBubble(second)), result)
+        assertEquals(result, result.withQueuedPrompts(live))
+        assertEquals(listOf(edited), result.withQueuedPrompts(emptyList()))
+    }
+
     private val queueFile = "src/android/app/src/main/java/com/rikkaminis/app/ui/chat/ChatQueueInterruption.kt"
     private val viewModelFile = "src/android/app/src/main/java/com/rikkaminis/app/ui/chat/ChatViewModel.kt"
 
@@ -51,7 +81,7 @@ class QueuedDrainPersistenceTest {
         val body = drainBody()
         assertTrue(
             "drain must bind the appended entity: the id is what the UI row and the agentHistory entry carry",
-            body.contains("val userEntity = chatRepository.appendMessage(sid, \"user\", userPartsJson)"),
+            bindsStableUserEntity(body),
         )
     }
 
@@ -128,7 +158,7 @@ class QueuedDrainPersistenceTest {
         val inject = injectBody()
         assertTrue(
             "the twin must keep binding the appended entity",
-            inject.contains("val userEntity = chatRepository.appendMessage("),
+            bindsStableUserEntity(inject),
         )
         assertTrue(
             "the twin must keep sending the persisted id",
@@ -171,6 +201,34 @@ class QueuedDrainPersistenceTest {
     }
 
     // ── helpers ────────────────────────────────────────────────────────────
+
+    // Context-pause recovery can revisit a queue item after process death.
+    // The repository now owns stable receipt reuse: a separate DAO lookup can
+    // race the append and bypasses tolerant reads. The original probe pinned
+    // that superseded spelling. Keep the binding and explicit reuse contract,
+    // including negative controls for dropped receipts and disabled reuse.
+    private fun bindsStableUserEntity(body: String): Boolean = Regex(
+        """val\s+userEntity\s*=\s*chatRepository\.appendMessage\(\s*sid,\s*"user",\s*userPartsJson,\s*stableId\s*=\s*stableQueuedRowId,\s*reuseExistingStableId\s*=\s*true,?\s*\)""",
+    ).containsMatchIn(body)
+
+    @Test
+    fun `stable binding probe rejects an append whose entity is dropped`() {
+        assertFalse(bindsStableUserEntity(
+            """chatRepository.appendMessage(sid, "user", userPartsJson, stableId = stableQueuedRowId, reuseExistingStableId = true)""",
+        ))
+        assertFalse(bindsStableUserEntity(
+            """val userEntity = chatRepository.appendMessage(sid, "user", userPartsJson, stableId = stableQueuedRowId, reuseExistingStableId = false)""",
+        ))
+    }
+
+    @Test
+    fun `stable binding probe accepts only the durable receipt expression`() {
+        assertTrue(bindsStableUserEntity(
+            """val userEntity = chatRepository.appendMessage(
+                sid, "user", userPartsJson, stableId = stableQueuedRowId, reuseExistingStableId = true,
+            )""",
+        ))
+    }
 
     private fun slice(relative: String, startMarker: String, endMarker: String): String {
         val text = readRepoFile(relative)

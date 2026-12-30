@@ -323,8 +323,8 @@
     <string name="token_usage_section_cache">Cache (Session Total)</string>
     <string name="token_usage_cache_read">Cache Read</string>
     <string name="token_usage_cache_write">Cache Write</string>
-    <string name="token_usage_section_agent_loop">Agent Loop</string>
-    <string name="token_usage_total_loops">Total Loops</string>
+    <string name="token_usage_section_agent_loop">Agent execution statistics (session total)</string>
+    <string name="token_usage_total_loops">Model interaction rounds</string>
     <string name="common_on">On</string>
     <string name="common_off">Off</string>
     <string name="common_yes">Yes</string>
@@ -1662,10 +1662,10 @@
     <string name="chat_tuning_glass_tint">Glass density</string>
     <string name="chat_tuning_glass_tint_desc">How much surface colour covers the blur. Input: 0% pure blur, 100% solid. Top bars and menus add 25 points for readable labels.</string>
     <string name="chat_tuning_glass_footer">The Glass switch is in Settings → Appearance, in the Glass section. When off, the blur and tint settings have no effect.</string>    <!-- [feat/chat-tuning-panel-b] Runtime Limits — context/memory & media/tool budget sections. -->
-    <string name="appearance_glass_title">Floating surface glass</string>    <string name="runtime_limits_section_context">Context &amp; memory</string>
+    <string name="appearance_glass_title">Floating surface glass</string>    <string name="runtime_limits_section_context">Context management</string>
     <string name="appearance_section_glass">Glass</string>
     <string name="appearance_glass_footer">Applies to chat input/top bar, scrollable settings top bars, native Markdown preview top bars and menus with a local backdrop. Web content, other settings and menus without a source stay solid. Blur and density are in Chat Tuning; below Android 12 all surfaces stay solid.</string>    <string name="runtime_limits_compact_tail">Auto-compact tail floor (tokens)</string>
-    <string name="runtime_limits_compact_tail_desc">Auto-compaction never cuts below this many tail tokens — the newest conversation stays verbatim. Default 8000.</string>
+    <string name="runtime_limits_compact_tail_desc">Auto-compaction never cuts below this many tail tokens — the newest conversation stays verbatim. Default 8000. Also used by some manual-compaction fallbacks.</string>
     <string name="runtime_limits_compact_interval">Auto-compact interval (min)</string>
     <string name="runtime_limits_compact_interval_desc">Minimum minutes between auto-compactions of the same conversation. Default 5.</string>
     <string name="runtime_limits_compact_model">Compaction model</string>
@@ -1892,4 +1892,29 @@
     <string name="runtime_limits_model_service_accept_desc">Maximum wait for the local model service to confirm acceptance. Excludes queueing, network response and generation. Applies to new requests only.</string>
     <string name="runtime_limits_seconds_value">%1$d s</string>
     <string name="model_service_not_accepted">The local model service did not confirm acceptance within %1$d seconds. Request stopped; retry manually.</string>
+
+    <!-- Context policy, recoverable pause and recorded model interactions. -->
+    <string name="runtime_auto_context_offload">Automatically offload large results</string>
+    <string name="runtime_auto_context_offload_desc">Save older tool results and images to files and use file references in model requests.</string>
+    <string name="runtime_auto_compact">Automatically summarize context</string>
+    <string name="runtime_auto_compact_desc">Allow automatic summaries before sending and during running tasks or capacity recovery.</string>
+    <string name="runtime_auto_context_trim">Automatically trim old context</string>
+    <string name="runtime_auto_context_trim_desc">Remove older turns from later model requests when more space is needed.</string>
+    <string name="runtime_context_management_desc">Turning a method off skips future automatic operations of that kind. If the request still cannot fit, the task preserves its progress and pauses until you resolve it and continue. Existing file references, summaries and trimmed working context are not restored automatically.</string>
+    <string name="runtime_context_tool_limits_desc">Tool output capture, file paging, and image size or encoding limits still apply when results are produced. These are separate from automatic changes to existing history.</string>
+    <string name="runtime_limits_section_memory">Memory</string>
+    <string name="context_management_settings">Context settings</string>
+    <string name="token_usage_rounds_description">Client-recorded model interactions for this session. Tool batches and text or thinking blocks do not add rounds; internal retries and fallback stay in one round. This is not a billing record.</string>
+    <string name="token_usage_rounds_legacy">Older-version history was not recorded. Only newly recorded interactions are shown.</string>
+    <string name="token_usage_rounds_incomplete">The interaction history is incomplete. The value includes only recorded interactions.</string>
+    <string name="context_pause_title">Context capacity reached — task paused</string>
+    <string name="context_pause_message">The allowed context-management methods could not free enough space. Progress has been saved. Manually compact, choose a model with a larger window, or adjust context settings, then continue.</string>
+    <string name="context_pause_image_message">The request exceeds the image byte budget. Progress has been saved. Manually compact, adjust context settings, or remove images before continuing.</string>
+    <string name="context_pause_waiting_compact_message">A summary is still in progress. Progress has been saved. Wait for it to finish, then explicitly continue.</string>
+    <string name="context_pause_resume">Continue after resolving</string>
+    <string name="context_pause_manual_compact">Compact manually</string>
+    <string name="context_pause_switch_model">Switch model</string>
+    <string name="context_pause_compact_unsupported">The current model cannot compact this conversation. Choose a model that supports compaction or adjust context settings.</string>
+    <string name="scheduled_state_paused">Paused; user action required</string>
+    <string name="context_pause_pending_send_message">Pending content was saved, but request preparation was interrupted. Review the model and context settings, then continue.</string>
 </resources>

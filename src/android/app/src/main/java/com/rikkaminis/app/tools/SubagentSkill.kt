@@ -166,6 +166,13 @@ object SubagentSkill {
                 true,
                 toolTitle = title,
             )
+            status == "Paused" -> ToolExecutionResult(
+                "Paused: sub-agent task progress is saved (status=Paused; " +
+                    "pauseReason=${text.ifBlank { "context_limit" }}; requiresUserAction=true). " +
+                    "Open its session, resolve the context capacity limit, then choose Resume. " +
+                    "Do not redispatch the saved task.$where",
+                false, toolTitle = title,
+            )
             timedOut -> ToolExecutionResult(
                 "Error: sub-agent did not finish within ${timeoutSeconds}s. " +
                     "It may still be running — read it with " +

@@ -21,8 +21,8 @@ import com.rikkaminis.app.R
  *
  * @param context the most recent [LLMUsage.latestContextTokens] — reflects
  * how much of the model's context window was consumed at the last turn.
- * @param loopCount number of agent loop iterations (approximated by
- * max(tool_use blocks, assistant message count), matching iOS).
+ * @param modelInteractionRounds client-dispatched logical rounds from the
+ * persistent session execution ledger; null means no records with incomplete coverage.
  */
 data class SessionTokenStats(
     val input: Long,
@@ -30,7 +30,9 @@ data class SessionTokenStats(
     val cacheRead: Long,
     val cacheWrite: Long,
     val context: Int,
-    val loopCount: Int,
+    val modelInteractionRounds: Long?,
+    val interactionCoverageComplete: Boolean = true,
+    val interactionCoverageReason: String? = null,
 )
 
 data class ThinkingInfo(
@@ -58,12 +60,12 @@ fun ChatViewModel.thinkingInfo(): ThinkingInfo? {
 /**
  * Load session-level token aggregates from the database. Suspend so the
  * Token Usage sheet can fetch it cheaply; the sheet polls this every second
- * while open, because agent runs grow the loop count and token totals live.
+ * while open, because agent runs grow the recorded rounds and token totals live.
  * Returns a plain data class, so equal snapshots skip UI recomposition.
  */
 suspend fun ChatViewModel.loadSessionTokenStats(): SessionTokenStats {
     val sid = realSessionId.ifEmpty { sessionId }
-    if (sid.isEmpty()) return SessionTokenStats(0, 0, 0, 0, 0, 0)
+    if (sid.isEmpty() || (isDraft && realSessionId.isEmpty())) return SessionTokenStats(0, 0, 0, 0, 0, 0L)
     val usages = chatRepository.sessionTokenUsages(sid)
     var input = 0L
     var output = 0L
@@ -81,18 +83,14 @@ suspend fun ChatViewModel.loadSessionTokenStats(): SessionTokenStats {
             if (ctx > 0) context = ctx
         } catch (_: Exception) { /* skip malformed row */ }
     }
-    // [T-token-usage-live-loop-count] Count from canonical + live streaming
-    // overlay, not canonical alone. The canonical list is frozen for the whole
-    // streaming turn (deltas live in `_streamingById`), so the old
-    // canonical-only count reported the pre-run value until the turn ended —
-    // "Total Loops" sat at 1 for the entire run no matter how often the sheet
-    // polled. See countAgentLoops for the full rationale.
-    val loops = countAgentLoops(
-        messages = _messages.value,
-        streaming = _streamingById.value,
-        currentEpoch = currentStreamEpoch(),
+    val interactions = chatRepository.execution?.stats(sid)
+    val complete = interactions?.complete == true
+    val rounds = recordedModelInteractionRounds(interactions?.recordedRounds ?: 0L, complete)
+    return SessionTokenStats(
+        input, output, cacheRead, cacheWrite, context, rounds,
+        interactionCoverageComplete = complete,
+        interactionCoverageReason = interactions?.reason ?: if (!complete) "unrecorded_history" else null,
     )
-    return SessionTokenStats(input, output, cacheRead, cacheWrite, context, loops)
 }
 
 /** Static catalogue of available slash commands, in display order.

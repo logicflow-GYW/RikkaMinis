@@ -1,6 +1,7 @@
 package com.rikkaminis.app.ui.chat
 
 import com.rikkaminis.app.agent.runtime.AgentRunBudgetCeilings
+import com.rikkaminis.app.conversation.ContextEstimator
 import com.rikkaminis.app.data.model.AgentToolDefinition
 import com.rikkaminis.app.data.model.AgentToolParam
 import com.rikkaminis.app.data.model.LLMError
@@ -341,88 +342,73 @@ class AgentLoopBaselineScenariosTest {
 
     // ── t09 / t10: 压缩触发 ────────────────────────────────────────────────────
 
-    /**
-     * Turn-entry window block. Two fixed contracts live in this branch:
-     *  1. compact receives the POST-offload decision figure, never the stale
-     *     pre-offload one ([fix/offload-stale-token-compact] — 2026-09-25 field
-     *     log: two runs already under their compact lines still paid a 92 s
-     *     summary wait, because the gate read a figure from before the offload);
-     *  2. a compact that actually folded MUST skip the hard trim
-     *     ([fix/diff-audit-0904-F3] — trimming on the stale figure drops the very
-     *     turns the new summary marker anchors on, so the summary is silently
-     *     discarded and every later turn re-compacts), and the cleared figure
-     *     must go to BOTH the loop state and the ViewModels.
-     */
+    /** Every recovery action must use the new request projection rather than
+     * a numeric return left over from the previous request/offload estimate. A
+     * real fold that makes the request fit preserves its anchor by skipping
+     * trim; the control arm below keeps the same projection oversized. */
     @Test
-    fun t09_autoCompactFolded_skipsHardTrimAndClearsStaleFigure() = runTest(mainDispatcher) {
+    fun t09_autoCompactFolded_remeasuresAfterOffloadAndSkipsUnneededTrim() = runTest(mainDispatcher) {
         val h = host()
         val p = provider()
+        h.contextWindow = 16_000
+        h.agentHistory.clear()
+        h.agentHistory.add(LLMMessage(LLMMessage.Role.USER, "中".repeat(30_000)))
+        val offloaded = LLMMessage(LLMMessage.Role.USER, "中".repeat(20_000))
+        h.offloadAction = { h.agentHistory.clear(); h.agentHistory.add(offloaded) }
+        h.offloadResultTokens = 117_470 // deliberately stale: never an admission verdict
         h.autoCompactVerdict = true
-        h.offloadResultTokens = 117_470
-        h.scripts.add(
-            TurnScript(
-                listOf(
-                    LLMStreamChunk.Started,
-                    usage(),
-                    LLMStreamChunk.Text("folded"),
-                    LLMStreamChunk.Finished("stop"),
-                )
-            )
-        )
+        h.compactAction = {
+            h.agentHistory.clear()
+            h.agentHistory.add(LLMMessage(LLMMessage.Role.USER, "compacted-current"))
+        }
+        h.scripts.add(TurnScript(listOf(LLMStreamChunk.Started, usage(),
+            LLMStreamChunk.Text("folded"), LLMStreamChunk.Finished("stop"))))
 
-        engine(h).runAgentLoop(p, systemPrompt = null)
+        assertEquals(AgentLoopRunResult.Completed, engine(h).runAgentLoop(p, systemPrompt = null))
 
-        assertEquals("one attempt", 1, h.streamRequests.size)
-        assertEquals("the offload pass ran once on the turn-entry block", 1, h.offloadCalls.size)
-        assertEquals("compact was asked once", 1, h.compactCalls.size)
-        assertEquals(
-            "compact receives the post-offload figure, not the stale one",
-            117_470,
-            h.compactCalls[0].second,
-        )
-        assertTrue("a folded compact must skip the last-resort trim (marker anchor)", h.trimCalls.isEmpty())
-        assertTrue(
-            "stale figure cleared to 0 after the fold",
-            h.lastTurnContextTokensValues.contains(0),
-        )
+        assertEquals("one actual dispatch after recovery", 1, h.streamRequests.size)
+        assertEquals(1, h.offloadCalls.size)
+        assertEquals(1, h.compactCalls.size)
+        assertEquals("compact receives the actual post-offload projection",
+            ContextEstimator.estimateRequestTokens(listOf(offloaded), null, h.agentTools).toInt(),
+            h.compactCalls.single().second)
+        assertTrue("the now-fitting summary must not lose its anchor to trim", h.trimCalls.isEmpty())
+        assertEquals("the checked compacted projection is the one sent", "compacted-current",
+            h.streamMessageSnapshots.single().single().content)
         assertEquals("folded", h.finalAssistantText)
     }
 
-    /**
-     * Control arm for t09. A compact that DECLINES to fold (still-compacting /
-     * debounced / tail too small) preserves no anchor, so the hard trim must
-     * still run — on the same decision figure. Without this arm, t09's
-     * `trimCalls.isEmpty()` could not tell "correctly skipped" from "trim never
-     * wired into the loop at all".
-     */
+    /** A declined compact does not authorize sending the still-oversized
+     * projection. The real trim action must run once and the engine must
+     * rebuild the outgoing history from its result. */
     @Test
-    fun t10_compactDeclined_hardTrimStillRunsOnTheSameFigure() = runTest(mainDispatcher) {
+    fun t10_compactDeclined_trimsOnlyTheStillOversizedProjection() = runTest(mainDispatcher) {
         val h = host()
         val p = provider()
+        h.contextWindow = 16_000
+        h.agentHistory.clear()
+        h.agentHistory.add(LLMMessage(LLMMessage.Role.USER, "中".repeat(30_000)))
+        val offloaded = LLMMessage(LLMMessage.Role.USER, "中".repeat(20_000))
+        h.offloadAction = { h.agentHistory.clear(); h.agentHistory.add(offloaded) }
+        h.offloadResultTokens = 1 // a misleading numeric success cannot bypass final capacity
         h.autoCompactVerdict = false
-        h.offloadResultTokens = 91_107
-        h.scripts.add(
-            TurnScript(
-                listOf(
-                    LLMStreamChunk.Started,
-                    usage(),
-                    LLMStreamChunk.Text("trimmed"),
-                    LLMStreamChunk.Finished("stop"),
-                )
-            )
-        )
+        h.trimAction = {
+            h.agentHistory.clear()
+            h.agentHistory.add(LLMMessage(LLMMessage.Role.USER, "trimmed-current"))
+        }
+        h.scripts.add(TurnScript(listOf(LLMStreamChunk.Started, usage(),
+            LLMStreamChunk.Text("trimmed"), LLMStreamChunk.Finished("stop"))))
 
-        engine(h).runAgentLoop(p, systemPrompt = null)
+        assertEquals(AgentLoopRunResult.Completed, engine(h).runAgentLoop(p, systemPrompt = null))
 
+        val pressure = ContextEstimator.estimateRequestTokens(listOf(offloaded), null, h.agentTools).toInt()
+        assertTrue("the control projection really requires recovery", pressure > h.contextWindow)
         assertEquals("compact was asked once and declined", 1, h.compactCalls.size)
-        assertEquals("no fold → the last-resort trim runs", 1, h.trimCalls.size)
-        assertEquals(
-            "trim receives the same decision figure compact received",
-            h.compactCalls[0].second,
-            h.trimCalls[0].second,
-        )
-        assertEquals(91_107, h.trimCalls[0].second)
-        assertTrue("offload freed parts → stale figure cleared", h.lastTurnContextTokensValues.contains(0))
+        assertEquals("still over capacity means one final trim", 1, h.trimCalls.size)
+        assertEquals(pressure, h.compactCalls.single().second)
+        assertEquals(pressure, h.trimCalls.single().second)
+        assertEquals(1, h.streamRequests.size)
+        assertEquals("trimmed-current", h.streamMessageSnapshots.single().single().content)
         assertEquals("trimmed", h.finalAssistantText)
     }
 

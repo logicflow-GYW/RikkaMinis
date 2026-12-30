@@ -209,8 +209,8 @@
     <string name="token_usage_section_cache">Кэш (всего за Сессию)</string>
     <string name="token_usage_cache_read">Чтение кэша</string>
     <string name="token_usage_cache_write">Запись кэша</string>
-    <string name="token_usage_section_agent_loop">Цикл Агента</string>
-    <string name="token_usage_total_loops">Всего циклов</string>
+    <string name="token_usage_section_agent_loop">Статистика агента (за всю беседу)</string>
+    <string name="token_usage_total_loops">Раунды взаимодействия с моделью</string>
     <string name="common_on">Вкл.</string>
     <string name="common_off">Выкл.</string>
     <string name="common_yes">Да</string>
@@ -1499,10 +1499,10 @@
     <string name="chat_tuning_glass_tint">Плотность стекла</string>
     <string name="chat_tuning_glass_tint_desc">Насколько цвет поверхности перекрывает размытие. Ввод: 0 % — чистое размытие, 100 % — сплошной цвет. Для читаемости панелей и меню добавляются 25 процентных пунктов.</string>
     <string name="chat_tuning_glass_footer">Переключатель эффекта стекла находится в разделе «Настройки → Внешний вид» в блоке «Матовое стекло». Если он выключен, параметры размытия и тонировки не действуют.</string>    <!-- [feat/chat-tuning-panel-b] Лимиты рантайма — бюджеты контекста/памяти и медиа/инструментов. -->
-    <string name="appearance_glass_title">Стекло плавающих поверхностей</string>    <string name="runtime_limits_section_context">Контекст и память</string>
+    <string name="appearance_glass_title">Стекло плавающих поверхностей</string>    <string name="runtime_limits_section_context">Управление контекстом</string>
     <string name="appearance_section_glass">Матовое стекло</string>
     <string name="appearance_glass_footer">Для поля ввода и панели чата, панелей прокручиваемых настроек и нативного просмотра Markdown, а также меню с локальным источником фона. Веб-контент, другие настройки и меню без источника остаются непрозрачными. Радиус и плотность — в «Настройке чата»; до Android 12 всё непрозрачно.</string>    <string name="runtime_limits_compact_tail">Нижний порог хвостовых токенов</string>
-    <string name="runtime_limits_compact_tail_desc">Автосжатие никогда не урезает ниже этого числа хвостовых токенов — свежий диалог остаётся дословным. По умолчанию 8000.</string>
+    <string name="runtime_limits_compact_tail_desc">Автосжатие никогда не урезает ниже этого числа хвостовых токенов — свежий диалог остаётся дословным. По умолчанию 8000. Также используется в некоторых резервных вариантах ручного сжатия.</string>
     <string name="runtime_limits_compact_interval">Интервал автосжатия (мин)</string>
     <string name="runtime_limits_compact_interval_desc">Минимум минут между автосжатиями одного диалога. По умолчанию 5.</string>
     <string name="runtime_limits_compact_model">Модель сжатия</string>
@@ -1740,4 +1740,29 @@
     <string name="runtime_limits_seconds_value">%1$d с</string>
     <string name="model_service_not_accepted">Локальная служба моделей не подтвердила приём за %1$d секунд. Запрос остановлен; повторите вручную.</string>
     <string name="usage_source_memory_maintenance">Обслуживание памяти</string>
+
+    <!-- Context policy, recoverable pause and recorded model interactions. -->
+    <string name="runtime_auto_context_offload">Автоматически выгружать большие результаты</string>
+    <string name="runtime_auto_context_offload_desc">Сохранять старые результаты инструментов и изображения в файлы и заменять их ссылками в запросах к модели.</string>
+    <string name="runtime_auto_compact">Автоматически сжимать контекст в сводку</string>
+    <string name="runtime_auto_compact_desc">Разрешить автоматические сводки перед отправкой, во время задач и при нехватке места.</string>
+    <string name="runtime_auto_context_trim">Автоматически сокращать старый контекст</string>
+    <string name="runtime_auto_context_trim_desc">При нехватке места исключать старые раунды из последующих запросов к модели.</string>
+    <string name="runtime_context_management_desc">После отключения новые автоматические операции этого типа пропускаются. Если запрос всё ещё не помещается, прогресс сохраняется, а задача приостанавливается до явного продолжения после ваших действий. Существующие ссылки на файлы, сводки и сокращённый рабочий контекст автоматически не восстанавливаются.</string>
+    <string name="runtime_context_tool_limits_desc">Ограничения на вывод инструментов, страницы файлов, размер и кодирование изображений по-прежнему действуют при создании результатов. Они независимы от автоматической обработки имеющейся истории.</string>
+    <string name="runtime_limits_section_memory">Память</string>
+    <string name="context_management_settings">Настройки контекста</string>
+    <string name="token_usage_rounds_description">Взаимодействия с моделью, зарегистрированные клиентом в этой беседе. Пакеты инструментов, текстовые блоки и блоки размышлений не добавляют раунды; внутренние повторы и резервные модели остаются в одном раунде. Это не платёжный документ.</string>
+    <string name="token_usage_rounds_legacy">История старых версий не регистрировалась. Показаны только новые зарегистрированные взаимодействия.</string>
+    <string name="token_usage_rounds_incomplete">История взаимодействий неполная. Показаны только зарегистрированные взаимодействия.</string>
+    <string name="context_pause_title">Контекст заполнен — задача приостановлена</string>
+    <string name="context_pause_message">Разрешённые методы не освободили достаточно места. Прогресс сохранён. Создайте сводку вручную, выберите модель с большим окном или измените настройки контекста, затем продолжите.</string>
+    <string name="context_pause_image_message">Запрос превышает лимит байтов изображений. Прогресс сохранён. Перед продолжением создайте сводку вручную, измените настройки контекста или удалите изображения.</string>
+    <string name="context_pause_waiting_compact_message">Сводка ещё создаётся. Прогресс сохранён. Дождитесь завершения и явно продолжите задачу.</string>
+    <string name="context_pause_resume">Продолжить после исправления</string>
+    <string name="context_pause_manual_compact">Создать сводку вручную</string>
+    <string name="context_pause_switch_model">Сменить модель</string>
+    <string name="context_pause_compact_unsupported">Текущая модель не может сжать эту беседу. Выберите модель с поддержкой сводок или измените настройки контекста.</string>
+    <string name="scheduled_state_paused">Приостановлено; требуется действие пользователя</string>
+    <string name="context_pause_pending_send_message">Ожидающее содержимое сохранено, но подготовка запроса прервана. Проверьте модель и настройки контекста, затем продолжите.</string>
 </resources>

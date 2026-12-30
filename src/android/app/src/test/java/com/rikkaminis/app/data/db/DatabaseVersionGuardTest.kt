@@ -119,6 +119,14 @@ class DatabaseVersionGuardTest {
         }
     }
 
+    @Test
+    fun `v16 saved progress requires newer database guidance when rolling back to v15`() {
+        assertEquals(guidance, DatabaseVersionGuard.decide(16, 15))
+        assertFalse(DatabaseVersionGuard.isHandledDowngrade(16, 15))
+        assertEquals(proceed, DatabaseVersionGuard.decide(15, 16))
+        assertEquals(proceed, DatabaseVersionGuard.decide(16, 16))
+    }
+
     // ───────────────────────── handled-downgrade whitelist ─────────────────
 
     @Test

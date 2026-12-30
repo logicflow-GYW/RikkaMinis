@@ -51,7 +51,10 @@ internal fun ChatViewModel.streamChatTurnOffloaded(
         context = context,
         instance = instance,
         model = provider.model,
-        messages = redactToolHistoryForModel(messages),
+        // ContextRequestPreparer already applied the final privacy projection
+        // and measured it, including any longer redaction placeholders. Pass
+        // that exact snapshot through instead of projecting again after Ready.
+        messages = messages,
         systemPrompt = systemPrompt,
         maxTokens = maxTokens,
         temperature = temperature,

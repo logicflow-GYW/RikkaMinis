@@ -85,6 +85,9 @@ class T7TraceSchemaMappingTest {
             AgentTerminalReason.DEADLINE_EXCEEDED to "deadline_reached",
             AgentTerminalReason.PROCESS_INTERRUPTED to "process_interrupted",
             AgentTerminalReason.PERSISTENCE_FAILED to "persistence_failed",
+            AgentTerminalReason.CONTEXT_LIMIT_REACHED to "context_limit_reached",
+            AgentTerminalReason.IMAGE_BUDGET_EXCEEDED to "image_budget_exceeded",
+            AgentTerminalReason.CONTEXT_COMPACTION_PENDING to "context_compaction_pending",
             // OUTCOME_UNKNOWN 无 schema 对应，映射到 process_interrupted（最接近语义）
             AgentTerminalReason.OUTCOME_UNKNOWN to "process_interrupted",
         )

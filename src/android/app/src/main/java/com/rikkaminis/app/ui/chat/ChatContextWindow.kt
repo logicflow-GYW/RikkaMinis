@@ -184,6 +184,10 @@ internal fun ChatViewModel.offloadContextIfNeeded(
     lastContextTokens: Int,
     force: Boolean = false,
 ): Int? {
+    if (!com.rikkaminis.app.data.AgentRuntimeLimitsPrefs.autoContextOffloadEnabled()) {
+        offloadUnderDelivered = false
+        return null
+    }
     val sid = activeSessionId
     // [T-adaptive-compact-reserve] Same shifted policy the compact decision
     // uses, so offload always fires strictly before the compact line it is
@@ -363,9 +367,18 @@ internal fun ChatViewModel.offloadContextIfNeeded(
                         )
                     } else ""
                 } ?: ""
+                // Keep every original part if any required write failed.
+                if (part.content.length > 500 && linuxPath.isEmpty()) continue
+                if (part.imageData != null && part.imageData.size > 1024 && imgPath.isEmpty()) continue
                 if (linuxPath.isEmpty()) linuxPath = imgPath
+                if (linuxPath.isEmpty()) continue
                 val stub = ContextOffload.stub(candidate.tokens, bytes, linuxPath)
-                part.copy(content = stub, imageData = null, imageMimeType = null)
+                val text = if (part.content.length > 500) stub else part.content + "\n" + stub
+                val imageReference = if (imgPath.isNotEmpty() && imgPath != linuxPath) "\n[Image: $imgPath]" else ""
+                part.copy(content = text + imageReference,
+                    imageData = if (imgPath.isNotEmpty()) null else part.imageData,
+                    imageMimeType = if (imgPath.isNotEmpty()) null else part.imageMimeType,
+                    imageLinuxPath = imgPath.ifEmpty { part.imageLinuxPath })
             }
             is AgentContentPart.ToolUse -> {
                 // [fix/offload-payload-stub] Unreachable by construction:
@@ -392,6 +405,7 @@ internal fun ChatViewModel.offloadContextIfNeeded(
                 )
                     // Bare ImageData has no toolUseId pairing — replace with a
                     // text part carrying the stub. Mirrors iOS line 7653.
+                if (linuxPath.isEmpty()) continue
                 AgentContentPart.Text(
                     ContextOffload.stub(candidate.tokens, bytes, linuxPath),
                 )
@@ -401,7 +415,17 @@ internal fun ChatViewModel.offloadContextIfNeeded(
 
         if (newPart == null) continue
         parts[candidate.partIdx] = newPart
-        agentHistory[candidate.msgIdx] = msg.copy(contentParts = parts)
+        val removedImage = when (part) {
+            is AgentContentPart.ImageData -> part.data
+            is AgentContentPart.ToolResult -> if ((newPart as? AgentContentPart.ToolResult)?.imageData == null) part.imageData else null
+            else -> null
+        }
+        agentHistory[candidate.msgIdx] = msg.copy(
+            contentParts = parts,
+            imageParts = if (removedImage != null) filterElidedImageParts(
+                msg.imageParts, setOf(com.rikkaminis.app.provider.ImageBudget.ImagePartId.of(removedImage)),
+            ) else msg.imageParts,
+        )
 
         currentTokens -= candidate.tokens
         freedTokens += candidate.tokens
@@ -482,8 +506,10 @@ internal fun ChatViewModel.offloadContextIfNeeded(
 internal fun ChatViewModel.trimContextHistoryWindow(
     contextWindow: Int,
     lastContextTokens: Int,
-) {
-    if (contextWindow <= 0 || agentHistory.isEmpty()) return
+): HistoryActionResult {
+    if (!com.rikkaminis.app.data.AgentRuntimeLimitsPrefs.autoContextTrimEnabled()) return HistoryActionResult.Disabled
+    if (_isCompacting.value) return HistoryActionResult.InFlight
+    if (contextWindow <= 0 || agentHistory.isEmpty()) return HistoryActionResult.Unchanged
     // Headroom: trim to 95% of window so local underestimation (char-based
     // estimate vs real tokenizer) doesn't immediately blow past the cap on
     // the very call we're about to send.
@@ -493,13 +519,13 @@ internal fun ChatViewModel.trimContextHistoryWindow(
     // both are imperfect but API truth is closer for long formed content.
     val baseTokens =
         if (lastContextTokens > 0) lastContextTokens else estimateContextHistoryTokens()
-    if (baseTokens <= 0 || baseTokens <= budget) return
+    if (baseTokens <= 0 || baseTokens <= budget) return HistoryActionResult.Unchanged
 
     // Walk back from the newest real user prompt to find the boundary of
     // the NEWEST complete turn — we always keep at least that many.
     val keepTurns = MIN_CONTEXT_TURNS_TO_KEEP
     val keepFrom = findTurnStartIndexFromEnd(keepTurns)
-    if (keepFrom <= 0) return // whole history is within keep window — nothing to trim
+    if (keepFrom <= 0) return HistoryActionResult.Unchanged // whole history is within keep window — nothing to trim
 
     // Drop messages [0, keepFrom) — each message is a whole turn's message
     // so no tool pair is ever split.
@@ -521,6 +547,7 @@ internal fun ChatViewModel.trimContextHistoryWindow(
         text = context.getString(R.string.sysmsg_context_trimmed, contextWindow, droppedCount),
         iconKind = "compact",
 )
+    return HistoryActionResult.Changed(droppedCount)
 }
 internal fun ChatViewModel.estimateContextHistoryTokens(): Int = estimateHistoryTokens(agentHistory)
 
