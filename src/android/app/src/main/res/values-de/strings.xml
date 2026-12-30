@@ -1795,6 +1795,7 @@
     <string name="runtime_auto_compact_desc">Automatische Zusammenfassungen vor dem Senden, während Aufgaben und bei Kapazitätsengpässen erlauben.</string>
     <string name="runtime_auto_context_trim">Alten Kontext automatisch kürzen</string>
     <string name="runtime_auto_context_trim_desc">Bei Platzbedarf ältere Runden aus späteren Modellanfragen entfernen.</string>
+    <string name="runtime_context_global_hint">Änderungen werden sofort gespeichert und gelten für alle Chats.</string>
     <string name="runtime_context_management_desc">Nach dem Ausschalten werden neue automatische Vorgänge dieser Art übersprungen. Passt die Anfrage weiterhin nicht, wird der Fortschritt gespeichert und die Aufgabe bis zur ausdrücklichen Fortsetzung pausiert. Vorhandene Dateiverweise, Zusammenfassungen und gekürzter Arbeitskontext werden nicht automatisch wiederhergestellt.</string>
     <string name="runtime_context_tool_limits_desc">Grenzen für Werkzeugausgaben, Dateiseiten sowie Bildgröße und Kodierung gelten weiterhin bei der Erzeugung. Sie sind unabhängig von automatischen Änderungen am vorhandenen Verlauf.</string>
     <string name="runtime_limits_section_memory">Gedächtnis</string>
@@ -1834,7 +1835,7 @@
     <string name="usage_run_paused">Lauf wegen erreichtem Budgetlimit pausiert.</string>
     <string name="usage_run_idle">In dieser Sitzung läuft keine Aufgabe.</string>
     <string name="usage_run_local_only">Die Zähler zeigen Rest / Limit. Modellversuche umfassen Wiederholungen und Ausweichmodelle. Die Limits gelten für die App. Das Restkontingent des Anbieters ist unbekannt.</string>
-    <string name="usage_run_sessions">Aktive Sitzungen %2$d / %1$d · Wartend %3$d</string>
+    <string name="usage_run_sessions">Gesamt · Aktiv %2$d / %1$d · Wartend %3$d</string>
     <string name="message_search_title">Nachrichten suchen</string>
     <string name="message_search_hint">Suchbegriffe mit Leerzeichen trennen. Jeder Treffer enthält alle Begriffe.</string>
     <string name="message_search_all_chats">Alle Chats</string>

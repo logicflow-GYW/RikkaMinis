@@ -1793,6 +1793,7 @@
     <string name="runtime_auto_compact_desc">送信前、タスク実行中、容量回復時の自動要約を許可します。</string>
     <string name="runtime_auto_context_trim">古いコンテキストを自動削減</string>
     <string name="runtime_auto_context_trim_desc">空き容量が必要な場合、以後のモデルリクエストから古いラウンドを除外します。</string>
+    <string name="runtime_context_global_hint">変更はすぐに保存され、すべてのチャットに適用されます。</string>
     <string name="runtime_context_management_desc">オフにした方法は以後の自動整理で使われません。それでもリクエストが収まらない場合、進捗を保存して一時停止し、対処後の明示的な再開を待ちます。既存のファイル参照、要約、削減済みの作業コンテキストは自動では元に戻りません。</string>
     <string name="runtime_context_tool_limits_desc">ツール結果の出力取得上限、ファイルのページ分割、画像の寸法やエンコード制限は引き続き適用されます。既存の履歴を自動整理する設定とは独立しています。</string>
     <string name="runtime_limits_section_memory">メモリ</string>
@@ -1832,7 +1833,7 @@
     <string name="usage_run_paused">今回の予算上限に達したため一時停止しました。</string>
     <string name="usage_run_idle">このセッションに実行中のタスクはありません。</string>
     <string name="usage_run_local_only">回数は残り / 上限です。モデル試行には再試行と代替モデルの呼び出しを含みます。アプリ内の上限を表示しています。プロバイダーの残り利用枠は不明です。</string>
-    <string name="usage_run_sessions">実行中のセッション %2$d / %1$d · 待機中 %3$d</string>
+    <string name="usage_run_sessions">全体で実行中 %2$d / %1$d · 待機中 %3$d</string>
     <string name="message_search_title">メッセージを検索</string>
     <string name="message_search_hint">空白で区切ったキーワードをすべて含むメッセージを検索します。</string>
     <string name="message_search_all_chats">すべてのチャット</string>

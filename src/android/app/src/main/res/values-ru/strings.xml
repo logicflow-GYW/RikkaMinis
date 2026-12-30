@@ -1748,6 +1748,7 @@
     <string name="runtime_auto_compact_desc">Разрешить автоматические сводки перед отправкой, во время задач и при нехватке места.</string>
     <string name="runtime_auto_context_trim">Автоматически сокращать старый контекст</string>
     <string name="runtime_auto_context_trim_desc">При нехватке места исключать старые раунды из последующих запросов к модели.</string>
+    <string name="runtime_context_global_hint">Изменения сохраняются сразу и действуют во всех чатах.</string>
     <string name="runtime_context_management_desc">После отключения новые автоматические операции этого типа пропускаются. Если запрос всё ещё не помещается, прогресс сохраняется, а задача приостанавливается до явного продолжения после ваших действий. Существующие ссылки на файлы, сводки и сокращённый рабочий контекст автоматически не восстанавливаются.</string>
     <string name="runtime_context_tool_limits_desc">Ограничения на вывод инструментов, страницы файлов, размер и кодирование изображений по-прежнему действуют при создании результатов. Они независимы от автоматической обработки имеющейся истории.</string>
     <string name="runtime_limits_section_memory">Память</string>
@@ -1787,7 +1788,7 @@
     <string name="usage_run_paused">Запуск приостановлен по достижении лимита.</string>
     <string name="usage_run_idle">В этом сеансе нет активной задачи.</string>
     <string name="usage_run_local_only">Счётчики показывают остаток / лимит. Попытки включают повторные запросы и обращения к резервным моделям. Лимиты действуют в приложении. Остаток квоты провайдера неизвестен.</string>
-    <string name="usage_run_sessions">Активные сеансы %2$d / %1$d · В очереди %3$d</string>
+    <string name="usage_run_sessions">Всего в работе %2$d / %1$d · В очереди %3$d</string>
     <string name="message_search_title">Поиск сообщений</string>
     <string name="message_search_hint">Разделяйте слова пробелами. В каждом сообщении должны быть все искомые слова.</string>
     <string name="message_search_all_chats">Все чаты</string>
