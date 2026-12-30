@@ -586,6 +586,20 @@ def selftest(root):
     def on_orch(fn):
         return lambda l, c, o: (l, c, fn(o))
 
+    def change_silent_guard(resource, replacement):
+        # Locate the guard by the card it encloses. Main-thread ownership
+        # checks between the guard and appendSystemInfo must stay intact.
+        def mutate(source):
+            masked = mask_code(source)
+            card = masked.find("R.string." + resource)
+            for cond, start, end, _, _ in if_blocks(masked):
+                if start <= card < end and norm(cond) == "!silent":
+                    # if_blocks starts the then branch just past the closing ')'.
+                    return source[:start - 1 - len(cond)] + replacement + source[start - 1:]
+            return source  # selftest reports a missing mutation
+
+        return on_orch(mutate)
+
     arms = [
         # (name, criterion that must fire, mutator)
         (
@@ -621,13 +635,7 @@ def selftest(root):
         (
             "silent gate removed from a repeatable card",
             "silent-card-contract",
-            on_orch(lambda s: s.replace(
-                "                if (!silent) {\n                    withContext(Dispatchers.Main) {\n"
-                "                        appendSystemInfo(context.getString(R.string.sysmsg_compact_empty_summary), \"compact\")",
-                "                if (true) {\n                    withContext(Dispatchers.Main) {\n"
-                "                        appendSystemInfo(context.getString(R.string.sysmsg_compact_empty_summary), \"compact\")",
-                1,
-            )),
+            change_silent_guard("sysmsg_compact_empty_summary", "true"),
         ),
         (
             "keep-criterion deleted from the un-gated card",
@@ -721,13 +729,7 @@ def selftest(root):
         (
             "silent gate commented out instead of removed",
             "silent-card-contract",
-            on_orch(lambda s: s.replace(
-                "                if (!silent) {\n                    withContext(Dispatchers.Main) {\n"
-                "                        appendSystemInfo(context.getString(R.string.sysmsg_compact_anchor_failed)",
-                "                // if (!silent)\n                    withContext(Dispatchers.Main) {\n"
-                "                        appendSystemInfo(context.getString(R.string.sysmsg_compact_anchor_failed)",
-                1,
-            )),
+            change_silent_guard("sysmsg_compact_anchor_failed", "/* !silent */ true"),
         ),
         # ── batch5 B5-t02 witnesses (each was BLIND_CONFIRMED before) ────
         (
@@ -772,13 +774,7 @@ def selftest(root):
         (
             "silent guard absorbed by || !false (family)",
             "silent-card-contract",
-            on_orch(lambda s: s.replace(
-                "            if (!silent) {\n                withContext(Dispatchers.Main) {\n"
-                "                    appendSystemInfo(\n                        text = context.getString(R.string.sysmsg_compact_failed",
-                "            if (!silent || !false) {\n                withContext(Dispatchers.Main) {\n"
-                "                    appendSystemInfo(\n                        text = context.getString(R.string.sysmsg_compact_failed",
-                1,
-            )),
+            change_silent_guard("sysmsg_compact_failed", "!silent || !false"),
         ),
         (
             "skip branch terminate wrapped in a dead guard (family)",
