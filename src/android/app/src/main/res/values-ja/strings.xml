@@ -153,30 +153,17 @@
     <string name="standard_sheet_close">閉じる</string>
     <string name="token_usage_sheet_title">セッショントークン使用量</string>
     <string name="token_usage_section_context">コンテキスト</string>
-    <string name="token_usage_context_used">使用済みコンテキスト</string>
-    <string name="token_usage_context_window">コンテキストウィンドウ</string>
-    <string name="token_usage_context_window_group_limit">（グループ上限 %1$s）</string>
-    <string name="token_usage_context_window_group_limit_applied">（グループ上限に基づく %1$s）</string>
     <string name="token_usage_context_window_heuristic_warning">モデルが実際のコンテキストウィンドウを報告していません。これは推測値です。モデル詳細画面で修正してください。</string>
     <string name="token_usage_max_output">最大出力</string>
     <string name="context_full_dialog_title">コンテキスト上限</string>
     <string name="context_full_dialog_body">会話コンテキストが上限に達しました。続けるには新しいチャットを開始するか、チャットをクリアしてください。下書きは保存されています — キャンセルで復元します。</string>
-    <string name="token_usage_section_thinking">思考</string>
-    <string name="token_usage_thinking_label">思考</string>
-    <string name="token_usage_thinking_level">レベル</string>
-    <string name="token_usage_thinking_supported">サポート済み</string>
-    <string name="token_usage_section_tokens">トークン（セッション合計）</string>
     <string name="token_usage_input_with_cache">入力（キャッシュ含む）</string>
     <string name="token_usage_output">出力</string>
-    <string name="token_usage_section_cache">キャッシュ（セッション合計）</string>
     <string name="token_usage_cache_read">キャッシュ読み取り</string>
     <string name="token_usage_cache_write">キャッシュ書き込み</string>
-    <string name="token_usage_section_agent_loop">エージェント実行統計（会話累計）</string>
     <string name="token_usage_total_loops">モデルとのやり取りの回数</string>
     <string name="common_on">オン</string>
     <string name="common_off">オフ</string>
-    <string name="common_yes">はい</string>
-    <string name="common_no">いいえ</string>
     <string name="memory_file_empty">空</string>
 
     <!-- T172 — settings detail screen i18n keys (Appearance, EnvVars, Logs,
@@ -738,7 +725,7 @@
     <string name="chat_menu_clear_chat">チャットをクリア</string>
     <string name="chat_menu_open_terminal">ターミナルを開く</string>
     <string name="appearance_section_chat_menu">チャットメニュー</string>
-    <string name="appearance_chat_menu_summary">チャット「…」メニューの項目を表示・非表示・並べ替えます</string>
+    <string name="appearance_chat_menu_summary">チャットのボタン、メニュー、履歴ドロワーをカスタマイズ</string>
     <string name="appearance_chat_menu_footer">チャット「…」メニューに表示する項目とその順序を選択します。項目を非表示にしてもデータや機能には一切影響しません。メニューから消えるだけで、いつでも再度表示できます。</string>
     <string name="chat_menu_drag_handle">ドラッグして並べ替え</string>
     <string name="chat_menu_open_browser">ブラウザを開く</string>
@@ -1076,6 +1063,8 @@
     <string name="notif_storage_low_space_body">この端末の空きは %1$s のみです。タップしてこのアプリの使用量を確認してください。</string>
     <string name="storage_section_shell_detail">シェルの内訳</string>
     <string name="appearance_chat_menu_section_topbar">トップバーボタン</string>
+    <string name="appearance_chat_menu_section_drawer_header">履歴ドロワーの上部バー</string>
+    <string name="appearance_chat_menu_footer_drawer_header">非表示にしたボタンはここで再表示できます。実行中のタスクには影響しません。</string>
     <string name="input_history_title">入力履歴</string>
     <string name="input_history_topbar_description">トップバーに検索可能なメッセージ一覧を表示します。項目をタップするとそのメッセージに直接ジャンプできます。</string>
     <string name="input_history_search">検索</string>
@@ -1793,6 +1782,7 @@
     <string name="runtime_auto_compact_desc">送信前、タスク実行中、容量回復時の自動要約を許可します。</string>
     <string name="runtime_auto_context_trim">古いコンテキストを自動削減</string>
     <string name="runtime_auto_context_trim_desc">空き容量が必要な場合、以後のモデルリクエストから古いラウンドを除外します。</string>
+    <string name="runtime_context_global_hint">変更はすぐに保存され、すべてのチャットに適用されます。</string>
     <string name="runtime_context_management_desc">オフにした方法は以後の自動整理で使われません。それでもリクエストが収まらない場合、進捗を保存して一時停止し、対処後の明示的な再開を待ちます。既存のファイル参照、要約、削減済みの作業コンテキストは自動では元に戻りません。</string>
     <string name="runtime_context_tool_limits_desc">ツール結果の出力取得上限、ファイルのページ分割、画像の寸法やエンコード制限は引き続き適用されます。既存の履歴を自動整理する設定とは独立しています。</string>
     <string name="runtime_limits_section_memory">メモリ</string>
@@ -1832,7 +1822,7 @@
     <string name="usage_run_paused">今回の予算上限に達したため一時停止しました。</string>
     <string name="usage_run_idle">このセッションに実行中のタスクはありません。</string>
     <string name="usage_run_local_only">回数は残り / 上限です。モデル試行には再試行と代替モデルの呼び出しを含みます。アプリ内の上限を表示しています。プロバイダーの残り利用枠は不明です。</string>
-    <string name="usage_run_sessions">実行中のセッション %2$d / %1$d · 待機中 %3$d</string>
+    <string name="usage_run_sessions">全体で実行中 %2$d / %1$d · 待機中 %3$d</string>
     <string name="message_search_title">メッセージを検索</string>
     <string name="message_search_hint">空白で区切ったキーワードをすべて含むメッセージを検索します。</string>
     <string name="message_search_all_chats">すべてのチャット</string>

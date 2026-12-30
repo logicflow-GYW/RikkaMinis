@@ -1,5 +1,6 @@
 package com.rikkaminis.app.ui.chat
 
+import com.rikkaminis.app.data.model.FallbackExhaustedError
 import com.rikkaminis.app.data.model.LLMError
 import com.rikkaminis.app.data.model.LLMModel
 import com.rikkaminis.app.data.model.LLMStreamChunk
@@ -71,6 +72,22 @@ class ProviderWaitTest {
         assertNotNull(h.groupRouter.activeCooldown("first"))
         assertEquals(2, h.streamRequests.size)
         assertEquals(1, h.modelDispatches.map { it.roundId }.distinct().size)
+    }
+
+    @Test fun fallbackCarriesOnlyTheLastMembersProviderRefusalToTheUsageSheet() = runTest(dispatcher) {
+        val second = FallbackCandidate(ScriptedProvider("second", LLMModel("b", "b", "fixture")), "last")
+        for (quota in listOf(true, false)) {
+            val h = FakeAgentLoopHost()
+            h.scripts.add(TurnScript(throwBefore = frame(LLMError.RateLimited())))
+            val last = if (quota) LLMError.RateLimited(quotaExhausted = true) else LLMError.InvalidApiKey()
+            h.scripts.add(TurnScript(throwBefore = frame(last)))
+            try {
+                run(h, fallbacks = listOf(second))
+                fail("Both members refused the request")
+            } catch (failure: FallbackExhaustedError) {
+                assertEquals(if (quota) "last" else null, failure.limitedRoute)
+            }
+        }
     }
 
     @Test fun overshootSurvivesGenericStreamWrapperWithoutCopyingErrorBody() = runTest(dispatcher) {

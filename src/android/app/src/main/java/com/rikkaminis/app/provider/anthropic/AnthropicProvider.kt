@@ -539,17 +539,21 @@ class AnthropicProvider(
                     "message_delta" -> {
                         event.optJSONObject("usage")?.let { usage ->
                             val delta = parseUsage(usage)
-                            // [FIX-1 / F-190] Field-wise merge instead of a blind
-                            // overwrite: message_delta only knows the output side,
-                            // so any input-side counter it reports as 0 means
-                            // "not restated here", not "zero". Keep the
-                            // message_start values for those fields.
-                            val merged = startUsage?.let { start ->
+                            // Output-only deltas may contain zero placeholders.
+                            // Anthropic meters fresh, read and created tokens
+                            // separately, so a partial update needs a new sum.
+                            val merged = startUsage?.let merge@{ start ->
+                                if (delta.latestContextTokens == 0) {
+                                    return@merge start.copy(outputTokens = delta.outputTokens)
+                                }
+                                val fresh = if (usage.isNull("input_tokens")) start.inputTokens else delta.inputTokens
+                                val read = delta.cacheReadInputTokens ?: start.cacheReadInputTokens
+                                val created = delta.cacheCreationInputTokens ?: start.cacheCreationInputTokens
                                 delta.copy(
-                                    inputTokens = if (delta.inputTokens != 0) delta.inputTokens else start.inputTokens,
-                                    cacheReadInputTokens = delta.cacheReadInputTokens ?: start.cacheReadInputTokens,
-                                    cacheCreationInputTokens = delta.cacheCreationInputTokens ?: start.cacheCreationInputTokens,
-                                    latestContextTokens = if (delta.latestContextTokens != 0) delta.latestContextTokens else start.latestContextTokens,
+                                    inputTokens = fresh,
+                                    cacheReadInputTokens = read,
+                                    cacheCreationInputTokens = created,
+                                    latestContextTokens = anthropicUsageAccounting(fresh, read, created).second,
                                 )
                             } ?: delta
                             startUsage = merged
@@ -1685,14 +1689,9 @@ class AnthropicProvider(
         // panel: an unreported field should be shown as unknown, not as a real
         // zero.
         //
-        // Presence (`has`) is the discriminator, not the value: a genuine 0
-        // from a caching provider still serializes as 0, which is correct.
-        val cacheRead = if (json.has("cache_read_input_tokens")) {
-            json.optInt("cache_read_input_tokens", 0)
-        } else null
-        val cacheCreate = if (json.has("cache_creation_input_tokens")) {
-            json.optInt("cache_creation_input_tokens", 0)
-        } else null
+        // Missing, null and malformed fields are not reports.
+        val cacheRead = json.optInt("cache_read_input_tokens", -1).takeIf { it >= 0 }
+        val cacheCreate = json.optInt("cache_creation_input_tokens", -1).takeIf { it >= 0 }
         // Anthropic input_tokens is fresh-only (cache metered separately), so
         // fresh input = input_tokens as-is and context = input + cache. See
         // anthropicUsageAccounting for the verified semantics.

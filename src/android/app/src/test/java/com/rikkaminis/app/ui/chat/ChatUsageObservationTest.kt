@@ -1,6 +1,7 @@
 package com.rikkaminis.app.ui.chat
 
 import com.rikkaminis.app.agent.runtime.AgentExecutionBudget
+import com.rikkaminis.app.data.model.LLMUsage
 import com.rikkaminis.app.data.repository.ChatExecutionRepository
 import com.rikkaminis.app.data.repository.FakeChatExecutionDao
 import com.rikkaminis.app.data.repository.ModelInteractionStats
@@ -26,7 +27,105 @@ class ChatUsageObservationTest {
             "malformed", """{"latestContextTokens":0}""",
         )
         val stats = observeUsageTotals(flowOf(rows), flowOf(null)).first()
-        assertEquals(SessionTokenStats(6, 2, 3, 4, 700, null, false, "unrecorded_history"), stats)
+        assertEquals(
+            SessionTokenStats(6, 2, 3, 4, 700, null, false, "unrecorded_history", TokenReports(5, 2, 1, 1, 1)),
+            stats,
+        )
+        assertEquals(13L, stats.reportedInput)
+        assertNull(stats.cacheHitPercent)
+    }
+
+    @Test fun onlyConfirmedEmptySessionsDisplayZeroWithoutReports() = runBlocking {
+        suspend fun empty(rounds: ModelInteractionStats?) =
+            observeUsageTotals(flowOf(emptyList()), flowOf(rounds)).first()
+        val new = empty(ModelInteractionStats(0, true))
+        assertEquals(0L, new.reportedInput)
+        assertEquals(0L, new.reportedOutput)
+        assertEquals(0L, new.modelInteractionRounds)
+        assertNull(new.lastContext)
+        assertNull(new.reportedRead)
+        assertNull(new.reportedWrite)
+        assertNull(new.cacheHitPercent)
+        val legacy = empty(ModelInteractionStats(0, false, "legacy_history"))
+        assertNull(legacy.reportedInput)
+        assertNull(legacy.reportedOutput)
+        assertNull(legacy.modelInteractionRounds)
+        assertEquals("legacy_history", legacy.interactionCoverageReason)
+        val partial = empty(ModelInteractionStats(3, false))
+        assertEquals(3L, partial.modelInteractionRounds)
+        assertFalse(partial.interactionCoverageComplete)
+        assertNull(partial.reportedInput)
+        assertNull(empty(ModelInteractionStats(1, true)).reportedOutput)
+    }
+
+    @Test fun persistedZeroIsDistinctFromMissingOrLegacyCoalescedZero() = runBlocking {
+        suspend fun stats(json: String) = observeUsageTotals(flowOf(listOf(json)), flowOf(null)).first()
+        val zero = stats(buildUsageJson(LLMUsage(20, 0, 0, 0)))
+        assertEquals(0L, zero.reportedOutput)
+        assertEquals(0L, zero.reportedRead)
+        assertEquals(0L, zero.reportedWrite)
+        assertEquals(0.0, zero.cacheHitPercent!!, 0.0)
+        assertNull(stats(buildUsageJson(LLMUsage(0, 0, 0, 0))).cacheHitPercent)
+        for (row in listOf(
+            buildUsageJson(LLMUsage(20, 0)),
+            """{"inputTokens":20,"cacheReadTokens":0,"cacheCreationTokens":0}""",
+            """{"inputTokens":20,"cacheReadTokens":null,"hasCacheRead":true,"hasCacheCreation":true}""",
+            "invalid",
+        )) {
+            val value = stats(row)
+            assertNull(value.reportedRead)
+            assertNull(value.reportedWrite)
+            assertNull(value.cacheHitPercent)
+        }
+    }
+
+    @Test fun unreportedReplyPreservesKnownTotalsButInvalidatesHitRate() = runBlocking {
+        val report = buildUsageJson(LLMUsage(20, 3, cacheReadInputTokens = 0, latestContextTokens = 20))
+        val totals = observeUsageTotals(
+            flowOf(listOf(report, "{}")), flowOf(ModelInteractionStats(2, true)),
+        ).first()
+        assertEquals(TokenReports(rows = 2, inputs = 1, outputs = 1, reads = 1), totals.reports)
+        assertEquals(20L, totals.reportedInput)
+        assertEquals(3L, totals.reportedOutput)
+        assertEquals(20, totals.lastContext)
+        assertEquals(0L, totals.reportedRead)
+        assertNull(totals.cacheHitPercent)
+    }
+
+    @Test fun legacyCacheKeysAreCountedOnceAndExplicitNewValuesWin() = runBlocking {
+        val old = """"cacheReadInputTokens":22,"cacheCreationInputTokens":11"""
+        suspend fun stats(extra: String) = observeUsageTotals(
+            flowOf(listOf("""{"inputTokens":10,$old$extra}""")), flowOf(null),
+        ).first()
+        val legacy = stats("")
+        assertEquals(43L, legacy.reportedInput)
+        assertEquals(22L, legacy.reportedRead)
+        assertEquals(11L, legacy.reportedWrite)
+        val both = stats(""","cacheReadTokens":0,"hasCacheRead":true,"cacheCreationTokens":3""")
+        assertEquals(13L, both.reportedInput)
+        assertEquals(0L, both.reportedRead)
+        assertEquals(3L, both.reportedWrite)
+    }
+
+    @Test fun readsAndWritesAreIncludedOnceAndCoverageIsIndependent() = runBlocking {
+        val rows = listOf(
+            buildUsageJson(LLMUsage(49_000, 12_800, 6_400, 129_200, 36_200)),
+            buildUsageJson(LLMUsage(0, 0, cacheReadInputTokens = 0)),
+        )
+        val full = observeUsageTotals(flowOf(rows), flowOf(null)).first()
+        assertEquals(184_600L, full.reportedInput)
+        assertEquals(12_800L, full.reportedOutput)
+        assertEquals(36_200, full.lastContext)
+        assertEquals(129_200L, full.reportedRead)
+        assertEquals(6_400L, full.reportedWrite)
+        assertEquals(70.0, full.cacheHitPercent!!, 0.02)
+        assertEquals(TokenReports(2, 2, 2, 2, 1), full.reports)
+        val partial = observeUsageTotals(
+            flowOf(rows + buildUsageJson(LLMUsage(1, 0))), flowOf(null),
+        ).first()
+        assertEquals(129_200L, partial.reportedRead)
+        assertEquals(184_601L, partial.reportedInput)
+        assertNull(partial.cacheHitPercent)
     }
 
     @Test fun unchangedUsageAndRoundOnlyUpdatesDoNotReparseTenThousandRows() = runBlocking {

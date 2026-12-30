@@ -35,7 +35,7 @@ interface ChatExecutionDao {
     fun observeRoundCount(sessionId: String): Flow<Long>
 
     // Only this stream observes messages. A new dispatch alone must not re-read token JSON.
-    @Query("SELECT token_usage FROM messages WHERE session_id = :sessionId AND token_usage IS NOT NULL ORDER BY sort_order ASC")
+    @Query(SESSION_TOKEN_USAGES_SQL)
     fun observeTokenUsages(sessionId: String): Flow<List<String>>
 
     @Query("SELECT * FROM model_dispatches WHERE session_id = :sessionId ORDER BY dispatched_at DESC, attempt_id LIMIT :limit")

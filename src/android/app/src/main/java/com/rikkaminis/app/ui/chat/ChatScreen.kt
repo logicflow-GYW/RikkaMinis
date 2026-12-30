@@ -509,7 +509,7 @@ fun ChatScreen(
     var showSkillsSheet by remember { mutableStateOf(false) }
     // [T-mcp-integration-android] MCPs-in-Session sheet visibility.
     var showMcpsSheet by remember { mutableStateOf(false) }
-    var showTokenUsageSheet by remember { mutableStateOf(false) }
+    var showTokenUsageSheet by rememberSaveable(sessionId) { mutableStateOf(false) }
     // [bottom-toolbar-customizable] Export format picker shared by the "..." menu
     // and the history-drawer footer (replaces the old inline submenu).
     var showExportFormatSheet by remember { mutableStateOf(false) }
@@ -2198,6 +2198,8 @@ fun ChatScreen(
             ChatHistoryDrawer(
                 chatRepository = chatRepository,
                 currentSessionId = viewModel.currentSessionId,
+                headerTasksVisible = chatActions.drawerHeaderTasksVisible,
+                headerSearchVisible = chatActions.drawerHeaderSearchVisible,
                 onMessageClick = { id, messageId ->
                     historyDrawerScope.launch {
                         historyDrawerState.close()
@@ -4292,10 +4294,7 @@ fun ChatScreen(
                         }
                         } // Box (alpha wrapper)
                     }
-                    val lastAssistantHasError = messages
-                        .lastOrNull { it.role == "assistant" }
-                        ?.error
-                        ?.isNotBlank() == true
+                    val currentTurnHasError = !messages.getOrNull(messages.currentAssistantIndex())?.error.isNullOrBlank()
                     // The transcript's fixed band owns the normal typing/waiting
                     // indicator; tool progress is independently shown by the toolbar.
                     item(key = "__typing_band__", contentType = "typing_band") {
@@ -4336,7 +4335,7 @@ fun ChatScreen(
                             }
                         }
                     }
-                    if (contextPause == null && canResume && !isStreaming && error == null && !lastAssistantHasError) {
+                    if (contextPause == null && canResume && !isStreaming && error == null && !currentTurnHasError) {
                         item(key = "__resume_banner__", contentType = "resume_banner") {
                             ResumeBanner(onResume = {
                                 viewModel.resume()
@@ -4846,6 +4845,7 @@ fun ChatScreen(
     if (showTokenUsageSheet) {
         TokenUsageSheet(
             viewModel = viewModel,
+            routeSessionId = sessionId,
             onDismiss = { showTokenUsageSheet = false },
         )
     }

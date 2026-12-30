@@ -13,6 +13,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Checklist
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -33,6 +37,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -42,20 +47,22 @@ import kotlin.math.roundToInt
  * Chat action customization — dedicated screen reached from
  * Settings → Appearance → Chat Menu.
  *
- * Two independent sections:
+ * The top bar, composer and history drawer header have fixed switches.
+ * The reorderable menus and footer are independent of those switches:
  *   (A) Top-right menu — the twelve menu-renderable actions each have a
  *       visibility Switch; the order defines the "..." menu rendering. The
  *       two footer-only actions (Token Usage, Settings) are intentionally
  *       absent: the menu's rendering loop has no branch for them, so a
  *       switch would be a dead control.
- *   (B) History drawer footer — all twelve pool entries have a pin Switch; the order
+ *   (B) History drawer footer — all fourteen pool entries have a pin Switch; the order
  *       defines the footer FlowRow rendering. SETTINGS, when pinned, is
  *       always anchored last (its row is non-draggable + shows a "fixed
  *       right" hint; it is also a *wall* for the other rows' drags, so no
  *       gesture can swap it out of that slot — F-12); the row is always
  *       listed so it can always be re-pinned.
+ *   (C) Composer attach menu — each attachment action has a visibility Switch.
  *
- * Each row has a drag handle (≡) to grab and reorder (long-press + drag,
+ * Each movable row has a drag handle (≡) to grab and reorder (long-press + drag,
  * live swap as you cross the half-row boundary). Order and visibility / pin
  * are persisted to appearance_prefs via ChatMenuPrefs, so they round-trip
  * through minis-config and every local backup automatically.
@@ -138,11 +145,10 @@ fun ChatMenuSettingsScreen(
             .getSharedPreferences(ChatMenuPrefs.PREFS, android.content.Context.MODE_PRIVATE)
         val listener =
             android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-                if (key != null && (
-                        key.startsWith("chatMenu.") ||
-                            key == ChatMenuPrefs.TOP_BAR_INPUT_HISTORY_PREF ||
-                            key == ChatMenuPrefs.COMPOSER_MODEL_PICKER_BUTTON_PREF
-                    )
+                // Android 11+ sends a null key when all preferences are cleared.
+                if (key == null || key.startsWith("chatMenu.") ||
+                    key == ChatMenuPrefs.TOP_BAR_INPUT_HISTORY_PREF ||
+                    key == ChatMenuPrefs.COMPOSER_MODEL_PICKER_BUTTON_PREF
                 ) {
                     prefsTick++
                     if (draggingEntry == null) {
@@ -228,6 +234,28 @@ fun ChatMenuSettingsScreen(
                     ChatMenuPrefs.setComposerModelPickerVisible(prefs, newValue)
                     prefsTick++
                 },
+            )
+        }
+
+        SettingsSection(
+            header = stringResource(R.string.appearance_chat_menu_section_drawer_header),
+            footer = stringResource(R.string.appearance_chat_menu_footer_drawer_header),
+        ) {
+            // Re-read both switches on external config writes and restores.
+            @Suppress("UNUSED_EXPRESSION")
+            prefsTick
+            DrawerHeaderSwitch(
+                icon = Icons.Default.Checklist,
+                title = stringResource(R.string.task_list_title),
+                checked = ChatMenuPrefs.isDrawerHeaderTasksVisible(prefs),
+                onCheckedChange = { ChatMenuPrefs.setDrawerHeaderTasksVisible(prefs, it) },
+            )
+            DrawerHeaderSwitch(
+                icon = Icons.Default.Search,
+                title = stringResource(R.string.message_search_title),
+                checked = ChatMenuPrefs.isDrawerHeaderSearchVisible(prefs),
+                onCheckedChange = { ChatMenuPrefs.setDrawerHeaderSearchVisible(prefs, it) },
+                showDivider = false,
             )
         }
 
@@ -392,6 +420,24 @@ fun ChatMenuSettingsScreen(
         }
 
     }
+}
+
+/** Expose the whole row as one labelled switch to accessibility services. */
+@Composable
+private fun DrawerHeaderSwitch(
+    title: String,
+    icon: ImageVector,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    showDivider: Boolean = true,
+) {
+    SettingsRow(
+        title = title,
+        icon = icon,
+        modifier = Modifier.toggleable(checked, role = Role.Switch, onValueChange = onCheckedChange),
+        trailing = { Switch(checked = checked, onCheckedChange = null) },
+        showDivider = showDivider,
+    )
 }
 
 /**

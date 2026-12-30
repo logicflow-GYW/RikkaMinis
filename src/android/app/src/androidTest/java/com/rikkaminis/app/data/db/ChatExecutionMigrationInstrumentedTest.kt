@@ -9,6 +9,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.rikkaminis.app.data.repository.ChatExecutionRepository
 import com.rikkaminis.app.data.repository.ChatRepository
 import com.rikkaminis.app.backup.importChatSections
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -32,6 +33,23 @@ abstract class ContextLegacyV15Database : RoomDatabase() {
 @RunWith(AndroidJUnit4::class)
 class ChatExecutionMigrationInstrumentedTest {
     private val context: Context get() = InstrumentationRegistry.getInstrumentation().targetContext
+
+    @Test fun bothUsageQueriesKeepUnreportedRepliesInOrderAndIgnorePrompts() = runBlocking {
+        val room = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+        try {
+            val chat = room.chatDao()
+            for (id in listOf("s", "other")) chat.insertSession(ChatSessionEntity(id, null, "m", 1, 1))
+            val report = """{"inputTokens":20,"cacheReadTokens":0,"hasCacheRead":true}"""
+            chat.insertMessage(MessageEntity("a2", "s", "assistant", "[]", 4, sortOrder = 3))
+            chat.insertMessage(MessageEntity("q2", "s", "user", "[]", 3, sortOrder = 2))
+            chat.insertMessage(MessageEntity("a1", "s", "assistant", "[]", 2, report, sortOrder = 1))
+            chat.insertMessage(MessageEntity("q1", "s", "user", "[]", 1, sortOrder = 0))
+            chat.insertMessage(MessageEntity("a3", "other", "assistant", "[]", 1, sortOrder = 0))
+            val expected = listOf(report, "{}")
+            assertEquals(expected, chat.tokenUsages("s"))
+            assertEquals(expected, room.chatExecutionDao().observeTokenUsages("s").first())
+        } finally { room.close() }
+    }
 
     @Test fun realImportRollsBackHistoryWhenCoverageCannotCommit() = runBlocking {
         val room = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()

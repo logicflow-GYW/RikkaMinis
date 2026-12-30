@@ -21,6 +21,15 @@ class ChatReliabilityTest {
         assertEquals("db1", a1.persistedAssistantId(emptyMap()))
     }
 
+    @Test fun oldErrorOnlyBlocksResumeUntilTheNextPromptStarts() {
+        val failed = ChatMessage("a1", "assistant", "", error = "offline")
+        val next = ChatMessage("q2", "user", "next")
+        val queued = listOf(failed, next.copy(isQueued = true))
+        assertEquals(failed, queued.getOrNull(queued.currentAssistantIndex()))
+        val started = listOf(failed, next)
+        assertNull(started.getOrNull(started.currentAssistantIndex()))
+    }
+
     @Test fun focusUsesVisibleTailAndOptionalHeader() {
         val raw = List(401) { ChatMessage("m$it", "user", "msg $it") } +
             ChatMessage("bridge", "assistant", "(Interrupted mid-task to handle your new message. Will return to the prior task after.)")

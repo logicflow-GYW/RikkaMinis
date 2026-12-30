@@ -35,9 +35,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.rikkaminis.app.R
 import com.rikkaminis.app.data.db.ChatSessionEntity
 import com.rikkaminis.app.data.repository.ChatRepository
@@ -46,6 +50,7 @@ import com.rikkaminis.app.service.SessionActivityTracker
 import com.rikkaminis.app.service.SessionConcurrencyManager
 import com.rikkaminis.app.ui.components.MinisAlertDialog
 import com.rikkaminis.app.ui.components.MinisTextButton
+import com.rikkaminis.app.ui.components.pollWhileStarted
 import com.rikkaminis.app.ui.sessions.relativeDate
 import com.rikkaminis.app.ui.theme.ChatColors
 import java.text.DateFormat
@@ -120,6 +125,7 @@ private fun TaskList(
         taskGroups(sessions.keys, receipts, active + running, queued, pauses, filter)
     }
     Column(Modifier.fillMaxSize()) {
+        TaskConcurrencySummary()
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for (option in TaskFilter.entries) {
@@ -127,12 +133,15 @@ private fun TaskList(
                     label = { Text(taskFilterLabel(option)) })
             }
         }
-        MinisTextButton(onClick = choose, modifier = Modifier.padding(horizontal = 8.dp)) {
-            Icon(Icons.Default.EditNote, null)
-            Text(stringResource(R.string.task_list_notebook), Modifier.padding(start = 8.dp))
-        }
-        if (groups.isEmpty()) TaskHint(stringResource(R.string.task_list_empty))
-        LazyColumn(Modifier.weight(1f)) {
+        LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+            // Leave room for task rows on short screens even when the summary wraps.
+            item(key = "notebook") {
+                MinisTextButton(onClick = choose, modifier = Modifier.padding(horizontal = 8.dp)) {
+                    Icon(Icons.Default.EditNote, null)
+                    Text(stringResource(R.string.task_list_notebook), Modifier.padding(start = 8.dp))
+                }
+            }
+            if (groups.isEmpty()) item { TaskHint(stringResource(R.string.task_list_empty)) }
             for ((id, group) in groups) {
                 val children = group.filter { it.sessionId != id }
                 items(group.filter { it.sessionId == id }, key = { it.key }) {
@@ -191,6 +200,30 @@ private fun TaskList(
             },
         )
     }
+}
+
+@Composable
+private fun TaskConcurrencySummary() {
+    // Per-session flows deduplicate simultaneous runs, and filters can hide whole sessions.
+    var occupancy by remember { mutableStateOf(SessionConcurrencyManager.occupancy()) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle) {
+        lifecycle.pollWhileStarted { occupancy = SessionConcurrencyManager.occupancy() }
+    }
+    val limit = SessionConcurrencyManager.effectiveMax
+    val scope = stringResource(R.string.message_search_all_chats)
+    val counts = stringResource(R.string.settings_max_concurrent_subtitle, limit, occupancy.active, occupancy.waiting)
+    Text(
+        text = stringResource(R.string.usage_run_sessions, limit, occupancy.active, occupancy.waiting),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 8.dp)
+            .clearAndSetSemantics {
+                // Read each value with its label instead of announcing the ratio twice.
+                contentDescription = scope
+                stateDescription = counts
+            },
+    )
 }
 
 @Composable

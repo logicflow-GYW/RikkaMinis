@@ -64,7 +64,7 @@ internal fun ChatViewModel.unwrapFlowException(e: Throwable): Throwable {
  */
 internal fun ChatViewModel.reportAgentLoopError(e: Exception) {
     if (e is com.rikkaminis.app.data.model.FallbackExhaustedError) {
-        val failedAssistantId = setInlineError(e.summary, e.detail)
+        val failedAssistantId = setInlineError(e.summary, e.detail, e.limitedRoute)
         // Only the row that received this failure may offer the continuation.
         _fallbackContinue.value = _fallbackContinue.value.offer(
             e,
@@ -80,14 +80,15 @@ internal fun ChatViewModel.reportAgentLoopError(e: Exception) {
         // banner means auto-retry AND fallback both failed — show a human
         // summary, not the raw "Stream error" wrap message. The original
         // failure stays visible in logcat (Minis.ModelExecution* tags).
-        val errSummary = errActual.providerLimit()?.summary { id, args -> context.getString(id, *args) }
+        val limit = errActual.providerLimit()
+        val errSummary = limit?.summary { id, args -> context.getString(id, *args) }
             ?: when (errActual) {
                 is com.rikkaminis.app.sandbox.offload.ModelStreamErrorException ->
                     context.getString(R.string.error_stream_interrupted)
                 is com.rikkaminis.app.data.model.LLMError -> errActual.userMessage
                 else -> errActual.message?.takeIf { it.isNotBlank() } ?: "Unknown error"
             }
-        setInlineError(errSummary, errActual.message)
+        setInlineError(errSummary, errActual.message, limit?.let { rateEntry() })
     }
 }
 

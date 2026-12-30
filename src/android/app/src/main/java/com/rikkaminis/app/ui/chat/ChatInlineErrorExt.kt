@@ -29,7 +29,11 @@ internal fun ChatMessage.persistedAssistantId(live: Map<String, List<String>>): 
  *  on screen even though streaming is over. The flag is per-message and
  *  is not implicitly cleared by isStreaming=false. Returns the exact in-memory
  *  row that received the banner, or null for a top-level error. */
-internal fun ChatViewModel.setInlineError(errorText: String, detail: String? = null): String? {
+internal fun ChatViewModel.setInlineError(
+    errorText: String,
+    detail: String? = null,
+    limitedRoute: String? = null,
+): String? {
     // [T-error-persist-android] Never let an empty/blank error string reach
     // the banner. The UI gate is `message.error?.let { … }` — a non-null ""
     // would render an EMPTY error banner, and (now that errors persist) it
@@ -65,6 +69,7 @@ internal fun ChatViewModel.setInlineError(errorText: String, detail: String? = n
             // [T-error-no-permanent-scars] errorDetail is in-memory only
             // (never persisted) — see ChatMessage.errorDetail.
             errorDetail = detail,
+            limitedRoute = limitedRoute,
             isStreaming = false,
             isAwaitingModelResponse = false,
         )
