@@ -1512,7 +1512,10 @@ class ChatViewModel(
     internal val _compactSummary = MutableStateFlow<String?>(null)
     val compactSummary: StateFlow<String?> = _compactSummary.asStateFlow()
 
-    /** True when a compact-summary LLM call is in flight (UI disables further sends). */
+    // Deletion suspends while reading and rewriting Room. Do not start a
+    // summary over a transcript that is being removed.
+    internal val deletingUserTurn = java.util.concurrent.atomic.AtomicBoolean(false)
+    /** True while a summary is being generated or committed. */
     internal val _isCompacting = MutableStateFlow(false)
     val isCompacting: StateFlow<Boolean> = _isCompacting.asStateFlow()
 
@@ -1721,11 +1724,9 @@ class ChatViewModel(
         override val activeSessionId: String get() = this@ChatViewModel.activeSessionId
         override val pendingContextLogicalRoundId: String? get() = (_contextPause.value ?: pendingContextSend)?.logicalRoundId
         override val pendingContextContinuationTail: String? get() = _contextPause.value?.continuationTail
-        override val pendingContextWindowTokens: Int? get() = _contextPause.value
-            ?.takeIf { it.modelId == currentProvider?.model?.id }?.providerWindowTokens
+        override val pendingProviderWindow: Pair<String, Int>? get() = _contextPause.value?.scopedProviderWindow()
         override val isContextCompacting: Boolean get() = _isCompacting.value || compactJob?.isActive == true
         override suspend fun awaitContextCompaction(): Boolean = this@ChatViewModel.awaitAutoCompactIfNeeded()
-        override fun contextConditionFingerprint(): String = this@ChatViewModel.contextConditionFingerprint()
         override suspend fun pauseForContext(descriptor: ContextPauseDescriptor) = this@ChatViewModel.pauseForContext(descriptor)
         override suspend fun onContextRequestReady() = this@ChatViewModel.onContextRequestReady()
         override suspend fun recordModelDispatch(logicalRoundId: String, attemptId: String, runId: String, modelId: String) {
@@ -3562,7 +3563,7 @@ class ChatViewModel(
      * of truth.
      */
     fun rerunFromToolBlock(assistantMessageId: String, blockId: String): Boolean {
-        if (_isStreaming.value) return false
+        if (_isStreaming.value || _isCompacting.value) return false
         val messages = _messages.value
         val asstIdx = messages.indexOfFirst { it.id == assistantMessageId }
         if (asstIdx < 0) return false
@@ -3814,9 +3815,16 @@ class ChatViewModel(
      * Mirrors iOS's edit/retry behavior — no duplicate user messages.
      */
     fun retryFromMessage(messageId: String) {
-        if (_isStreaming.value) return
-        _canResume.value = false
-        _fallbackContinue.value = _fallbackContinue.value.clear()
+        if (_isStreaming.value || _isCompacting.value) return
+        val messages = _messages.value
+        val index = messages.indexOfFirst { it.id == messageId }
+        if (index < 0) return
+        val message = messages[index]
+        // Only persisted turns have a retry cutoff. A queued prompt belongs
+        // to the drain, including when the current turn is paused.
+        if (message.role != "user" || message.isQueued ||
+            !userRowHasVisibleContent(message.content, message.imageUris, message.attachmentUris)
+        ) return
         // T7-A: 观察 —— 用户请求重试消息（开启新 run；旧 run 若已关闭则事件落空无害）
         traceObserver.t7Retry(
             operationType = "user_retry",
@@ -3828,18 +3836,8 @@ class ChatViewModel(
             maxAttempts = null,
             willRetry = true,
         )
-        val messages = _messages.value
-        val index = messages.indexOfFirst { it.id == messageId }
-        if (index < 0) return
-        val message = messages[index]
         // [T-android-tool-autoscroll] Start-of-turn snap — see resume().
         _forceScrollToBottom.tryEmit(Unit)
-        // [B-05 deep-audit-1037] The old guard was content-only: a pure
-        // attachment message (blank caption, attachments present) could never
-        // be retried. The verdict goes through the ONE shared predicate.
-        if (message.role != "user" ||
-            !userRowHasVisibleContent(message.content, message.imageUris, message.attachmentUris)
-        ) return
 
         val initialProvider = currentProvider
         if (initialProvider == null) {
@@ -3857,6 +3855,8 @@ class ChatViewModel(
                 _isStreaming.value = true
             }
         ) return
+        _canResume.value = false
+        _fallbackContinue.value = _fallbackContinue.value.clear()
         _error.value = null
 
         // T149: snapshot messages about to be truncated so we can revoke any
@@ -3864,35 +3864,8 @@ class ChatViewModel(
         // the on-disk daily log with entries the user has just rewound past.
         val deletedMessages = messages.subList(index + 1, messages.size).toList()
 
-        // Truncate UI messages: keep up to and including this user message.
-        // T189: if the retried bubble was still in the queued state (manual
-        // retry of a queued message before resumeQueueAfterCancel's grace
-        // window — or fallback when auto-resume is disabled), flip it out of
-        // queued visuals and drop its queue entry so the upcoming send
-        // doesn't double up against a later auto-drain.
-        val retainedHead = messages.subList(0, index + 1).map { m ->
-            if (m.id == messageId && m.isQueued) {
-                m.queuedPromptId?.let { pid ->
-                    _promptQueue.value = _promptQueue.value.filterNot { it.id == pid }
-                }
-                m.copy(isQueued = false, queuedPromptId = null)
-            } else m
-        }
-        _messages.value = retainedHead
-        // [fix/same-class-cleanup] The truncation above rewound past queued
-        // bubbles too (they sit at the tail of _messages), but their
-        // _promptQueue entries SURVIVE — the bubble vanishes from the UI
-        // while the queue keeps it: invisible, not withdrawable (the
-        // withdraw button lives on the bubble), and it fires later when the
-        // drain runs. Mirror the reload path's re-attach
-        // (loadSession tail) so a queued prompt the rewind swept past stays
-        // visible and cancellable — same fix, another entry point.
-        val droppedQueued = _promptQueue.value.filter { q ->
-            _messages.value.none { it.queuedPromptId == q.id }
-        }
-        if (droppedQueued.isNotEmpty()) {
-            _messages.value = _messages.value + droppedQueued.map { queuedPromptBubble(it) }
-        }
+        val retainedHead = messages.subList(0, index + 1)
+        _messages.value = retainedHead.withQueuedPrompts(_promptQueue.value)
         // T-streaming-side-channel: scrub stream deltas pointing at
         // messages we just truncated so they can't resurface later.
         val keptIds = retainedHead.mapTo(mutableSetOf()) { it.id }
@@ -3917,7 +3890,7 @@ class ChatViewModel(
             // Find the DB sort_order cutoff for this user message.
             // UI visible user messages are the N-th user msg with actual text content.
             // Count which visible user message this is (0-based).
-            val visibleUserIndex = messages.subList(0, index + 1).count { it.role == "user" } - 1
+            val visibleUserIndex = messages.subList(0, index + 1).count { it.role == "user" && !it.isQueued } - 1
             val dbMessages = chatRepository.loadMessages(sid)
             // Walk DB rows, counting visible user messages (those with non-toolResult text)
             var visibleUserCount = 0
@@ -4002,9 +3975,9 @@ class ChatViewModel(
      * Mirrors iOS AIChatViewModel.editMessage(_:) (L2468).
      */
     fun editMessage(messageId: String): String? {
-        if (_isStreaming.value) return null
+        if (_isStreaming.value || _isCompacting.value) return null
         val msg = _messages.value.firstOrNull { it.id == messageId } ?: return null
-        if (msg.role != "user") return null
+        if (msg.role != "user" || msg.isQueued) return null
         var text = msg.content
         val startIdx = text.indexOf("<user-attached-files>")
         if (startIdx >= 0) {
@@ -4451,6 +4424,13 @@ class ChatViewModel(
         // Admission uses the final request projection in AgentLoopEngine. Old usage
         // cannot reject a shorter edit, a manual summary or a larger model.
         val editingSend = _editingMessageId.value != null
+        // A normal send can safely append and wait for the shared summary.
+        // An edit would delete rows the summary may still be using.
+        if (editingSend && _isCompacting.value) {
+            appendSystemInfo(context.getString(R.string.sysmsg_wait_compact), "compact")
+            restoreComposerAfterRefusal(text)
+            return SendAdmission.REJECTED
+        }
         if (_contextPause.value != null && !editingSend) {
             if (!enqueuePromptIfStreaming(text)) {
                 restoreComposerAfterRefusal(text)
@@ -4591,7 +4571,10 @@ class ChatViewModel(
                 // the whole paste and only a session reload folds it.
                 pasteStartIndex = pasteSplitInTrimmed,
             )
-            _messages.value = _messages.value + userMsg
+            _messages.update { current ->
+                val appended = current + userMsg
+                if (editingId != null) appended.withQueuedPrompts(_promptQueue.value) else appended
+            }
             val imageParts = prepared.imageParts
 
             // T132: build the user contentParts in iOS order — caption first

@@ -1,5 +1,6 @@
 package com.rikkaminis.app.ui.chat
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -28,6 +29,35 @@ import org.junit.Test
  * Source: `src/android/app/src/main/java/com/rikkaminis/app/ui/chat/ChatQueueInterruption.kt`
  */
 class QueuedDrainPersistenceTest {
+
+    @Test
+    fun `prepared head must still be pending and unpaused before either queue consumer commits`() {
+        val prepared = QueuedPrompt("selected", "Read my attachment")
+        val next = QueuedPrompt("next", "Read my attachment")
+        assertTrue(listOf(prepared.copy(), next).canConsumeQueuedPrompt(prepared.id, paused = false))
+        assertFalse(listOf(prepared, next).canConsumeQueuedPrompt(prepared.id, paused = true))
+        assertFalse(listOf(next).canConsumeQueuedPrompt(prepared.id, paused = false))
+        assertFalse(emptyList<QueuedPrompt>().canConsumeQueuedPrompt(prepared.id, paused = false))
+        for (body in listOf(injectBody(), drainBody())) {
+            val prepare = body.indexOf("prepareUserAttachments(")
+            val check = body.indexOf(".canConsumeQueuedPrompt(")
+            val consume = body.indexOf("if (combinedParts.isEmpty())")
+            assertTrue(prepare >= 0 && check > prepare && consume > check)
+        }
+    }
+
+    @Test
+    fun `a rewind restores only live prompts once in queue order after the replacement`() {
+        val first = QueuedPrompt("first", "Next")
+        val second = QueuedPrompt("second", "Later")
+        val stale = queuedPromptBubble(QueuedPrompt("gone", "Withdrawn"))
+        val edited = ChatMessage("saved", "user", "Edited")
+        val live = listOf(first, second)
+        val result = listOf(stale, queuedPromptBubble(second), edited).withQueuedPrompts(live)
+        assertEquals(listOf(edited, queuedPromptBubble(first), queuedPromptBubble(second)), result)
+        assertEquals(result, result.withQueuedPrompts(live))
+        assertEquals(listOf(edited), result.withQueuedPrompts(emptyList()))
+    }
 
     private val queueFile = "src/android/app/src/main/java/com/rikkaminis/app/ui/chat/ChatQueueInterruption.kt"
     private val viewModelFile = "src/android/app/src/main/java/com/rikkaminis/app/ui/chat/ChatViewModel.kt"

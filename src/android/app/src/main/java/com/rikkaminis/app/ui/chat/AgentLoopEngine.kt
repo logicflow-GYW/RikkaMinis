@@ -668,7 +668,7 @@ internal class AgentLoopEngine(
         var retryLogicalRoundId: String? = null
         var retryRequestPreparer: ContextRequestPreparer? = null
         val correctedWindows = mutableMapOf<String, Int>().apply {
-            host.pendingContextWindowTokens?.let { put(contextKeyOf(provider) ?: provider.model.id, it) }
+            host.pendingProviderWindow?.let { (scope, limit) -> put(scope, limit) }
         }
 
         try {
@@ -950,6 +950,7 @@ internal class AgentLoopEngine(
                     break@turnLoop
                 }
                 try {
+                    val capacityKey = loopState.currentProvider.contextWindowScope()
                     when (val prepared = requestPreparer.prepare(
                         provider = loopState.currentProvider,
                         systemPrompt = systemPrompt,
@@ -957,7 +958,7 @@ internal class AgentLoopEngine(
                         outputFloor = MIN_MAX_TOKENS_CONST,
                         calibrationPercent = calibrationRatioFor(loopState.currentProvider),
                         reminder = continuationRequestReminder,
-                        windowOverride = correctedWindows[contextKeyOf(loopState.currentProvider) ?: loopState.currentProvider.model.id],
+                        windowOverride = correctedWindows[capacityKey],
                     )) {
                         is PrepareContextResult.Ready -> {
                             preflightMessages = prepared.messages
@@ -969,9 +970,9 @@ internal class AgentLoopEngine(
                         is PrepareContextResult.Blocked -> {
                             contextPause = ContextPauseDescriptor(
                                 prepared.reason, runId, logicalRoundId,
-                                host.contextConditionFingerprint(), loopState.currentProvider.model.id,
+                                capacityKey, loopState.currentProvider.model.id,
                                 prepared.inputTokens, prepared.windowTokens, prepared.outputFloor, pendingLengthWallTail,
-                                correctedWindows[contextKeyOf(loopState.currentProvider) ?: loopState.currentProvider.model.id],
+                                correctedWindows[capacityKey],
                             )
                             break@turnLoop
                         }
@@ -1583,7 +1584,7 @@ internal class AgentLoopEngine(
                     // space, so an unrelated 400 that merely contains "context
                     // length" cannot drop the user's history.
                     if (isContextTooLargeError(actual)) {
-                        val capacityKey = contextKeyOf(loopState.currentProvider) ?: loopState.currentProvider.model.id
+                        val capacityKey = loopState.currentProvider.contextWindowScope()
                         val windowNow = ContextOvershootRetry.effectiveWindow(
                             host.effectiveContextWindowTokens() ?: 0, correctedWindows[capacityKey],
                         )
@@ -1673,7 +1674,7 @@ internal class AgentLoopEngine(
                             loopState.accumulatedText += turnTextSb.toString()
                             contextPause = ContextPauseDescriptor(
                                 (prepared as? PrepareContextResult.Blocked)?.reason ?: ContextPauseDescriptor.CONTEXT_LIMIT,
-                                runId, logicalRoundId, host.contextConditionFingerprint(), loopState.currentProvider.model.id,
+                                runId, logicalRoundId, capacityKey, loopState.currentProvider.model.id,
                                 (prepared as? PrepareContextResult.Blocked)?.inputTokens ?: preflightEstimate,
                                 calibratedWindow, MIN_MAX_TOKENS_CONST,
                                 if (partialParts.isNotEmpty()) loopState.accumulatedText.takeLast(80) else pendingLengthWallTail,
@@ -2788,14 +2789,16 @@ internal class AgentLoopEngine(
                         turnBlockMeta(loopState), loopState.currentProvider.model.id, host.activeEntryId,
                     )) { "Failed to save context-truncated response" }
                     markTurnPersisted(loopState, rowId)
-                    val window = correctedWindows[contextKeyOf(loopState.currentProvider) ?: loopState.currentProvider.model.id]
-                        ?: host.effectiveContextWindowTokens() ?: 0
+                    val capacityKey = loopState.currentProvider.contextWindowScope()
+                    val window = ContextOvershootRetry.effectiveWindow(
+                        host.effectiveContextWindowTokens() ?: 0, correctedWindows[capacityKey],
+                    )
                     contextPause = ContextPauseDescriptor(
                         ContextPauseDescriptor.CONTEXT_LIMIT, runId, java.util.UUID.randomUUID().toString(),
-                        host.contextConditionFingerprint(), loopState.currentProvider.model.id,
+                        capacityKey, loopState.currentProvider.model.id,
                         preflightEstimate, window, MIN_MAX_TOKENS_CONST,
                         turnText.takeLast(80).ifEmpty { pendingLengthWallTail },
-                        correctedWindows[contextKeyOf(loopState.currentProvider) ?: loopState.currentProvider.model.id],
+                        correctedWindows[capacityKey],
                     )
                     break@turnLoop
                 }
@@ -4549,10 +4552,10 @@ internal class AgentLoopEngine(
             // never inject queued input or resend the unchanged context just
             // because a tool_result carrier made this a tool-shaped turn.
             if (TruncatedToolCallPolicy.isContextWindowTruncated(turnFinishReason)) {
-                val capacityKey = contextKeyOf(loopState.currentProvider) ?: loopState.currentProvider.model.id
+                val capacityKey = loopState.currentProvider.contextWindowScope()
                 contextPause = ContextPauseDescriptor(
                     ContextPauseDescriptor.CONTEXT_LIMIT, runId, java.util.UUID.randomUUID().toString(),
-                    host.contextConditionFingerprint(), loopState.currentProvider.model.id,
+                    capacityKey, loopState.currentProvider.model.id,
                     preflightEstimate,
                     ContextOvershootRetry.effectiveWindow(
                         host.effectiveContextWindowTokens() ?: 0, correctedWindows[capacityKey],

@@ -34,8 +34,8 @@ internal interface AgentLoopHost {
     suspend fun awaitContextCompaction(): Boolean = true
     val pendingContextLogicalRoundId: String? get() = null
     val pendingContextContinuationTail: String? get() = null
-    val pendingContextWindowTokens: Int? get() = null
-    fun contextConditionFingerprint(): String = agentHistory.hashCode().toString()
+    /** A previously reported window belongs only to its original provider route. */
+    val pendingProviderWindow: Pair<String, Int>? get() = null
     suspend fun pauseForContext(descriptor: ContextPauseDescriptor) {}
     suspend fun onContextRequestReady() {}
     suspend fun recordModelDispatch(logicalRoundId: String, attemptId: String, runId: String, modelId: String) {}

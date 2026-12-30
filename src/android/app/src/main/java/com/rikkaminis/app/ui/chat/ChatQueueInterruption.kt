@@ -19,6 +19,7 @@ import com.rikkaminis.app.logging.AppLogger
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -28,7 +29,15 @@ import kotlinx.coroutines.Job
 import androidx.lifecycle.viewModelScope
 import com.rikkaminis.app.data.model.FallbackStrategy
 
+/** A transcript rewrite can remove, but never consume, queued placeholders.
+ * Rebuild from the live queue so withdrawals during a Room read stay withdrawn. */
+internal fun List<ChatMessage>.withQueuedPrompts(queue: List<QueuedPrompt>): List<ChatMessage> =
+    filterNot { it.isQueued } + queue.map(::queuedPromptBubble)
 
+/** Attachment copies can outlive a withdrawal or pause. Compare the stable
+ * ID since saving a temporary URI can replace the prompt object itself. */
+internal fun List<QueuedPrompt>.canConsumeQueuedPrompt(id: String, paused: Boolean): Boolean =
+    !paused && firstOrNull()?.id == id
 
 /**
  * T187: drop the message at [messageId] *and* every later message
@@ -47,7 +56,7 @@ internal suspend fun ChatViewModel.truncateBeforeEdit(messageId: String) {
     // Visible-user index of the *edited* message — count user turns
     // strictly before `index`, which is the 0-based ordinal of the
     // edited turn itself.
-    val visibleUserIndex = messages.subList(0, index).count { it.role == "user" }
+    val visibleUserIndex = messages.subList(0, index).count { it.role == "user" && !it.isQueued }
     val dbMessages = chatRepository.loadMessages(sid)
     var visibleUserCount = 0
     var cutoffSortOrder = -1
@@ -94,7 +103,9 @@ internal suspend fun ChatViewModel.truncateBeforeEdit(messageId: String) {
 
     val deletedMessages = messages.subList(index, messages.size).toList()
     val kept = messages.subList(0, index)
-    _messages.value = kept
+    withContext(Dispatchers.Main.immediate) {
+        _messages.value = kept.withQueuedPrompts(_promptQueue.value)
+    }
     if (_streamingById.value.isNotEmpty()) {
         val keptIds = kept.mapTo(mutableSetOf()) { it.id }
         retainStreamFlushStates(keptIds)
@@ -103,8 +114,7 @@ internal suspend fun ChatViewModel.truncateBeforeEdit(messageId: String) {
     revokeMemoryWritesInDeletedMessages(deletedMessages)
 
     chatRepository.deleteMessagesAfter(sid, cutoffSortOrder)
-    chatRepository.execution?.clearPause(sid)
-    _contextPause.value = null
+    clearContextPauseForHistoryRewrite()
     agentHistory.clear()
     toolLoopDetector.reset()
     // [dv1101-review F-01] Edit-and-truncate rebuilds the conversation exactly
@@ -161,7 +171,16 @@ internal suspend fun ChatViewModel.truncateBeforeEdit(messageId: String) {
  * transcript that no longer contains its anchor.
  */
 internal suspend fun ChatViewModel.deleteUserTurn(messageId: String) {
-    if (_isStreaming.value) return
+    if (!deletingUserTurn.compareAndSet(false, true)) return
+    try {
+        if (_isStreaming.value || _isCompacting.value) return
+        deleteUserTurnFromHistory(messageId)
+    } finally {
+        deletingUserTurn.set(false)
+    }
+}
+
+private suspend fun ChatViewModel.deleteUserTurnFromHistory(messageId: String) {
     val messages = _messages.value
     val index = messages.indexOfFirst { it.id == messageId }
     if (index < 0) return
@@ -351,8 +370,8 @@ internal suspend fun ChatViewModel.injectQueuedPromptsAsNewTurn(
     finishedAccumulatedText: String,
     finishedAllToolBlocks: List<AssistantBlock>,
 ): InjectedTurn? {
-    if (_contextPause.value != null || _promptQueue.value.isEmpty()) return null
-    val queued = _promptQueue.value.take(1)
+    if (_contextPause.value != null) return null
+    val queued = listOf(_promptQueue.value.firstOrNull() ?: return null)
 
     // [T-android-queued-message-duplicated-on-inject] REMOVE the queued
     // placeholder bubbles (the ones enqueuePrompt added with
@@ -385,6 +404,9 @@ internal suspend fun ChatViewModel.injectQueuedPromptsAsNewTurn(
         combinedParts.add(AgentContentPart.ImageData(part.data, part.mimeType, linuxPath = path))
     }
     prepared.attachedFilesXml?.let { combinedParts.add(AgentContentPart.Text(it)) }
+
+    coroutineContext.ensureActive()
+    if (!_promptQueue.value.canConsumeQueuedPrompt(queued.first().id, _contextPause.value != null)) return null
 
     // Guard: every queued prompt produced no content (no text, no
     // image). An empty user msg is a 400 from every provider. Skip —
@@ -540,7 +562,7 @@ internal suspend fun ChatViewModel.drainQueuedPrompts(
     fallbackStrategy: com.rikkaminis.app.data.model.FallbackStrategy,
 ): String? {
     while (_contextPause.value == null && _promptQueue.value.isNotEmpty()) {
-        val queued = _promptQueue.value.take(1)
+        val queued = listOf(_promptQueue.value.firstOrNull() ?: break)
         Log.i(ChatViewModel.TAG, "📨[DRAIN] Draining ${queued.size} queued prompt(s): " +
             queued.joinToString(", ") { "${it.id}=\"${it.text.take(20)}...\"" })
 
@@ -577,6 +599,9 @@ internal suspend fun ChatViewModel.drainQueuedPrompts(
             combinedParts.add(AgentContentPart.ImageData(part.data, part.mimeType, linuxPath = path))
         }
         prepared.attachedFilesXml?.let { combinedParts.add(AgentContentPart.Text(it)) }
+
+        coroutineContext.ensureActive()
+        if (!_promptQueue.value.canConsumeQueuedPrompt(queued.first().id, _contextPause.value != null)) continue
 
         // [B-04 deep-audit-1037] Empty-content guard — same shape as the twin
         // injectQueuedPromptsAsNewTurn's guard. Every queued prompt produced

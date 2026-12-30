@@ -6,6 +6,7 @@ import com.rikkaminis.app.data.db.ContextPauseEntity
 import com.rikkaminis.app.data.db.DurableQueuedInputEntity
 import com.rikkaminis.app.data.model.AgentContentPart
 import com.rikkaminis.app.data.model.LLMMessage
+import com.rikkaminis.app.provider.LLMProvider
 import com.rikkaminis.app.service.SessionActivityTracker
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -67,7 +68,28 @@ private fun canonicalContextJson(value: Any?): String = when (value) {
     else -> value.toString()
 }
 
-internal fun ChatViewModel.contextConditionFingerprint(): String = contextProjectionFingerprint(
+/** Same model id can have different capacities on different accounts or gateways.
+ * Keep the route digest separate so changing a user budget preserves a known
+ * provider ceiling. Neither the URL nor its query parameters enter Room. */
+internal fun LLMProvider.contextWindowScope(): String {
+    val instance = instanceContext
+    val route = listOf(
+        instance?.id, instance?.providerType?.name ?: name, instance?.customBaseURL?.trimEnd('/'),
+        instance?.appendV1Suffix, instance?.useResponsesAPI, instance?.azureMode, requestScope, model.id,
+    )
+    return contextDigest(route.joinToString("\u0000").toByteArray(Charsets.UTF_8))
+}
+
+/** Old unscoped fingerprints and missing projections require a fresh check. */
+internal fun ContextPauseEntity.scopedProviderWindow(): Pair<String, Int>? {
+    val limit = providerWindowTokens ?: return null
+    val scope = conditionFingerprint.substringBefore(':', missingDelimiterValue = "")
+    return if (scope.isEmpty()) null else scope to limit
+}
+
+internal fun ChatViewModel.contextConditionFingerprint(
+    providerScope: String = currentProvider?.contextWindowScope().orEmpty(),
+): String = providerScope + ":" + contextProjectionFingerprint(
     history = redactToolHistoryForModel(effectiveAgentHistory()),
     model = "${liveEffectiveModel()}:${_activeEntryId.value}",
     window = effectiveContextWindowTokens(),
@@ -100,7 +122,7 @@ internal suspend fun ChatViewModel.pauseForContext(descriptor: ContextPauseDescr
         runId = descriptor.runId,
         logicalRoundId = descriptor.logicalRoundId,
         historyAnchor = agentHistory.lastOrNull { !it.dbMessageId.isNullOrBlank() }?.dbMessageId.orEmpty(),
-        conditionFingerprint = contextConditionFingerprint(),
+        conditionFingerprint = contextConditionFingerprint(descriptor.providerScope),
         modelId = descriptor.modelId,
         inputTokens = descriptor.inputTokens.coerceIn(0, Int.MAX_VALUE.toLong()).toInt(),
         windowTokens = descriptor.windowTokens,
@@ -130,7 +152,7 @@ internal suspend fun ChatViewModel.pauseForContext(descriptor: ContextPauseDescr
         // Do not advertise saved progress until Room commits. A thrown save
         // error follows the run's real persistence-failure path.
         saveContextWorkingHistory(pause)
-        pause = pause.copy(conditionFingerprint = contextConditionFingerprint())
+        pause = pause.copy(conditionFingerprint = contextConditionFingerprint(descriptor.providerScope))
         currentCoroutineContext().ensureActive()
         execution.savePause(pause)
         withContext(Dispatchers.Main.immediate) {
@@ -247,7 +269,7 @@ internal suspend fun ChatViewModel.restoreContextQueuedInputs() {
     val execution = chatRepository.execution ?: return
     val rows = execution.queued(activeSessionId)
     val restored = rows.mapNotNull { row ->
-        if (chatRepository.dao.getMessage("queued-user:${activeSessionId}:${row.id}") != null) {
+        if (chatRepository.dao.sessionIdOf("queued-user:${activeSessionId}:${row.id}") == activeSessionId) {
             execution.deleteQueued(activeSessionId, listOf(row.id))
             return@mapNotNull null
         }

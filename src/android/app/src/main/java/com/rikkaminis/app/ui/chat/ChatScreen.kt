@@ -3714,7 +3714,7 @@ fun ChatScreen(
                         } else null,
                         onOpenTerminalWithCommand = onOpenTerminalWithCommand,
                         onOpenDetail = { viewModel.openToolDetail(it) },
-                        onRerunFromHere = if (!isStreaming) ({
+                        onRerunFromHere = if (!isStreaming && !menuCompacting) ({
                             followState = dispatchFollow(sessionId, followState, FollowEvent.Retry, listState, isUserDragging, isStreaming)
                             safeBottomScrollIndex(listState.layoutInfo.totalItemsCount)?.let { idx ->
                                 coroutineScope.launch { tracedScrollToItem("RERUN-FROM-AGG-TOOL", idx, 0) }
@@ -4148,7 +4148,8 @@ fun ChatScreen(
                                 // option reappears. Gating execution alone
                                 // wasn't enough — users still saw a tappable
                                 // Retry that silently no-op'd.
-                                onRetry = if (isStreaming) null else ({
+                                // A queued bubble has no transcript row to retry.
+                                onRetry = if (isStreaming || menuCompacting || item.message.isQueued) null else ({
                                     // [incr1118 D1-F05] A retry starts a NEW
                                     // stream. Jumping the viewport to the bottom
                                     // without telling the follow reducer left a
@@ -4173,7 +4174,7 @@ fun ChatScreen(
                                 // from this turn (inclusive) before persisting
                                 // the edited content. Gated on isStreaming the
                                 // same way Retry is.
-                                onEdit = if (isStreaming || item.message.isQueued) null else ({
+                                onEdit = if (isStreaming || menuCompacting || item.message.isQueued) null else ({
                                     val prefill = viewModel.editMessage(item.message.id)
                                     if (prefill != null) {
                                         // [dv24/B-05] Caret at the end (user sees the tail),
@@ -4199,7 +4200,7 @@ fun ChatScreen(
                                 // no persisted row yet. Streaming gates it for
                                 // the same reason Retry/Edit do: the live
                                 // assistant row IS the tail being written.
-                                onDelete = if (isStreaming || item.message.isQueued) null else ({
+                                onDelete = if (isStreaming || menuCompacting || item.message.isQueued) null else ({
                                     pendingDeleteMessageId = item.message.id
                                 }),
                                 onPreviewFile = { uri, name ->

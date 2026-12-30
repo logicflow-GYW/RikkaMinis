@@ -282,6 +282,50 @@ class ContextControlsEngineTest {
         assertTrue(h.fallbackTriggers.isEmpty())
     }
 
+    @Test fun resumedWindowCorrectionStaysWithTheReportingRoute() = runTest(dispatcher) {
+        val first = ProviderInstance("instance-a", "A", ProviderType.openAI, ProviderCredential.apiKey,
+            customBaseURL = "https://first.example.test")
+        provider.instanceContext = first
+        val original = oversized().apply {
+            contextWindow = 128_000
+            contextManagementPolicy = ContextManagementPolicy(false, false, false)
+            scripts.add(TurnScript(throwBefore = LLMError.ProviderError("maximum context length is 8192 tokens")))
+        }
+        val pause = (run(original) as AgentLoopRunResult.ContextPaused).descriptor
+        assertTrue(pause.providerScope.matches(Regex("[a-f0-9]{64}")))
+        val reopened = ScriptedProvider("fixture", provider.model.copy()).apply {
+            instanceContext = first.copy(createdAt = first.createdAt + 1, label = "renamed")
+        }
+        assertEquals(pause.providerScope, reopened.contextWindowScope())
+        val saved = com.rikkaminis.app.data.db.ContextPauseEntity(
+            "session", pause.reason, pause.runId, pause.logicalRoundId, "anchor",
+            "${pause.providerScope}:projection", pause.modelId, pause.inputTokens.toInt(),
+            pause.windowTokens, pause.outputFloor, providerWindowTokens = pause.providerWindowTokens,
+        )
+        assertNull(saved.copy(conditionFingerprint = "unscoped").scopedProviderWindow())
+        for (route in listOf(first.copy(label = "renamed"), first.copy(id = "instance-b"),
+                first.copy(customBaseURL = "https://second.example.test"))) {
+            provider.instanceContext = route
+            val resumed = oversized().apply {
+                contextWindow = 256_000
+                contextManagementPolicy = ContextManagementPolicy(false, false, false)
+                scripts.add(answer())
+            }
+            val host = object : AgentLoopHost by resumed {
+                override val pendingProviderWindow = saved.scopedProviderWindow()
+                override val pendingContextLogicalRoundId = saved.logicalRoundId
+            }
+            val result = run(host)
+            if (route.label == "renamed") {
+                assertEquals(8192, (result as AgentLoopRunResult.ContextPaused).descriptor.windowTokens)
+                assertTrue(resumed.modelDispatches.isEmpty())
+            } else {
+                assertEquals(AgentLoopRunResult.Completed, result)
+                assertEquals(saved.logicalRoundId, resumed.modelDispatches.single().roundId)
+            }
+        }
+    }
+
     @Test fun outputOnlyCapacityRetryRetainsLogicalRoundAndIsBounded() = runTest(dispatcher) {
         val h = FakeAgentLoopHost().apply {
             contextManagementPolicy = ContextManagementPolicy(false, false, false)

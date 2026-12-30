@@ -39,7 +39,7 @@ internal data class ContextPauseDescriptor(
     val reason: String,
     val runId: String,
     val logicalRoundId: String,
-    val conditionFingerprint: String,
+    val providerScope: String,
     val modelId: String,
     val inputTokens: Long,
     val windowTokens: Int,

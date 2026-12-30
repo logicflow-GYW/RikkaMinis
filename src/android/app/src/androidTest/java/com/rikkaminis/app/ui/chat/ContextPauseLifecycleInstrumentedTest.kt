@@ -166,6 +166,60 @@ class ContextPauseLifecycleInstrumentedTest {
         assertEquals(0L, repository.execution!!.stats(sid).recordedRounds)
     }
 
+    @Test fun queued_retry_cannot_rerun_the_paused_turn_or_consume_its_pending_input() = runBlocking {
+        val sid = repository.createSession(modelId = model.model.id).id
+        val vm = createVm(sid)
+        withContext(Dispatchers.Main) { vm.sendMessage("Paused turn") }
+        awaitPaused(vm)
+        val pause = requireNotNull(vm.contextPause.value)
+        withContext(Dispatchers.Main) { vm.sendMessage("Still pending") }
+        withTimeout(10_000) { while (repository.execution!!.queued(sid).isEmpty()) delay(10) }
+        val bubble = vm.messages.value.single { it.isQueued }
+        val epoch = vm.currentStreamEpoch()
+        withContext(Dispatchers.Main) {
+            vm.retryFromMessage(bubble.id)
+            assertEquals(null, vm.editMessage(bubble.id))
+        }
+        assertEquals(epoch, vm.currentStreamEpoch())
+        assertTrue(vm.canResume.value)
+        assertEquals(pause, vm.contextPause.value)
+        assertEquals(pause, repository.execution!!.pause(sid))
+        assertEquals(bubble, vm.messages.value.single { it.isQueued })
+        assertEquals(bubble.queuedPromptId, vm.promptQueue.value.single().id)
+        assertEquals(bubble.queuedPromptId, repository.execution!!.queued(sid).single().id)
+        assertEquals(1, repository.loadMessages(sid).count { it.role == "user" })
+        assertEquals(0, model.calls)
+    }
+
+    @Test fun editing_paused_turn_keeps_pending_input_visible_and_withdrawable_after_recheck() = runBlocking {
+        val sid = repository.createSession(modelId = model.model.id).id
+        val vm = createVm(sid)
+        withContext(Dispatchers.Main) { vm.sendMessage("Original") }
+        awaitPaused(vm)
+        val original = vm.messages.value.single { it.role == "user" }
+        val oldSnapshot = vm.contextWorkingDirectory(sid).listFiles()!!.single()
+        withContext(Dispatchers.Main) { vm.sendMessage("Pending") }
+        withTimeout(10_000) { while (repository.execution!!.queued(sid).isEmpty()) delay(10) }
+        val queued = vm.messages.value.single { it.isQueued }
+        withContext(Dispatchers.Main) {
+            assertEquals("Original", vm.editMessage(original.id))
+            assertEquals(SendAdmission.STARTED, vm.sendMessage("Edited"))
+        }
+        awaitPaused(vm)
+        val users = vm.messages.value.filter { it.role == "user" }
+        assertEquals(listOf("Edited", "Pending"), users.map { it.content })
+        assertEquals(queued, users.last())
+        assertEquals(users.first().id, repository.loadMessages(sid).single { it.role == "user" }.id)
+        assertEquals(users.first().id, vm.contextPause.value?.historyAnchor)
+        assertFalse(oldSnapshot.exists())
+        assertEquals(queued.queuedPromptId, repository.execution!!.queued(sid).single().id)
+        withContext(Dispatchers.Main) { vm.withdrawQueuedMessage(queued.id) }
+        withTimeout(10_000) { while (repository.execution!!.queued(sid).isNotEmpty()) delay(10) }
+        assertTrue(vm.promptQueue.value.isEmpty())
+        assertFalse(vm.messages.value.any { it.isQueued })
+        assertEquals(0, model.calls)
+    }
+
     @Test fun cold_reload_restores_text_pause_and_readable_queued_attachment_without_auto_drain() = runBlocking {
         val sid = repository.createSession(modelId = model.model.id).id
         val vm = createVm(sid)
@@ -510,6 +564,10 @@ class ContextPauseLifecycleInstrumentedTest {
 
     @Test fun manual_summary_finishing_while_paused_commits_marker_without_reviving_or_draining() = runBlocking {
         val sid = repository.createSession(modelId = model.model.id, title = "Late summary fixture").id
+        // compactAll keeps the unanswered instruction active. Supply an
+        // earlier completed turn so the test actually reaches the worker.
+        val earlier = repository.appendMessage(sid, "user", """[{"type":"text","value":"First question"}]""")
+        repository.appendMessage(sid, "assistant", """[{"type":"text","value":"First answer"}]""")
         val vm = createVm(sid)
         withContext(Dispatchers.Main) { vm.sendMessage("Keep this instruction while the summary is running") }
         awaitPaused(vm)
@@ -534,6 +592,13 @@ class ContextPauseLifecycleInstrumentedTest {
         assertTrue(vm.isCompacting.value)
         assertFalse(vm.isStreaming.value)
         assertEquals(pause, vm.contextPause.value)
+        withContext(Dispatchers.Main) {
+            vm.retryFromMessage(earlier.id)
+            vm.deleteUserTurn(earlier.id)
+            assertEquals(null, vm.editMessage(earlier.id))
+        }
+        assertFalse(vm.isStreaming.value)
+        assertEquals(pause, vm.contextPause.value)
         val result = JSONObject().put("text", "The user had asked to retain the original instruction.").put("stop_reason", "stop")
         val temporary = File(directory, ModelExecutionMailbox.FILE_RESULT_TMP).apply { writeText(result.toString()) }
         check(temporary.renameTo(File(directory, ModelExecutionMailbox.FILE_RESULT)))
@@ -551,7 +616,7 @@ class ContextPauseLifecycleInstrumentedTest {
         assertFalse(sid in SessionConcurrencyManager.runningSessions.value)
         assertEquals(1, vm.promptQueue.value.size)
         assertEquals(1, repository.execution!!.queued(sid).size)
-        assertEquals(1, repository.loadMessages(sid).count { it.role == "user" })
+        assertEquals(2, repository.loadMessages(sid).count { it.role == "user" })
         assertEquals(0L, repository.execution!!.stats(sid).recordedRounds)
         assertEquals(1, workerRequests.size)
         assertFalse(AgentRuntimeLimitsPrefs.autoContextOffloadEnabled())
