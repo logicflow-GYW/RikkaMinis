@@ -172,7 +172,7 @@ class BackgroundTaskNotifier(
                     return@launch
                 }
                 val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-                    .setSmallIcon(R.mipmap.ic_launcher)
+                    .setSmallIcon(R.drawable.ic_stat_rikka)
                     // [T-notification-brand] Brand tint so the tray row reads
                     // as "Minis" at a glance. The large app icon
                     // (setLargeIcon) was dropped per user request — the small
@@ -287,7 +287,7 @@ class BackgroundTaskNotifier(
         )
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_rikka)
             // [T-notification-brand] Brand tint (mirror of the first
             // builder). Large app icon dropped per user request.
             .setColor(ContextCompat.getColor(context, R.color.notification_brand_color))

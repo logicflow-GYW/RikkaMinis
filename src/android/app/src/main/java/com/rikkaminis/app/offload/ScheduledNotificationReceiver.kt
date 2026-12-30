@@ -101,7 +101,7 @@ class ScheduledNotificationReceiver : BroadcastReceiver() {
                 }
                 val notifId = id.hashCode() and 0x7fffffff
                 val notification = NotificationCompat.Builder(context, NotificationOffloadHandler.CHANNEL_ID)
-                    .setSmallIcon(R.mipmap.ic_launcher)
+                    .setSmallIcon(R.drawable.ic_stat_rikka)
                     .setContentTitle(entry.optString("title", "RikkaMinis"))
                     .setContentText(entry.optString("body"))
                     .setAutoCancel(true)

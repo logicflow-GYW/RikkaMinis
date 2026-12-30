@@ -1,8 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
     <background android:drawable="@color/ic_launcher_background" />
+    <!-- Center the 54dp mark in the 108dp adaptive canvas, inside its 66dp safe area. -->
     <foreground>
-        <inset android:drawable="@mipmap/ic_launcher_foreground" android:inset="12%" />
+        <inset android:drawable="@drawable/ic_rikka_mark" android:inset="25%" />
     </foreground>
-    <monochrome android:drawable="@drawable/ic_launcher_monochrome" />
+    <!-- The 60-unit notification viewport includes 3 units of padding on each side. -->
+    <monochrome>
+        <inset android:drawable="@drawable/ic_stat_rikka" android:inset="22.222%" />
+    </monochrome>
 </adaptive-icon>
