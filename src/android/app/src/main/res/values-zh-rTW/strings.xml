@@ -1676,6 +1676,7 @@
     <string name="scheduled_resume">恢復</string>
     <string name="scheduled_state_suspended">連續失敗 %1$d 次，已暫停</string>
     <string name="scheduled_state_ok">上次執行成功（%1$s）</string>
+    <string name="scheduled_state_cancelled">上次執行已取消（%1$s），當天不自動重試</string>
     <string name="scheduled_state_failed">上次失敗（%1$s）</string>
     <string name="scheduled_state_never_ran">尚未執行</string>
     <string name="scheduled_new_title">新增排程任務</string>
@@ -1689,10 +1690,10 @@
     <string name="scheduled_field_window_start">開始</string>
     <string name="scheduled_field_window_end">結束</string>
     <string name="scheduled_section_budget">預算</string>
-    <string name="scheduled_budget_footer">超出任一上限（回合數、時長（秒）或預估 token）時執行會被終止。</string>
+    <string name="scheduled_budget_footer">達到回合數或執行時間上限時，執行會被終止。預估 token 目標僅供提示，不會強制停止執行，也不是費用上限。</string>
     <string name="scheduled_field_max_turns">最大回合數</string>
     <string name="scheduled_field_deadline">時長上限（秒）</string>
-    <string name="scheduled_field_max_tokens">預估 token 上限</string>
+    <string name="scheduled_field_max_tokens">預估 token 目標（僅供提示）</string>
     <string name="scheduled_delete_title">刪除排程任務？</string>
     <string name="scheduled_delete_body">「%1$s」將被永久刪除。</string>
     <string name="scheduled_fuse_notification_title">排程任務已暫停</string>

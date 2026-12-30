@@ -1671,6 +1671,7 @@
     <string name="scheduled_resume">재개</string>
     <string name="scheduled_state_suspended">연속 %1$d회 실패 — 일시 중지</string>
     <string name="scheduled_state_ok">마지막 성공(%1$s)</string>
+    <string name="scheduled_state_cancelled">마지막 실행 취소됨(%1$s). 해당 날짜에는 자동으로 재시도하지 않습니다</string>
     <string name="scheduled_state_failed">마지막 실패(%1$s)</string>
     <string name="scheduled_state_never_ran">아직 실행 안 함</string>
     <string name="scheduled_new_title">예약 작업 만들기</string>
@@ -1684,10 +1685,10 @@
     <string name="scheduled_field_window_start">시작</string>
     <string name="scheduled_field_window_end">종료</string>
     <string name="scheduled_section_budget">예산</string>
-    <string name="scheduled_budget_footer">한도(턴 수, 경과 초, 예상 토큰) 중 하나에 도달하면 실행이 종료됩니다.</string>
+    <string name="scheduled_budget_footer">턴 수 또는 시간 한도에 도달하면 실행이 종료됩니다. 예상 토큰 목표는 참고용 안내이며, 실행을 강제로 중지하거나 비용을 제한하지 않습니다.</string>
     <string name="scheduled_field_max_turns">최대 턴 수</string>
     <string name="scheduled_field_deadline">시간 한도(초)</string>
-    <string name="scheduled_field_max_tokens">예상 토큰 한도</string>
+    <string name="scheduled_field_max_tokens">예상 토큰 목표(참고용)</string>
     <string name="scheduled_delete_title">예약 작업을 삭제할까요?</string>
     <string name="scheduled_delete_body">“%1$s” 작업이 영구 삭제됩니다.</string>
     <string name="scheduled_fuse_notification_title">예약 작업 일시 중지됨</string>

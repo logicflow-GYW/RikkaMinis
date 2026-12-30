@@ -191,6 +191,35 @@ class MCPConfigTransactionTest {
         assertEquals(setOf("target", "new"), ids(dir))
     }
 
+    @Test fun emptyTransportsNeverOverwriteAnExistingServer() = withDir { dir ->
+        val repo = MCPRepository(dir)
+        val old = config("foo", enabled = false).copy(args = listOf("keep"), env = mapOf("key" to "value"))
+        assertTrue(repo.add(old))
+        val before = File(dir, "servers.json").readText()
+        for (entry in listOf("{}", """{"command":"  ","url":null}""", """{"command":42,"url":{}}""")) {
+            for (text in listOf("""{"mcpServers":{"foo":$entry}}""", """{"foo":$entry}""")) {
+                assertEquals(0, repo.previewImport(text))
+                assertTrue(repo.importJSON(text).isEmpty())
+                assertEquals(before, File(dir, "servers.json").readText())
+                assertEquals(old, MCPRepository(dir).servers.value.single())
+            }
+        }
+        val bare = """{"name":"foo","command":null,"url":" "}"""
+        assertEquals(0, repo.previewImport(bare))
+        assertTrue(repo.importJSON(bare).isEmpty())
+        val mixed = """{"mcpServers":{"foo":{},"other":{"command":"valid"}}}"""
+        assertEquals(1, repo.previewImport(mixed))
+        assertEquals("other", repo.importJSON(mixed).single().id)
+        assertEquals(old, MCPRepository(dir).servers.value.single { it.id == "foo" })
+
+        val update = """{"foo":{"url":"https://example.invalid/mcp","command":null}}"""
+        assertEquals(1, repo.previewImport(update))
+        assertEquals("foo", repo.importJSON(update).single().id)
+        val updated = MCPRepository(dir).servers.value.single { it.id == "foo" }
+        assertNull(updated.command)
+        assertEquals("https://example.invalid/mcp", updated.url)
+    }
+
     @Test fun importMergesIntoLatestDiskWithNameScopedLastWriteWins() = withDir { dir ->
         seed(dir, "same")
         val repo = MCPRepository(dir)

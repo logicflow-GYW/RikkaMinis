@@ -31,8 +31,7 @@ import org.json.JSONObject
  * shell semantics.
  */
 
-/** Sentinel returned by the bash wrapper when bash is missing at run time,
- *  distinct from a script that legitimately exits 127 (T-bash-on-demand M5). */
+/** A status alone cannot distinguish a missing interpreter from a script exit. */
 internal const val BASH_MISSING_SENTINEL = 119
 
 /** Wrap a script to run under bash via a guest-side self-written temp file
@@ -47,15 +46,45 @@ internal const val BASH_MISSING_SENTINEL = 119
  *  the M5 self-heal sentinel check (== 119 / 30464) then never matches and a
  *  vanished bash is never re-installed. Wrapping in a subshell makes
  *  `exit 119` leave only the subshell, so `$?` = 119 reaches the marker. */
-internal fun wrapForBash(script: String): String {
+internal fun wrapForBash(script: String, missingMarker: String): String {
     // [T-heredoc-trailing-newline] A heredoc that ends the decoded file with
     // no trailing newline fails with "unexpected end of file". Guarantee one.
     val normalized = if (script.endsWith("\n")) script else script + "\n"
     val b64 = android.util.Base64.encodeToString(
         normalized.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
-    return "( command -v bash >/dev/null 2>&1 || exit $BASH_MISSING_SENTINEL; " +
+    return "( command -v bash >/dev/null 2>&1 || { echo '$missingMarker'; exit $BASH_MISSING_SENTINEL; }; " +
         "printf %s '$b64' | base64 -d > /tmp/.minis-exec-\$\$.sh && " +
         "bash /tmp/.minis-exec-\$\$.sh; rc=\$?; rm -f /tmp/.minis-exec-\$\$.sh; exit \$rc )"
+}
+
+/** Only the pre-script guard emits this per-invocation marker. Do not replay
+ * ambiguous outcomes, including truncated output or a real script exit 119. */
+internal fun isBashMissingOutput(output: String, marker: String): Boolean {
+    val lines = output.trim().lines()
+    if (lines.firstOrNull()?.trim() != marker) return false
+    // ExecutionCoordinator adds one exit-code trailer to non-zero results;
+    // the shell's missing-interpreter guard is exit 119, not a script exit.
+    return lines.drop(1).all { line ->
+        line.isBlank() || BASH_EXIT_TRAILER.matches(line.trim())
+    }
+}
+
+private val BASH_EXIT_TRAILER = Regex("""\(exit code: \d+\)""")
+
+internal suspend fun runWithBashRecovery(
+    missingMarker: String?,
+    first: ExecutionCoordinator.CommandResult,
+    retry: suspend () -> ExecutionCoordinator.CommandResult,
+    restoreBash: suspend () -> Boolean,
+): ExecutionCoordinator.CommandResult {
+    if (missingMarker == null || !first.outcomeKnown || first.truncated ||
+        (first.exitCode != BASH_MISSING_SENTINEL && first.exitCode != (BASH_MISSING_SENTINEL shl 8)) ||
+        !isBashMissingOutput(first.output, missingMarker)
+    ) return first
+    val result = if (restoreBash()) retry() else first
+    return if (isBashMissingOutput(result.output, missingMarker)) {
+        result.copy(output = "Bash unavailable; script not started")
+    } else result
 }
 
 /**
@@ -169,8 +198,7 @@ internal suspend fun executeShellCommandEngine(
     BashismDetector.ensureLoaded(context)
     val bashism = BashismDetector.detect(command)
     var bashReminder: String? = null
-    val originalCommand = command
-    var bashScript: String? = null   // set when we bash-wrapped; enables M5 self-heal retry
+    var missingMarker: String? = null
     if (bashism.needsBash) {
         val executor = OnDemandBash.Executor { c, t ->
             ExecutionCoordinator.execute(sessionId = dispatchSessionId, command = c, timeout = t).exitCode
@@ -180,11 +208,8 @@ internal suspend fun executeShellCommandEngine(
                 if (bashism.mustSwitchInterpreter) {
                     // §3.2 M3: self-write the script in the guest (base64,
                     // single line, self-cleaning) and run it under bash.
-                    // The `command -v bash || exit 119` guard detects a
-                    // bash that vanished after our cache check (M5) so we
-                    // can self-heal below instead of failing.
-                    command = wrapForBash(command)
-                    bashScript = originalCommand // remember for self-heal retry
+                    missingMarker = "MINIS_BASH_MISSING_${java.util.UUID.randomUUID()}"
+                    command = wrapForBash(command, missingMarker)
                 }
                 // T1-only (script invokes bash itself) → run as-is under sh.
             }
@@ -198,6 +223,7 @@ internal suspend fun executeShellCommandEngine(
     // no lineCallback, so the UI block never received the retry's streamed
     // output and the displayed content diverged from the final result.
     val shellLineCallback: (String, Boolean) -> Unit = lc@{ rawLine, isPartial ->
+        if (missingMarker != null && rawLine.trim() == missingMarker) return@lc
         // Strip any OSC MinisOpenURL markers emitted by
         // /usr/local/bin/minis-open and forward the captured
         // URLs to the broker so the chat screen can present the
@@ -221,29 +247,19 @@ internal suspend fun executeShellCommandEngine(
         timeout = timeoutSec * 1000L,
         lineCallback = shellLineCallback,
     )
-
-    // [T-bash-on-demand] M5 self-heal: our bash wrapper returns sentinel
-    // 119 when bash vanished (user apk del'd) after we cached it
-    // available. Re-probe + reinstall once and rerun THIS command under
-    // bash inline, so it still succeeds instead of failing.
-    // Accept both the raw sentinel (119) and the wait(2)-encoded status
-    // (119 << 8 = 30464) the coordinator may surface.
-    if ((result.exitCode == BASH_MISSING_SENTINEL ||
-            result.exitCode == (BASH_MISSING_SENTINEL shl 8)) && bashScript != null) {
+    result = runWithBashRecovery(missingMarker, result, retry = {
+        ExecutionCoordinator.execute(
+            sessionId = dispatchSessionId,
+            command = command,
+            timeout = timeoutSec * 1000L,
+            lineCallback = shellLineCallback,
+        )
+    }) {
         OnDemandBash.markDisappeared()
         val executor = OnDemandBash.Executor { c, t ->
             ExecutionCoordinator.execute(sessionId = dispatchSessionId, command = c, timeout = t).exitCode
         }
-        val healed = OnDemandBash.ensureBash(context, executor)
-        command = if (healed is OnDemandBash.Outcome.Available) wrapForBash(bashScript!!) else bashScript!!
-        result = ExecutionCoordinator.execute(
-            sessionId = dispatchSessionId,
-            command = command,
-            timeout = timeoutSec * 1000L,
-            // [audit-0917] Same callback as the initial run — the retry's output
-            // must reach the UI block too.
-            lineCallback = shellLineCallback,
-        )
+        OnDemandBash.ensureBash(context, executor) is OnDemandBash.Outcome.Available
     }
 
     // Also scrub markers from the aggregated one-shot output and

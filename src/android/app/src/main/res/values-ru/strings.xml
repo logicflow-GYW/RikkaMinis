@@ -1625,6 +1625,7 @@
     <string name="scheduled_resume">Возобновить</string>
     <string name="scheduled_state_suspended">%1$d неудач подряд — приостановлено</string>
     <string name="scheduled_state_ok">Успешно (%1$s)</string>
+    <string name="scheduled_state_cancelled">Последний запуск отменён (%1$s); в этот день автоматического повтора не будет</string>
     <string name="scheduled_state_failed">Неудачно (%1$s)</string>
     <string name="scheduled_state_never_ran">Ещё не запускалась</string>
     <string name="scheduled_new_title">Новая запланированная задача</string>
@@ -1638,10 +1639,10 @@
     <string name="scheduled_field_window_start">Начало</string>
     <string name="scheduled_field_window_end">Конец</string>
     <string name="scheduled_section_budget">Бюджет</string>
-    <string name="scheduled_budget_footer">При превышении любого лимита (ходы, секунды или расчётные токены) выполнение прекращается.</string>
+    <string name="scheduled_budget_footer">Выполнение прекращается при достижении лимита ходов или времени. Ориентир по расчётным токенам служит только подсказкой: он не останавливает выполнение принудительно и не ограничивает расходы.</string>
     <string name="scheduled_field_max_turns">Макс. ходов</string>
     <string name="scheduled_field_deadline">Лимит времени (сек)</string>
-    <string name="scheduled_field_max_tokens">Лимит расчётных токенов</string>
+    <string name="scheduled_field_max_tokens">Ориентир по расчётным токенам</string>
     <string name="scheduled_delete_title">Удалить запланированную задачу?</string>
     <string name="scheduled_delete_body">«%1$s» будет удалена безвозвратно.</string>
     <string name="scheduled_fuse_notification_title">Запланированная задача приостановлена</string>

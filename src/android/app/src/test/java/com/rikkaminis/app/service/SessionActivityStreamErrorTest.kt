@@ -17,7 +17,8 @@ import java.util.concurrent.CountDownLatch
 /**
  * [fix/da1015-sched-errorprop] Pins the run-scoped error flag that feeds
  * `SessionActivityTracker`'s completion listener — which is what
- * `ScheduledTaskRunner.onSessionSettled` turns into RESULT_ERROR / RESULT_OK.
+ * `ScheduledTaskRunner.onSessionSettled` combines with cancellation to report
+ * RESULT_ERROR / RESULT_OK / RESULT_CANCELLED.
  *
  * Two halves, because the defect had two halves:
  *
@@ -181,6 +182,34 @@ class SessionActivityStreamErrorTest {
     }
 
     @Test
+    fun `stop records cancellation before cancelling the stream job`() {
+        val body = bodyOf(chatViewModelSource(), "fun cancelStream()", CHAT_VM_FILE)
+        val mark = "SessionActivityTracker.markStreamCancelled(activeSessionId)"
+        assertTrue("stop must record the cancellation", contains(body, mark))
+        assertTrue("stop must cancel the stream job", contains(body, "streamJob?.cancel()"))
+        assertTrue(
+            "the job's finally may settle immediately, so its cancellation flag must already exist",
+            indexOf(body, mark) < indexOf(body, "streamJob?.cancel()"),
+        )
+    }
+
+    @Test
+    fun `stop before tracker activation still reaches the scheduled dispatch`() {
+        val body = bodyOf(trackerSource(), "fun markStreamCancelled(sessionId: String)", TRACKER_FILE)
+        val inactive = bodyOf(body, "if (!wasActive)", TRACKER_FILE)
+        assertTrue(
+            "a run waiting for a concurrency slot must settle as cancelled rather than be reaped as failed",
+            contains(inactive, "completionListener?.invoke(sessionId, SessionRunOutcome.CANCELLED)"),
+        )
+        assertTrue("active runs must retain their stop intent for the winning teardown",
+            contains(body, "pendingCancellationFlag.mark(sessionId)"))
+        val runner = bodyOf(appSource(RUNNER_REL),
+            "fun onSessionSettled(context: Context, sessionId: String, outcome: SessionRunOutcome)", RUNNER_REL)
+        assertTrue("duplicate cancellation and finally callbacks must claim a dispatch only once",
+            contains(runner, "val dispatch = dispatched.remove(sessionId) ?: return"))
+    }
+
+    @Test
     fun `both flag mutators exist and write the run-scoped store`() {
         val source = trackerSource()
         assertWiring(markMutatorWritesStore(source), audience = "markStreamError")
@@ -215,8 +244,8 @@ class SessionActivityStreamErrorTest {
     /**
      * Cancellation is not a failure: every mark must sit inside a
      * `catch (e: Exception)` handler, never in the adjacent
-     * `catch (e: CancellationException)` one (a user-stopped run must settle
-     * as `isError = false`).
+     * `catch (e: CancellationException)` one. A user-stopped run reports the
+     * separate CANCELLED outcome instead of consuming the failure budget.
      */
     @Test
     fun `marks live in Exception handlers, never in cancellation handlers`() {
@@ -261,7 +290,7 @@ class SessionActivityStreamErrorTest {
     fun `the verdict still drives the scheduled-task outcome and its streak`() {
         val runner = bodyOf(
             appSource(RUNNER_REL),
-            "fun onSessionSettled(context: Context, sessionId: String, isError: Boolean)",
+            "fun onSessionSettled(context: Context, sessionId: String, outcome: SessionRunOutcome)",
             RUNNER_REL,
         )
         assertWiring(runnerMapsVerdict(runner), audience = "ScheduledTaskRunner.onSessionSettled")
@@ -333,10 +362,28 @@ class SessionActivityStreamErrorTest {
                     audience = "setActive (mutated)",
                 )
             },
+            "setActive cancellation drop" to { src: String ->
+                assertWiring(
+                    setActiveDropsStale(bodyOf(src, SET_ACTIVE_SIG, TRACKER_FILE)),
+                    audience = "setActive cancellation (mutated)",
+                )
+            },
             "setInactive consume" to { src: String ->
                 assertWiring(
                     setInactiveConsumes(bodyOf(src, SET_INACTIVE_SIG, TRACKER_FILE)),
                     audience = "setInactive (mutated)",
+                )
+            },
+            "setInactive cancellation consume" to { src: String ->
+                assertWiring(
+                    setInactiveConsumes(bodyOf(src, SET_INACTIVE_SIG, TRACKER_FILE)),
+                    audience = "setInactive cancellation (mutated)",
+                )
+            },
+            "setInactive outcome resolution" to { src: String ->
+                assertWiring(
+                    setInactiveConsumes(bodyOf(src, SET_INACTIVE_SIG, TRACKER_FILE)),
+                    audience = "setInactive outcome (mutated)",
                 )
             },
             "markStreamError store write" to { src: String ->
@@ -374,9 +421,21 @@ class SessionActivityStreamErrorTest {
                 "pendingErrorFlag.clear(sessionId)\n",
                 "",
             ),
+            "setActive cancellation drop" to trackerSource().replace(
+                "pendingCancellationFlag.clear(sessionId)",
+                "/* cancellation clear removed */",
+            ),
             "setInactive consume" to trackerSource().replace(
                 "val wasError = pendingErrorFlag.consume(sessionId)",
                 "val wasError = false",
+            ),
+            "setInactive cancellation consume" to trackerSource().replace(
+                "val wasCancelled = pendingCancellationFlag.consume(sessionId)",
+                "val wasCancelled = false",
+            ),
+            "setInactive outcome resolution" to trackerSource().replace(
+                "SessionRunOutcome.fromFlags(wasError, wasCancelled)",
+                "SessionRunOutcome.fromFlags(wasError, false)",
             ),
             "markStreamError store write" to trackerSource().replace(
                 "if (pendingErrorFlag.mark(sessionId)) {",
@@ -544,12 +603,18 @@ class SessionActivityStreamErrorTest {
     private fun setActiveDropsStale(body: String): String? = when {
         !contains(body, "pendingErrorFlag.clear(sessionId)") ->
             "setActive must drop the previous run's flag: no pendingErrorFlag.clear(sessionId)"
+        !contains(body, "pendingCancellationFlag.clear(sessionId)") ->
+            "setActive must also drop a cancellation left by the previous run"
         else -> null
     }
 
     private fun setInactiveConsumes(body: String): String? = when {
         !contains(body, "val wasError = pendingErrorFlag.consume(sessionId)") ->
-            "setInactive must consume the flag as its isError verdict"
+            "setInactive must consume the terminal error flag"
+        !contains(body, "val wasCancelled = pendingCancellationFlag.consume(sessionId)") ->
+            "setInactive must consume the explicit cancellation flag"
+        !contains(body, "SessionRunOutcome.fromFlags(wasError, wasCancelled)") ->
+            "setInactive must resolve both flags into the completion outcome"
         else -> null
     }
 
@@ -592,11 +657,13 @@ class SessionActivityStreamErrorTest {
     }
 
     private fun runnerMapsVerdict(body: String): String? = when {
-        !contains(body, "isError") -> "the runner must branch on the tracker verdict"
-        !contains(body, "ScheduledTask.RESULT_ERROR") ->
+        !contains(body, "when (outcome)") -> "the runner must branch on the tracker outcome"
+        !contains(body, "SessionRunOutcome.ERROR -> ScheduledTask.RESULT_ERROR") ->
             "the runner must map a flagged run to RESULT_ERROR"
-        !contains(body, "ScheduledTask.RESULT_OK") ->
+        !contains(body, "SessionRunOutcome.SUCCESS -> ScheduledTask.RESULT_OK") ->
             "the runner must map a clean run to RESULT_OK"
+        !contains(body, "SessionRunOutcome.CANCELLED -> ScheduledTask.RESULT_CANCELLED") ->
+            "the runner must preserve explicit cancellation as RESULT_CANCELLED"
         else -> null
     }
 
@@ -748,7 +815,8 @@ class SessionActivityStreamErrorTest {
     private fun originalSourceFor(name: String): String = when (name) {
         "setInlineError mark" -> inlineErrorSource()
         "clearInlineError clear" -> promptToolsSource()
-        "setActive stale drop", "setInactive consume",
+        "setActive stale drop", "setActive cancellation drop", "setInactive consume",
+        "setInactive cancellation consume", "setInactive outcome resolution",
         "markStreamError store write", "clearStreamError store write" -> trackerSource()
         "cancel-is-not-error" -> chatViewModelSource()
         "engine funnel", "engine deferred site", "engine tail drain" -> engineSource()

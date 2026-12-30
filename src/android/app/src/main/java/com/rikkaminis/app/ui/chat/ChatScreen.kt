@@ -1665,6 +1665,12 @@ fun ChatScreen(
         }
     }
 
+    LaunchedEffect(viewModel) {
+        viewModel.skippedDocuments.collect { count ->
+            snackbarHostState.showSnackbar(context.getString(R.string.chat_documents_skipped, count))
+        }
+    }
+
     // T-imgsize: surface composer-side image-budget actions (compress / drop)
     // via Snackbar. Each event is one user send; we emit at most two short
     // notices (compressed count + dropped count) so the user understands
@@ -3561,11 +3567,8 @@ fun ChatScreen(
                 //      an empty list, get -1 and silently do nothing — the
                 //      exact race the trailing-row pin above documents. So the
                 //      effect keys on flatItems and waits for a non-empty list.
-                //   2. The LazyColumn is reverseLayout=true and renders
-                //      `flatItems.asReversed()`, so the index handed to
-                //      scrollToItem must be computed in REVERSED space.
-                //      Using the oldest-first index would jump to the mirror
-                //      position at the other end of the conversation.
+                //   2. The forward LazyColumn has one optional header. Wait for
+                //      both the window and its async rows before consuming a jump.
                 //   3. Previously published row ids may carry a
                 //      `#n` suffix, so matching goes through
                 //      originalMessageId() on both sides.
@@ -3573,15 +3576,12 @@ fun ChatScreen(
                 // The target is consumed once (cleared after the jump) so a
                 // config change or back-from-terminal recomposition does not
                 // re-yank a user who has since scrolled elsewhere.
-                LaunchedEffect(pendingFocusId, flatItems) {
+                LaunchedEffect(pendingFocusId, flatItems, window) {
                     val target = pendingFocusId ?: return@LaunchedEffect
-                    if (flatItems.isEmpty()) return@LaunchedEffect
-                    // [forward-stable] Forward list — natural order, no
-                    // reversed-space mirror math.
-                    val idx = flatItems.indexOfFirst {
-                        originalMessageId(it.owningMessageId()) == originalMessageId(target)
-                    }
-                    if (idx < 0) {
+                    if (flatItems.isEmpty() || messages.isEmpty()) return@LaunchedEffect
+                    val idx = focusRowIndex(flatItems, target)
+                    if (idx < 0 || focusTailSize(messages, target) == null) {
+                        if (viewModel.ensureFocusInWindow(target)) return@LaunchedEffect
                         // Message not in this session (deleted, or a stale
                         // link). Consume the request so we don't re-scan on
                         // every subsequent flatten publish, and leave the list
@@ -3614,8 +3614,11 @@ fun ChatScreen(
                             sessionId, followState, jumpEvent, listState, isUserDragging, isStreaming,
                         )
                     }
-                    tracedScrollToItem("FOCUS-MESSAGE", idx, 0)
-                    highlightedMessageId = originalMessageId(target)
+                    // Capture the id before the suspend scroll: the async
+                    // flatten list may shrink while the scroll is in flight.
+                    val highlightId = originalMessageId(flatItems[idx].owningMessageId())
+                    tracedScrollToItem("FOCUS-MESSAGE", focusListIndex(idx, hasOlderMessages), 0)
+                    highlightedMessageId = highlightId
                     // Clearing pendingFocusId cancels THIS coroutine (it is a
                     // key of the enclosing LaunchedEffect), so the highlight
                     // fade-out must not live here — it gets its own effect
@@ -4801,8 +4804,9 @@ fun ChatScreen(
     // same pendingFocusId + highlightedMessageId mechanism as session-switch
     // deep links, so selecting an entry scrolls to it and briefly highlights it.
     if (showInputHistorySheet) {
+        val history by viewModel.messages.collectAsState()
         InputHistorySheet(
-            messages = messages,
+            messages = remember(history) { history.filterNot { it.isInternalBridge } },
             onSelect = { messageId ->
                 showInputHistorySheet = false
                 // [backlog #5 / fix/open-catchup-history-jump] Jumping to a prior

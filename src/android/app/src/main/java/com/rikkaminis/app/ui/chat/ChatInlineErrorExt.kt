@@ -11,6 +11,16 @@ import kotlinx.coroutines.launch
 // clearPersistedLastAssistantError) extracted verbatim from ChatViewModel.
 
 
+/** Never search backwards past a new question, or guess a DB row for a
+ * placeholder whose insert failed. Queued prompts have not started a turn. */
+internal fun List<ChatMessage>.currentAssistantIndex(): Int {
+    val index = indexOfLast { it.role == "assistant" || (it.role == "user" && !it.isQueued) }
+    return if (index >= 0 && this[index].role == "assistant") index else -1
+}
+
+internal fun ChatMessage.persistedAssistantId(live: Map<String, List<String>>): String? =
+    if (role == "assistant") sourceDbIds.lastOrNull() ?: live[id]?.lastOrNull() else null
+
 /** Set error inline on the last assistant message (iOS: message.error).
  *
  *  Also clears [ChatMessage.isAwaitingModelResponse] — without this, an
@@ -47,7 +57,7 @@ internal fun ChatViewModel.setInlineError(errorText: String, detail: String? = n
     // snap back to a pre-stream prefix when the error banner appears).
     flushAllStreamingDeltas()
     val msgs = _messages.value.toMutableList()
-    val lastAssistantIdx = msgs.indexOfLast { it.role == "assistant" }
+    val lastAssistantIdx = msgs.currentAssistantIndex()
     if (lastAssistantIdx >= 0) {
         val msg = msgs[lastAssistantIdx]
         msgs[lastAssistantIdx] = msg.copy(
@@ -59,16 +69,11 @@ internal fun ChatViewModel.setInlineError(errorText: String, detail: String? = n
             isAwaitingModelResponse = false,
         )
         _messages.value = msgs
-        // [T-error-persist-android] Persist the terminal error onto the
-        // session's last assistant DB row so the inline error + Retry button
-        // survive a session reload. This is a targeted UPDATE (not a fresh
-        // insert): the in-memory bubble id differs from the persisted row id,
-        // so we address the row by "last assistant" — matching the load-side
-        // merge that keeps the last assistant row's identity. No-op when the
-        // failing turn never persisted a row (first-turn failure).
-        if (sid.isNotEmpty()) {
+        // Resolve synchronously: a delayed write must never mark another turn.
+        val rowId = msg.persistedAssistantId(liveRowIdsSnapshot())
+        if (sid.isNotEmpty() && rowId != null) {
             viewModelScope.launch(Dispatchers.IO) {
-                try { chatRepository.updateLastAssistantError(sid, safeError) }
+                try { chatRepository.updateMessageErrorInfo(rowId, safeError) }
                 catch (e: Exception) { Log.w(ChatViewModel.TAG, "persist error_info failed: ${e.message}") }
             }
         }
@@ -82,8 +87,10 @@ internal fun ChatViewModel.setInlineError(errorText: String, detail: String? = n
 internal fun ChatViewModel.clearPersistedLastAssistantError() {
     val sid = realSessionId.ifEmpty { sessionId }
     if (sid.isEmpty()) return
+    val msgs = _messages.value
+    val rowId = msgs.getOrNull(msgs.currentAssistantIndex())?.persistedAssistantId(liveRowIdsSnapshot()) ?: return
     viewModelScope.launch(Dispatchers.IO) {
-        try { chatRepository.updateLastAssistantError(sid, null) }
+        try { chatRepository.updateMessageErrorInfo(rowId, null) }
         catch (e: Exception) { Log.w(ChatViewModel.TAG, "clear error_info (persisted) failed: ${e.message}") }
     }
 }

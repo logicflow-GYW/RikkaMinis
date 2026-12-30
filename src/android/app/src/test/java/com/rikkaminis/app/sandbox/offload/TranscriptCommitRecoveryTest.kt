@@ -244,6 +244,32 @@ class TranscriptCommitRecoveryTest {
     }
 
     @Test
+    fun staggeredSegmentsWaitForTheWholeRowInEitherOrder() = runBlocking {
+        for (recent in 0..1) {
+            val root = tempRoot()
+            val dirs = listOf("first", "second").mapIndexed { i, text ->
+                val dir = runDir(root, "run-s$i", "sess", "bubble", text)
+                File(dir, "meta.json").writeText(
+                    """{"session_id":"sess","turn_id":"bubble","attempt":$i,"row_index":0}""",
+                )
+                writeTerminal(dir)
+                dir
+            }
+            val now = System.currentTimeMillis()
+            assertTrue(dirs[recent].setLastModified(now - 5_000))
+            assertTrue(dirs[1 - recent].setLastModified(now - 45_000))
+            val store = FakeStore()
+            assertEquals(0, recoverRunDirs(root, store, now))
+            assertTrue(dirs.all { it.exists() && !TranscriptCommit.isCommitted(it) })
+            assertEquals(1, recoverRunDirs(root, store, now + 90_000))
+            assertEquals(0, recoverRunDirs(root, store, now + 180_000))
+            assertEquals(1, store.appendCount)
+            assertTrue(store.rows.values.single().contains("firstsecond"))
+            assertTrue(dirs.none { it.exists() })
+        }
+    }
+
+    @Test
     fun lengthWallSegments_joinIntoOneRow() = runBlocking {
         val root = tempRoot()
         // Two attempts of the SAME bubble (a length-wall continuation streams

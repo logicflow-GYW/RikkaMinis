@@ -42,6 +42,12 @@ internal fun ChatViewModel.retryLast() {
             maxAttempts = null,
             willRetry = true,
         )
+        // Snapshot the exact entry before rollback pops it. A null id is a
+        // failed insert, never permission to delete a previous answer.
+        val rows = _messages.value
+        val retryRowId = rows.getOrNull(rows.currentAssistantIndex())
+            ?.persistedAssistantId(liveRowIdsSnapshot())
+            ?.takeIf { it == agentHistory.lastOrNull()?.dbMessageId }
         val poppedAssistant = rollbackIncompleteTurn()
         if (poppedAssistant == null) return
 
@@ -75,7 +81,7 @@ internal fun ChatViewModel.retryLast() {
             // T258: only sync the DB when step 2 popped a trailing assistant
             // entry from agentHistory. In that case the persisted partial-
             // assistant row would resurrect the failed turn on next session
-            // load — drop it (and only it) by deleting from its sort_order.
+            // load — drop it (and only it) by its primary key.
             // Completed assistant + tool_result rows for earlier turns are
             // unchanged and stay persisted, so retry preserves their cards.
             // toolLoopDetector keeps its accumulated state — completed tools
@@ -94,15 +100,8 @@ internal fun ChatViewModel.retryLast() {
                 // belongs to the PRE-rewind transcript.
                 dropCompactMarkerIfRewound(sid)
                 resetContextPressureState()
-                val dbMessages = chatRepository.loadMessages(sid)
-                val trailingAssistantSortOrder = dbMessages
-                    .lastOrNull { it.role == "assistant" }?.sortOrder
-                if (trailingAssistantSortOrder != null) {
-                    chatRepository.deleteMessagesAfter(sid, trailingAssistantSortOrder)
-                    AppLogger.info(
-                        ChatViewModel.TAG_STREAM,
-                        "retryLast: deleted trailing assistant row sortOrder=$trailingAssistantSortOrder, kept ${trailingAssistantSortOrder} prior rows",
-                    )
+                if (retryRowId != null) {
+                    chatRepository.deleteMessageRows(listOf(retryRowId))
                 }
             } else {
                 AppLogger.info(
@@ -144,7 +143,7 @@ internal fun ChatViewModel.retryLast() {
                         // (maxConcurrent default 2 ⇒ the session queues forever
                         // behind a phantom holder) and escapes the coroutine
                         // instead of surfacing the error banner.
-                        SessionActivityTracker.setActive(activeSessionId, onStop = { cancelStream() })
+                        activateClaimedStream(sendEpoch, claimToken)
                         val activeFallbackStrategy = run {
                             val groupId = _selectedGroupId.value
                             groupId?.let { providerRepository.config.value.modelGroups.find { g -> g.id == it }?.fallbackStrategy }
@@ -172,23 +171,25 @@ internal fun ChatViewModel.retryLast() {
                         SessionActivityTracker.markStreamError(activeSessionId)
                     } finally {
                         AppLogger.info(ChatViewModel.TAG_STREAM, "retryLast streamJob FINALLY enter")
-                        if (claimToken === streamingClaimToken) {
-                            // [audit-0907 B2] Reset queue-position state — same
-                            // rationale as the send path's finally: whatever the
-                            // worker reported while queued must not leak into the
-                            // next run's typing indicator.
-                            resetQueueWaitingAhead()
-                            // [fix/zero-chunk-cancel] Same rationale for the network-wait clock.
-                            resetAwaitingResponseSince()
-                            // [T-android-overlay-reply-status-34599] Surface
-                            // the assistant's most recent reply text to the
-                            // overlay BEFORE setInactive so the post-completion
-                            // overlay state (no-running, has-outcome) carries a
-                            // non-null excerpt. Reading _messages here is safe:
-                            // we're in the finally block of the agent loop and
-                            // the stream has already flushed its last delta.
-                            publishOverlayReplyExcerpt(activeSessionId)
-                            SessionActivityTracker.setInactive(activeSessionId, _canResume.value)
+                        synchronized(_isStreaming) {
+                            if (claimToken === streamingClaimToken) {
+                                // [audit-0907 B2] Reset queue-position state — same
+                                // rationale as the send path's finally: whatever the
+                                // worker reported while queued must not leak into the
+                                // next run's typing indicator.
+                                resetQueueWaitingAhead()
+                                // [fix/zero-chunk-cancel] Same rationale for the network-wait clock.
+                                resetAwaitingResponseSince()
+                                // [T-android-overlay-reply-status-34599] Surface
+                                // the assistant's most recent reply text to the
+                                // overlay BEFORE setInactive so the post-completion
+                                // overlay state (no-running, has-outcome) carries a
+                                // non-null excerpt. Reading _messages here is safe:
+                                // we're in the finally block of the agent loop and
+                                // the stream has already flushed its last delta.
+                                publishOverlayReplyExcerpt(activeSessionId)
+                                SessionActivityTracker.setInactive(activeSessionId, _canResume.value)
+                            }
                         }
                         SessionConcurrencyManager.releaseSlot(activeSessionId)
                         AppLogger.info(ChatViewModel.TAG_STREAM, "retryLast streamJob FINALLY exit")
@@ -199,22 +200,26 @@ internal fun ChatViewModel.retryLast() {
                 }
                 // [T-android-stale-streamjob-clears-isstreaming] guard +
                 // epoch gate (see runRerunStreamTail).
-                if (streamJob === coroutineContext[Job] && sendEpoch == streamingClaimEpoch && claimToken === streamingClaimToken) {
-                    AppLogger.info(ChatViewModel.TAG_STREAM, "retryLast _isStreaming=false (about to set)")
-                    _isStreaming.value = false
-                } else {
-                    AppLogger.info(ChatViewModel.TAG_STREAM, "retryLast _isStreaming SKIPPED (stale job; sendEpoch=$sendEpoch claimEpoch=$streamingClaimEpoch)")
+                synchronized(_isStreaming) {
+                    if (streamJob === coroutineContext[Job] && sendEpoch == streamingClaimEpoch && claimToken === streamingClaimToken) {
+                        AppLogger.info(ChatViewModel.TAG_STREAM, "retryLast _isStreaming=false (about to set)")
+                        _isStreaming.value = false
+                    } else {
+                        AppLogger.info(ChatViewModel.TAG_STREAM, "retryLast _isStreaming SKIPPED (stale job; sendEpoch=$sendEpoch claimEpoch=$streamingClaimEpoch)")
+                    }
                 }
                 AppLogger.info(ChatViewModel.TAG_STREAM, "retryLast streamJob EXIT")
             }
             } finally {
                 if (!streamLaunched) {
                     // [T-stale-finally-vs-new-claim] Only clear under our own claim.
-                    if (sendEpoch == streamingClaimEpoch && claimToken === streamingClaimToken) {
-                        AppLogger.info(ChatViewModel.TAG_STREAM, "retryLast _isStreaming=false (setup aborted)")
-                        _isStreaming.value = false
-                    } else {
-                        AppLogger.info(ChatViewModel.TAG_STREAM, "retryLast _isStreaming=false SKIPPED (superseded; sendEpoch=$sendEpoch claimEpoch=$streamingClaimEpoch)")
+                    synchronized(_isStreaming) {
+                        if (sendEpoch == streamingClaimEpoch && claimToken === streamingClaimToken) {
+                            AppLogger.info(ChatViewModel.TAG_STREAM, "retryLast _isStreaming=false (setup aborted)")
+                            _isStreaming.value = false
+                        } else {
+                            AppLogger.info(ChatViewModel.TAG_STREAM, "retryLast _isStreaming=false SKIPPED (superseded; sendEpoch=$sendEpoch claimEpoch=$streamingClaimEpoch)")
+                        }
                     }
                 }
             }

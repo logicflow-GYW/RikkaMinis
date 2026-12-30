@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="backup_remote_cleanup_incomplete">リモートへのアップロードは完了しました。古いコピーの削除は未完了です。</string>
+    <string name="backup_snapshot_unreadable_tasks_preserved">復元前のスナップショットを保存しました。読み取れない元のタスクファイルも手動復旧用に含まれていますが、タスクとして自動復元することはできません。</string>
+</resources>

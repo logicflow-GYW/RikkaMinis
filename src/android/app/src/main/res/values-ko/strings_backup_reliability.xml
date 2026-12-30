@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="backup_remote_cleanup_incomplete">원격 서버에 업로드했습니다. 이전 사본 정리가 완료되지 않았습니다.</string>
+    <string name="backup_snapshot_unreadable_tasks_preserved">복원 전 스냅샷을 저장했습니다. 읽을 수 없는 원본 작업 파일이 수동 복구용으로 포함되어 있으며, 작업으로 자동 복원할 수는 없습니다.</string>
+</resources>

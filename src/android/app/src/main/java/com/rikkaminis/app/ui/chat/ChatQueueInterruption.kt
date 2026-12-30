@@ -842,7 +842,7 @@ internal fun ChatViewModel.resumeQueueAfterCancel() {
                             // try that owns the releaseSlot finally. Outside it, a
                             // non-CE throw leaks the concurrency slot and escapes the
                             // coroutine.
-                            SessionActivityTracker.setActive(activeSessionId, onStop = { cancelStream() })
+                            activateClaimedStream(launchEpoch, claimToken)
 
                             val activeFallbackStrategy = run {
                                 val groupId = _selectedGroupId.value

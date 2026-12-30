@@ -4,6 +4,11 @@ import com.rikkaminis.app.data.model.LLMModel
 import com.rikkaminis.app.data.model.ModelEntry
 import com.rikkaminis.app.data.model.ProviderConfig
 import com.rikkaminis.app.data.model.ProviderInstance
+import android.content.ContextWrapper
+import android.content.SharedPreferences
+import com.rikkaminis.app.data.repository.ProviderRepository
+import com.rikkaminis.app.util.InMemorySharedPreferences
+import java.util.concurrent.Executor
 import com.rikkaminis.app.data.repository.ConfigLoadSource
 import com.rikkaminis.app.data.repository.decideConfigSource
 import com.rikkaminis.app.data.repository.hashJsonMirror
@@ -157,6 +162,55 @@ class ProviderConfigDaoSqliteTest {
                 assertTrue(loaded.quarantinedEntryRowIds.isEmpty())
                 assertEquals(snapshot.entries.map { it.id }.toSet(), loaded.config.modelEntries.map { it.uuid }.toSet())
                 assertEquals(1200, loaded.config.modelEntries.size)
+            }
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test
+    fun `last provider deletion with rejected mirror survives a SQLite reopen`() = runBlocking {
+        val dir = Files.createTempDirectory("provider-empty-reopen-").toFile()
+        val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; coerceInputValues = true }
+        val config = ProviderConfig(instances = mutableListOf(ProviderInstance(
+            id = "synthetic", label = "synthetic", providerType = com.rikkaminis.app.data.model.ProviderType.openAI,
+            credentialType = com.rikkaminis.app.data.model.ProviderCredential.apiKey,
+        )))
+        val oldMirror = json.encodeToString(config)
+        // Each preferences object starts from the same actual old disk value.
+        // A rejected write still changes its process cache, like Android can.
+        fun mirror(): SharedPreferences {
+            var cached = oldMirror
+            return object : SharedPreferences by InMemorySharedPreferences() {
+                override fun getString(key: String, defValue: String?) = if (key == "config") cached else defValue
+                override fun edit(): SharedPreferences.Editor = object : SharedPreferences.Editor by InMemorySharedPreferences().edit() {
+                    override fun putString(key: String, value: String?): SharedPreferences.Editor {
+                        if (key == "config") cached = value.orEmpty()
+                        return this
+                    }
+                    override fun commit() = false
+                }
+            }
+        }
+        fun repository(dao: SqliteDao) = ProviderRepository(ContextWrapper(null), mirror(), dao,
+            Executor { it.run() }, { InMemorySharedPreferences() })
+        try {
+            SqliteDao(dir).use { dao ->
+                val seed = config.toSnapshot(json, hashJsonMirror(oldMirror))
+                dao.syncAllIncremental(seed.instances, seed.entries, seed.groups, seed.loopIds, seed.meta)
+                val repo = repository(dao)
+                repo.awaitConfigLoaded()
+                assertEquals(listOf("synthetic"), repo.instances.map { it.id })
+                val receipt = repo.beginPersistenceBatch()
+                receipt.capture { repo.removeInstance("synthetic") }
+                assertEquals(listOf(ProviderRepository.ConfigWrite.DB_ONLY), receipt.await())
+                assertEquals(0, dao.instanceCount())
+                assertEquals(hashJsonMirror(oldMirror), dao.loadMeta().single { it.key == ProviderConfigMetaKeys.JSON_SYNC_HASH }.value)
+            }
+            SqliteDao(dir).use { dao ->
+                val repo = repository(dao)
+                repo.awaitConfigLoaded()
+                assertTrue(repo.instances.isEmpty())
+                assertEquals(0, dao.instanceCount())
+                dao.assertForeignKeys()
             }
         } finally { dir.deleteRecursively() }
     }

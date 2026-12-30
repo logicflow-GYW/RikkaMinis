@@ -15,6 +15,32 @@ package com.rikkaminis.app.ui.chat
 internal fun originalMessageId(id: String): String =
     id.substringBefore('#')
 
+private fun ChatMessage.ownsFocus(targetId: String): Boolean =
+    originalMessageId(id) == targetId || targetId in sourceDbIds
+
+/** Count visible messages, not DB rows: bridges are hidden and a single
+ * assistant bubble may own several source rows. */
+internal fun focusTailSize(raw: List<ChatMessage>, target: String): Int? {
+    val id = originalMessageId(target)
+    var visible = 0
+    for (message in raw.asReversed()) {
+        if (message.isInternalBridge) continue
+        visible++
+        if (message.ownsFocus(id)) return visible
+    }
+    return null
+}
+
+internal fun focusRowIndex(rows: List<FlatChatItem>, target: String): Int {
+    val id = originalMessageId(target)
+    return rows.indexOfFirst { row ->
+        originalMessageId(row.owningMessageId()) == id ||
+            (row is FlatChatItem.AssistantMessageItem && id in row.message.sourceDbIds)
+    }
+}
+
+internal fun focusListIndex(row: Int, hasOlderMessages: Boolean) = row + if (hasOlderMessages) 1 else 0
+
 /**
  * Whether a flat chat item should render grayed-out (compacted history).
  * System-role messages are never grayed; every other row looks up its message id (dedupe suffix

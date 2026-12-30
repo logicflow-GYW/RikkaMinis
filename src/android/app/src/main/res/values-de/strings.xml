@@ -1672,6 +1672,7 @@
     <string name="scheduled_resume">Fortsetzen</string>
     <string name="scheduled_state_suspended">%1$d Fehlversuche in Folge – pausiert</string>
     <string name="scheduled_state_ok">Zuletzt erfolgreich (%1$s)</string>
+    <string name="scheduled_state_cancelled">Letzter Lauf abgebrochen (%1$s); an diesem Tag kein automatischer Neuversuch</string>
     <string name="scheduled_state_failed">Zuletzt fehlgeschlagen (%1$s)</string>
     <string name="scheduled_state_never_ran">Noch nicht gelaufen</string>
     <string name="scheduled_new_title">Neue geplante Aufgabe</string>
@@ -1685,10 +1686,10 @@
     <string name="scheduled_field_window_start">Beginn</string>
     <string name="scheduled_field_window_end">Ende</string>
     <string name="scheduled_section_budget">Budget</string>
-    <string name="scheduled_budget_footer">Der Lauf stoppt, sobald ein Limit erreicht ist: Runden, Sekunden oder geschätzte Tokens.</string>
+    <string name="scheduled_budget_footer">Bei Erreichen des Runden- oder Zeitlimits wird der Lauf beendet. Der geschätzte Token-Zielwert dient nur als Hinweis; er erzwingt keinen Stopp und begrenzt die Kosten nicht.</string>
     <string name="scheduled_field_max_turns">Max. Runden</string>
     <string name="scheduled_field_deadline">Zeitlimit (Sekunden)</string>
-    <string name="scheduled_field_max_tokens">Geschätztes Token-Limit</string>
+    <string name="scheduled_field_max_tokens">Geschätzter Token-Zielwert (Hinweis)</string>
     <string name="scheduled_delete_title">Geplante Aufgabe löschen?</string>
     <string name="scheduled_delete_body">„%1$s“ wird endgültig gelöscht.</string>
     <string name="scheduled_fuse_notification_title">Geplante Aufgabe pausiert</string>

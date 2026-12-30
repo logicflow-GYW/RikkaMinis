@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="backup_remote_cleanup_incomplete">Uploaded to the remote server. Cleanup of old copies is incomplete.</string>
+    <string name="backup_snapshot_unreadable_tasks_preserved">Safety snapshot saved. The unreadable original task file is included for manual recovery; it cannot be restored as tasks automatically.</string>
+</resources>

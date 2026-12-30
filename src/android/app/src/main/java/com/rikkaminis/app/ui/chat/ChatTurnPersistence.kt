@@ -472,6 +472,28 @@ internal fun streamClaimStillOwned(
 ): Boolean = claimIsActive && streaming &&
     sendEpoch == claimEpoch && callerToken === currentToken
 
+/** Recheck a queued job's claim atomically with tracker activation. Stop
+ * owns the same monitor for cancellation and settlement, so it either sees
+ * this active run or revokes the claim before activation is possible. */
+internal suspend fun ChatViewModel.activateClaimedStream(sendEpoch: Long, claimToken: Any) {
+    val streamContext = coroutineContext
+    val activated = activateStreamClaim(
+        lock = _isStreaming,
+        claimStillOwned = {
+            streamClaimStillOwned(
+                claimIsActive = streamContext[Job]?.isActive != false,
+                streaming = _isStreaming.value,
+                sendEpoch = sendEpoch,
+                claimEpoch = streamingClaimEpoch,
+                callerToken = claimToken,
+                currentToken = streamingClaimToken,
+            )
+        },
+        activate = { SessionActivityTracker.setActive(activeSessionId, onStop = { cancelStream() }) },
+    )
+    if (!activated) throw CancellationException("Stream claim revoked before tracker activation")
+}
+
 /**
  * [fullscan-1119 F-04] Launch the stream job as a CHILD of the coroutine that
  * claimed the turn.
@@ -564,7 +586,7 @@ internal suspend fun ChatViewModel.runRerunStreamTail(
             // session's concurrency slot was never returned — the next send for
             // that session then queued forever behind a phantom holder.
             try {
-                SessionActivityTracker.setActive(activeSessionId, onStop = { cancelStream() })
+                activateClaimedStream(sendEpoch, claimToken)
                 val activeFallbackStrategy = run {
                     val groupId = _selectedGroupId.value
                     groupId?.let { providerRepository.config.value.modelGroups.find { g -> g.id == it }?.fallbackStrategy }
@@ -596,23 +618,25 @@ internal suspend fun ChatViewModel.runRerunStreamTail(
                 SessionActivityTracker.markStreamError(activeSessionId)
             } finally {
                 AppLogger.info(ChatViewModel.TAG_STREAM, "$label streamJob FINALLY enter")
-                if (claimToken === streamingClaimToken) {
-                    // [audit-0907 B2] Reset queue-position state — same
-                    // rationale as the send path's finally: whatever the
-                    // worker reported while queued must not leak into the
-                    // next run's typing indicator.
-                    resetQueueWaitingAhead()
-                    // [fix/zero-chunk-cancel] Same rationale for the network-wait clock.
-                    resetAwaitingResponseSince()
-                    // [T-android-overlay-reply-status-34599] Surface
-                    // the assistant's most recent reply text to the
-                    // overlay BEFORE setInactive so the post-completion
-                    // overlay state (no-running, has-outcome) carries a
-                    // non-null excerpt. Reading _messages here is safe:
-                    // we're in the finally block of the agent loop and
-                    // the stream has already flushed its last delta.
-                    publishOverlayReplyExcerpt(activeSessionId)
-                    SessionActivityTracker.setInactive(activeSessionId, _canResume.value)
+                synchronized(_isStreaming) {
+                    if (claimToken === streamingClaimToken) {
+                        // [audit-0907 B2] Reset queue-position state — same
+                        // rationale as the send path's finally: whatever the
+                        // worker reported while queued must not leak into the
+                        // next run's typing indicator.
+                        resetQueueWaitingAhead()
+                        // [fix/zero-chunk-cancel] Same rationale for the network-wait clock.
+                        resetAwaitingResponseSince()
+                        // [T-android-overlay-reply-status-34599] Surface
+                        // the assistant's most recent reply text to the
+                        // overlay BEFORE setInactive so the post-completion
+                        // overlay state (no-running, has-outcome) carries a
+                        // non-null excerpt. Reading _messages here is safe:
+                        // we're in the finally block of the agent loop and
+                        // the stream has already flushed its last delta.
+                        publishOverlayReplyExcerpt(activeSessionId)
+                        SessionActivityTracker.setInactive(activeSessionId, _canResume.value)
+                    }
                 }
                 SessionConcurrencyManager.releaseSlot(activeSessionId)
                 AppLogger.info(ChatViewModel.TAG_STREAM, "$label streamJob FINALLY exit")
@@ -642,11 +666,13 @@ internal suspend fun ChatViewModel.runRerunStreamTail(
         // epoch at takeover and requiring THIS job's launch epoch to match
         // closes that window.
         val jobEpoch = launchEpoch
-        if (streamJob === coroutineContext[Job] && jobEpoch == streamingClaimEpoch && claimToken === streamingClaimToken) {
-            AppLogger.info(ChatViewModel.TAG_STREAM, "$label _isStreaming=false (about to set)")
-            _isStreaming.value = false
-        } else {
-            AppLogger.info(ChatViewModel.TAG_STREAM, "$label _isStreaming SKIPPED (stale job; current=${streamJob?.hashCode()} this=${coroutineContext[Job]?.hashCode()} jobEpoch=$jobEpoch claimEpoch=$streamingClaimEpoch)")
+        synchronized(_isStreaming) {
+            if (streamJob === coroutineContext[Job] && jobEpoch == streamingClaimEpoch && claimToken === streamingClaimToken) {
+                AppLogger.info(ChatViewModel.TAG_STREAM, "$label _isStreaming=false (about to set)")
+                _isStreaming.value = false
+            } else {
+                AppLogger.info(ChatViewModel.TAG_STREAM, "$label _isStreaming SKIPPED (stale job; current=${streamJob?.hashCode()} this=${coroutineContext[Job]?.hashCode()} jobEpoch=$jobEpoch claimEpoch=$streamingClaimEpoch)")
+            }
         }
         AppLogger.info(ChatViewModel.TAG_STREAM, "$label streamJob EXIT")
     }

@@ -11,7 +11,10 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
+import java.util.Base64
 
 /**
  * [feat/scheduled-tasks-l0] Persistent store for scheduled tasks.
@@ -153,28 +156,51 @@ object ScheduledTasksStore {
 
     fun fileFor(context: Context): File = File(File(context.filesDir, DIR_NAME), FILE_NAME)
 
-    /**
-     * The whole document as a JSON object for the config backup's
-     * "scheduledTasks" section (ConfigBackup.export param [scheduledTasks]).
-     *
-     * [FIX-R3-E F-07] When the live file is unreadable this exports an EMPTY
-     * task set — the signature cannot carry the failure (every call site lives
-     * under `backup/` or the backup screens, which this branch must not
-     * touch), and the restore side already refuses an empty section over a
-     * non-empty device ([ScheduledTasksRestorePlan.decide]), so the worst that
-     * survives is a backup that cannot delete tasks elsewhere. Logged loudly
-     * so the export is not mistaken for a good one.
-     * and the restore side already refuses an empty section over a non-empty
-     * device ([ScheduledTasksRestorePlan.decide]), so the worst that survives
-     * is a backup that cannot delete tasks elsewhere. Logged loudly so the
-     * export is not mistaken for a good one.
-     */
+    /** Export requires a readable source. Failure must never become an empty task set. */
     suspend fun exportDocument(context: Context): JSONObject = lock.withLock {
         val doc = loadLocked(context)
-        if (unreadable) {
-            AppLogger.warning(TAG, "export: scheduled-tasks.json is unreadable — exporting an EMPTY task set")
+        check(!unreadable) {
+            "Cannot back up scheduled tasks because scheduled-tasks.json is unreadable or uses an unsupported version"
         }
         JSONObject(ScheduledTasksCodec.encode(doc))
+    }
+
+    internal const val UNREADABLE_SOURCE_SNAPSHOT_KEY = "unreadableSourceRecovery"
+    private const val MAX_SNAPSHOT_SOURCE_BYTES = 32 * 1024 * 1024
+
+    data class RestoreSnapshotDocument(val document: JSONObject, val preservesUnreadableSource: Boolean)
+
+    /**
+     * Only the pre-restore safety snapshot may carry an unreadable source.
+     * Keep its exact bytes INSIDE that atomic snapshot, rather than an empty
+     * task set or a sidecar which can be pruned independently. A read failure
+     * aborts the snapshot and therefore the restore. The envelope is recovery
+     * material for manual extraction, never an importable task document.
+     */
+    suspend fun exportRestoreSnapshotDocument(context: Context): RestoreSnapshotDocument = lock.withLock {
+        val doc = loadLocked(context)
+        if (!unreadable) {
+            return@withLock RestoreSnapshotDocument(JSONObject(ScheduledTasksCodec.encode(doc)), false)
+        }
+        val source = fileFor(context)
+        val bytes = source.inputStream().use { input ->
+            val out = ByteArrayOutputStream()
+            val buffer = ByteArray(8192)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                if (out.size().toLong() + read > MAX_SNAPSHOT_SOURCE_BYTES) {
+                    throw IOException("Unreadable scheduled-tasks.json is too large to preserve in the safety snapshot")
+                }
+                out.write(buffer, 0, read)
+            }
+            out.toByteArray()
+        }
+        val recovery = JSONObject()
+            .put("sourcePath", "$DIR_NAME/$FILE_NAME")
+            .put("encoding", "base64")
+            .put("bytes", Base64.getEncoder().encodeToString(bytes))
+        RestoreSnapshotDocument(JSONObject().put(UNREADABLE_SOURCE_SNAPSHOT_KEY, recovery), true)
     }
 
     /**
@@ -196,6 +222,13 @@ object ScheduledTasksStore {
     ): ScheduledTasksRestoreOutcome {
         val outcome = lock.withLock {
             val live = loadLocked(context)
+            if (document.has(UNREADABLE_SOURCE_SNAPSHOT_KEY)) {
+                return@withLock ScheduledTasksRestoreOutcome(
+                    applied = false,
+                    notice = "snapshot contains the unreadable original scheduled-tasks.json for manual recovery; " +
+                        "extract its base64 recovery material manually; no scheduled task was restored",
+                )
+            }
             val rawEntries = document.optJSONArray("tasks")?.length() ?: 0
             // [WAVE-1118 D7 F-04] Read `version` through the SAME strict gate
             // as the live file ([declaredVersionOf]) instead of
@@ -259,11 +292,10 @@ object ScheduledTasksStore {
                 // tasks that are still the old ones.
                 //
                 // [R5-B2 C-02②] This is the one write allowed to run while
-                // [unreadable] is set, and the bytes it replaces are the ONLY
-                // copy of whatever we could not read (a newer build's document,
-                // or corrupt bytes). The pre-restore snapshot cannot stand in
-                // for them: it recorded the tasks THIS build could parse, i.e.
-                // none. Keep a verbatim copy first.
+                // [unreadable] is set, replacing whatever we could not read (a newer build's document,
+                // or corrupt bytes). The UI safety snapshot now also embeds
+                // these raw bytes; keep the existing local copy for other
+                // whole-document callers and as a second recovery layer.
                 if (unreadable) preserveUnreadableLocked(context)
                 if (writeTransitionLocked(context, live, parsed.copy(running = null), restore = true)) {
                     // The bytes on disk are now a document we just produced, so
@@ -645,8 +677,9 @@ object ScheduledTasksStore {
      * and `importDocument` then overwrote the original file (a newer build's
      * document, or corrupt-but-maybe-salvageable bytes). The user was left with
      * neither the old file nor a snapshot holding its tasks. The snapshot
-     * cannot be fixed from here (it is ConfigBackup's payload), so the recovery
-     * net this store CAN lay down is a verbatim copy of the file it is about to
+     * now embeds the original bytes via [exportRestoreSnapshotDocument]. Keep
+     * this additional recovery net for callers without a UI safety snapshot:
+     * a verbatim copy of the file it is about to
      * destroy: `scheduled-tasks.json.unreadable-<stamp>` next to it, pruned to
      * the newest [UNREADABLE_COPY_KEEP].
      *

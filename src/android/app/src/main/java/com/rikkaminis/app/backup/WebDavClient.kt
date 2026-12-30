@@ -9,8 +9,6 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.ResponseBody
-import org.json.JSONObject
-import org.json.JSONTokener
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
 import java.io.ByteArrayOutputStream
@@ -119,25 +117,9 @@ class WebDavClient(
         /** Keep remote restore bytes within the importer's 64 MiB ceiling. */
         const val MAX_DOWNLOAD_BYTES = 64L * 1024 * 1024
 
-        /** Current backup wire format marker; kept here for side-effect-free preflight. */
-        private const val BACKUP_FORMAT = "openminis.config.backup"
-        private const val MAX_BACKUP_FORMAT_VERSION = 1
-
         fun isSupportedBackupPayload(bytes: ByteArray, maxBytes: Long = MAX_DOWNLOAD_BYTES): Boolean {
             if (maxBytes < 0L || bytes.size.toLong() > maxBytes) return false
-            return try {
-                val tokener = JSONTokener(String(bytes, Charsets.UTF_8))
-                val root = tokener.nextValue() as? JSONObject ?: return false
-                if (root.optString("format") != BACKUP_FORMAT ||
-                    root.optInt("version", 0) > MAX_BACKUP_FORMAT_VERSION
-                ) return false
-                while (tokener.more()) {
-                    if (!tokener.next().isWhitespace()) return false
-                }
-                true
-            } catch (_: Exception) {
-                false
-            }
+            return runCatching { BackupPayload.parse(bytes.toString(Charsets.UTF_8), maxBytes) }.isSuccess
         }
 
         private val PROPFIND_BODY = """<?xml version="1.0" encoding="utf-8"?>

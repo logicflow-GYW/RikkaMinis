@@ -230,7 +230,8 @@ object AutoBackupManager {
                         TAG,
                         "auto backup incomplete: ${outcome.unreadableFields} unreadable " +
                             "field(s), externalMirrorFailed=${outcome.externalMirrorFailed}, " +
-                            "remotePushFailed=${outcome.remotePushFailed}",
+                            "remotePushFailed=${outcome.remotePushFailed}, " +
+                            "remoteCleanupFailed=${outcome.remoteCleanupFailed}",
                     )
                 AutoBackupRunOutcome.Skipped,
                 AutoBackupRunOutcome.Success,
@@ -372,22 +373,24 @@ object AutoBackupManager {
         // uploads the file we just wrote (bytes read off disk), never a
         // re-assembled String.
         var remotePushFailed = false
+        var remoteCleanupFailed = false
         val cfg = WebDavConfigStore(app).load()
         if (cfg != null && cfg.url.isNotBlank() && cfg.username.isNotBlank()) {
-            runCatching {
-                // [FIX-1028 / B-12] The copy just uploaded is never a rotation
-                // victim, even when a rolled-back clock gave it an old-looking
-                // name (the remote list orders by that same name stamp).
-                val remoteName = WebDavSync.backupAuto(cfg, local)
-                WebDavSync.pruneAutoBackups(
-                    cfg,
-                    keep = WebDavSync.AUTO_BACKUP_KEEP,
-                    protectName = remoteName,
-                )
-            }.onFailure {
-                remotePushFailed = true
-                Log.w(TAG, "remote push failed: ${it.message}")
-            }
+            val remote = WebDavSync.pushAutoAndPrune(
+                upload = { WebDavSync.backupAuto(cfg, local) },
+                prune = { remoteName, failed ->
+                    WebDavSync.pruneAutoBackups(
+                        cfg,
+                        keep = WebDavSync.AUTO_BACKUP_KEEP,
+                        protectName = remoteName,
+                        onDeleteFailure = failed,
+                    )
+                },
+            )
+            remotePushFailed = remote.uploadFailed
+            remoteCleanupFailed = remote.cleanupFailed
+            if (remotePushFailed) Log.w(TAG, "remote upload failed")
+            if (remoteCleanupFailed) Log.w(TAG, "remote uploaded; old-copy cleanup incomplete")
         }
 
         val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -402,6 +405,7 @@ object AutoBackupManager {
             unreadableFields = unreadableFields,
             externalMirrorFailed = externalMirrorFailed,
             remotePushFailed = remotePushFailed,
+            remoteCleanupFailed = remoteCleanupFailed,
         )
     }
 }

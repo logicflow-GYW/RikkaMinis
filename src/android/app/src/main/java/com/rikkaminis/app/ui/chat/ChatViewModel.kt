@@ -69,6 +69,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -535,6 +536,14 @@ class ChatViewModel(
         if (next != _visibleMessageCap.value) {
             _visibleMessageCap.value = next
         }
+    }
+
+    /** A deep link can address a row older than the rendered tail. True also
+     * covers the interval between cap publication and the next flatten pass. */
+    internal fun ensureFocusInWindow(target: String): Boolean {
+        val required = focusTailSize(_messages.value, target) ?: return false
+        _visibleMessageCap.update { maxOf(it, required) }
+        return true
     }
 
     /**
@@ -1366,6 +1375,8 @@ class ChatViewModel(
     internal val _imageBudgetEvent = MutableSharedFlow<ImageBudget.BudgetResult>(extraBufferCapacity = 4)
     val imageBudgetEvent: SharedFlow<ImageBudget.BudgetResult> = _imageBudgetEvent.asSharedFlow()
 
+    internal val skippedDocuments = MutableSharedFlow<Int>(extraBufferCapacity = 4)
+
     /**
      * Request-level image-budget events (T-request-imgsize). Emitted by
      * [applyRequestImageBudget] when the cumulative history image payload
@@ -1976,7 +1987,7 @@ class ChatViewModel(
             ?: return com.rikkaminis.app.data.repository.MemoryRepository.EntryMutationResult.NotFound
         val result = repo.revokeEntry(written)
         if (result is com.rikkaminis.app.data.repository.MemoryRepository.EntryMutationResult.Success) {
-            _memoryToolRecords.value = _memoryToolRecords.value - record
+            _memoryToolRecords.update { rows -> rows.filterNot { it.operationId == record.operationId } }
         }
         return result
     }
@@ -2040,12 +2051,7 @@ class ChatViewModel(
             ?: return com.rikkaminis.app.data.repository.MemoryRepository.EntryMutationResult.NotFound
         val result = repo.replaceEntryBody(old, newContent)
         if (result is com.rikkaminis.app.data.repository.MemoryRepository.EntryMutationResult.Success) {
-            _memoryToolRecords.value = _memoryToolRecords.value.map {
-                if (it === record) it.copy(
-                    writtenContent = newContent,
-                    preview = newContent.lines().firstOrNull { line -> line.isNotBlank() }?.take(100) ?: "",
-                ) else it
-            }
+            _memoryToolRecords.update { it.replaceBody(record, newContent) }
         }
         return result
     }
@@ -4531,8 +4537,7 @@ class ChatViewModel(
             val prepared = prepareUserAttachments(currentAttachments, activeSessionId)
 
             // Save user message — text + persisted mediaRef parts so images survive
-            // a session reload (T128). Non-image attachments still only contribute
-            // their name (rendered as a file tile) and are not persisted.
+            // a session reload (T128). Document chips use the same durable refs.
             val userPartsJson = buildUserPartsJson(
                 trimmed,
                 prepared.mediaRefPartsJson,
@@ -4648,7 +4653,7 @@ class ChatViewModel(
                             // CoroutineExceptionHandler in the tree) and killed the
                             // process instead of showing the error banner. Same
                             // shape as the [audit-0917] fix in ChatTurnPersistence.
-                            SessionActivityTracker.setActive(activeSessionId, onStop = { cancelStream() })
+                            activateClaimedStream(sendEpoch, claimToken)
 
                             // Resolve the active group's fallback strategy
                             val activeFallbackStrategy = run {
@@ -4819,6 +4824,8 @@ class ChatViewModel(
         synchronized(_isStreaming) {
             AppLogger.info(TAG_STREAM, "cancelStream invoked _isStreaming=false (sid=$activeSessionId)")
             val epochAtCancel = streamEpoch
+            // The job's finally can settle synchronously once cancelled.
+            SessionActivityTracker.markStreamCancelled(activeSessionId)
             streamJob?.cancel()
             // [fix/compact-cancel-on-stop-1002] Stop is a full-turn stop: the
             // in-flight auto-compact dies with the stream (it is turn-scoped
@@ -5065,7 +5072,7 @@ class ChatViewModel(
                                 )
                             }
 
-                            SessionActivityTracker.setActive(activeSessionId, onStop = { cancelStream() })
+                            activateClaimedStream(sendEpoch, claimToken)
                             val activeFallbackStrategy = run {
                                 val groupId = _selectedGroupId.value
                                 groupId?.let {
