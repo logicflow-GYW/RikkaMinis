@@ -846,6 +846,9 @@
     <string name="selection_copied_as_markdown_toast">Als Markdown kopiert</string>
     <string name="selection_copied_as_rich_text_toast">Als Rich Text kopiert</string>
     <string name="composer_swipe_release_to_send">Loslassen zum Senden</string>
+    <string name="composer_add_attachment">Anhang hinzufügen</string>
+    <string name="composer_queue_message">Nachricht einreihen</string>
+    <string name="composer_send_message">Nachricht senden</string>
     <string name="composer_swipe_release_to_queue">Loslassen zum Einreihen</string>
     <!-- T-android-update-check-403-hint — friendly update-check failure hints -->
     <!-- T-android-crash-freq-share -->

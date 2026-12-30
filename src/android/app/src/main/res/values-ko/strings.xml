@@ -845,6 +845,9 @@
     <string name="selection_copied_as_markdown_toast">Markdown으로 복사됨</string>
     <string name="selection_copied_as_rich_text_toast">서식 있는 텍스트로 복사됨</string>
     <string name="composer_swipe_release_to_send">놓으면 전송</string>
+    <string name="composer_add_attachment">첨부파일 추가</string>
+    <string name="composer_queue_message">메시지를 대기열에 추가</string>
+    <string name="composer_send_message">메시지 보내기</string>
     <string name="composer_swipe_release_to_queue">놓으면 대기열에 추가</string>
     <!-- T-android-update-check-403-hint — friendly update-check failure hints -->
     <!-- T-android-crash-freq-share -->

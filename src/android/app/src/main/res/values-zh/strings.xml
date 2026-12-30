@@ -1164,6 +1164,9 @@
     <!-- T-request-imgsize: request-level image-budget Snackbar message -->
     <string name="image_budget_request_elided">较早的图片超出请求大小限制，已省略 %1$d 张。</string>
     <string name="composer_swipe_release_to_send">松开发送</string>
+    <string name="composer_add_attachment">添加附件</string>
+    <string name="composer_queue_message">将消息加入队列</string>
+    <string name="composer_send_message">发送消息</string>
     <string name="composer_swipe_release_to_queue">松开排队</string>
 
     <!-- T-android-gc-storm-issue17: 渲染端大消息折叠 -->

@@ -792,6 +792,13 @@ fun ChatScreen(
         }
     }
 
+    val pickMedia: () -> Unit = {
+        mediaPickerLauncher.launch(
+            androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
+        )
+    }
+    val pickFile: () -> Unit = { filePickerLauncher.launch(arrayOf("*/*")) }
+
     // Android system permission launcher for agent tools (e.g. location).
     //
     // The launcher's `results` map can't be trusted alone: on several Android
@@ -2632,9 +2639,9 @@ fun ChatScreen(
                                             } else {
                                                 modelName.ifEmpty { providerName }
                                             },
-                                            fontSize = 11.sp,
-                                            lineHeight = 13.sp,
-                                            color = ChatColors.tertiaryText,
+                                            fontSize = 12.sp,
+                                            lineHeight = 14.sp,
+                                            color = ChatColors.secondaryText,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                             style = noFontPad,
@@ -2676,7 +2683,7 @@ fun ChatScreen(
                             else historyDrawerState.open()
                         }
                     }) {
-                        Icon(Icons.Default.Menu, contentDescription = "Sessions")
+                        Icon(Icons.Default.Menu, contentDescription = stringResource(R.string.usage_detail_sessions))
                     }
                 },
                 actions = {
@@ -4440,6 +4447,20 @@ fun ChatScreen(
                 )
                 } // CompositionLocalProvider (LocalMessageBoundsRegistry)
 
+                if (viewModel.isDraft && viewModel.realSessionId.isEmpty() && messages.isEmpty() &&
+                    attachments.isEmpty() && !isStreaming && error == null && !canResume &&
+                    contextPause == null && imeBottomPx == 0 && !hasFloatingTools
+                ) {
+                    DraftShortcuts(
+                        modifier = Modifier.matchParentSize().padding(horizontal = 16.dp),
+                        modelSelected = modelName.isNotBlank() || selectedGroupId != null,
+                        attachKeys = chatActions.visibleAttachOrder,
+                        onPickModel = { showModelPicker = true },
+                        onPickMedia = pickMedia,
+                        onPickFile = pickFile,
+                    )
+                }
+
                 if (hasFloatingTools) {
                     Box(
                         modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
@@ -4666,12 +4687,8 @@ fun ChatScreen(
                 chatInputFontScale = chatInputFontScale,
                 inputMaxLines = tuning.inputMaxLines,
                 sendSwipeThresholdDp = tuning.sendSwipeThresholdDp,
-                onPickMedia = { mediaPickerLauncher.launch(
-                    androidx.activity.result.PickVisualMediaRequest(
-                        ActivityResultContracts.PickVisualMedia.ImageAndVideo,
-                    ),
-                ) },
-                onPickFile = { filePickerLauncher.launch(arrayOf("*/*")) },
+                onPickMedia = pickMedia,
+                onPickFile = pickFile,
                 onLaunchCamera = launchCamera,
                 onLaunchCameraPermission = { cameraPermissionLauncher.launch(android.Manifest.permission.CAMERA) },
                 keyboardController = keyboardController,

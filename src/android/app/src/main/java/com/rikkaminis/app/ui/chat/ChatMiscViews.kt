@@ -394,10 +394,7 @@ internal fun ResumeBanner(onResume: () -> Unit) {
 }
 
 /// Floating "send arrow + Release to send capsule" hint shown while the
-/// user is dragging the input bar upward to send. Mirrors iOS
-/// `SwipeToSendHint` in AIChatView.swift. Reuses `ChatColors.sendButton` /
-/// `ChatColors.background` for theme-aware contrast (auto-inverts in dark
-/// mode without needing a separate palette).
+/// user is dragging the input bar upward to send. Uses the send button colors.
 ///
 /// - `progress` 0..1: drag distance as a fraction of the trigger threshold.
 ///   Arrow opacity = `min(1, progress * 1.4)`. Capsule opacity ramps in over
@@ -423,9 +420,8 @@ internal fun SwipeToSendHint(
     isEnqueue: Boolean = false,
 ) {
     if (progress <= 0f) return
-    val palette = ChatColors
-    val chipBg = palette.sendButton
-    val chipFg = palette.background
+    val chipBg = MaterialTheme.colorScheme.primary
+    val chipFg = MaterialTheme.colorScheme.onPrimary
     // Capsule full opacity at `armFraction`. Linear from
     // `armFraction - 0.4` -> `armFraction`.
     val capsuleStart = (armFraction - 0.4f).coerceAtLeast(0f)

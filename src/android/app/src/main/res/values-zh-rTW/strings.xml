@@ -621,6 +621,9 @@
     <!-- T-request-imgsize: request-level image-budget Snackbar message -->
     <string name="image_budget_request_elided">較早的圖片超出請求大小上限，已省略 %1$d 張。</string>
     <string name="composer_swipe_release_to_send">放開以發送</string>
+    <string name="composer_add_attachment">新增附件</string>
+    <string name="composer_queue_message">將訊息加入佇列</string>
+    <string name="composer_send_message">傳送訊息</string>
     <string name="composer_swipe_release_to_queue">放開以加入佇列</string>
     <!-- T-android-update-check-403-hint — friendly update-check failure hints -->
     <!-- T-android-crash-freq-share -->

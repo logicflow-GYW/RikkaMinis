@@ -859,6 +859,9 @@
     <string name="selection_copied_as_markdown_toast">Markdown としてコピーしました</string>
     <string name="selection_copied_as_rich_text_toast">リッチテキストとしてコピーしました</string>
     <string name="composer_swipe_release_to_send">離して送信</string>
+    <string name="composer_add_attachment">添付ファイルを追加</string>
+    <string name="composer_queue_message">メッセージをキューに追加</string>
+    <string name="composer_send_message">メッセージを送信</string>
     <string name="composer_swipe_release_to_queue">離してキューに追加</string>
     <!-- T-android-update-check-403-hint — friendly update-check failure hints -->
     <!-- T-android-crash-freq-share -->

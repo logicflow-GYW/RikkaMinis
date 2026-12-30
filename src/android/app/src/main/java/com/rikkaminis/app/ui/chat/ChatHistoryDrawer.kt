@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Delete
@@ -47,8 +46,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -191,7 +193,9 @@ fun ChatHistoryDrawer(
     }
 
     ModalDrawerSheet(
-        modifier = Modifier.width(300.dp),
+        // Preserve a scrim tap target beside the drawer, including in split screen.
+        modifier = Modifier.width((LocalConfiguration.current.screenWidthDp - 56).coerceIn(256, 360).dp),
+        drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             HistoryDrawerHeader(
@@ -209,6 +213,7 @@ fun ChatHistoryDrawer(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(min = 52.dp)
                         .combinedClickable(
                             onClick = onOpenDraft,
                             onLongClick = { discardDraft = true },
@@ -219,7 +224,7 @@ fun ChatHistoryDrawer(
                     Icon(
                         imageVector = Icons.Default.Edit,
                         contentDescription = null,
-                        modifier = Modifier.size(14.dp),
+                        modifier = Modifier.size(20.dp),
                         tint = MaterialTheme.colorScheme.primary,
                     )
                     Spacer(modifier = Modifier.width(10.dp))
@@ -227,13 +232,13 @@ fun ChatHistoryDrawer(
                         text = d.text.trim(),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        fontSize = 13.sp,
+                        style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.weight(1f),
                     )
                     Text(
                         text = stringResource(R.string.draft_label),
-                        fontSize = 11.sp,
+                        style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary,
                     )
                 }
@@ -494,8 +499,8 @@ internal fun HistoryDrawerHeader(
     ) {
         Text(
             text = stringResource(R.string.app_name),
-            fontSize = 20.sp,
-            fontWeight = FontWeight.Bold,
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -599,29 +604,22 @@ private fun DrawerSectionHeader(period: DatePeriod) {
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp)
-            .padding(top = 4.dp),
+            .semantics { heading() }
+            .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 6.dp),
     ) {
         if (period == DatePeriod.PINNED) {
             Icon(
                 imageVector = Icons.Default.PushPin,
                 contentDescription = null,
-                // [T-dark-pin-visibility] onSurfaceVariant at 13dp reads as
-                // near-invisible on the near-black ModalDrawerSheet surface
-                // (#0E1514 dark background vs #BEC9C6 variant grey). Use the
-                // theme primary (teal in both palettes) so the pinned-section
-                // indicator keeps clear contrast in dark mode while staying
-                // legible in light mode.
                 tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(13.dp),
+                modifier = Modifier.size(16.dp),
             )
             Spacer(modifier = Modifier.width(4.dp))
         }
         Text(
             text = title,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.primary,
         )
     }
 }
@@ -645,13 +643,14 @@ private fun DrawerSessionRow(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 8.dp, vertical = 2.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(MaterialTheme.shapes.medium)
+            .semantics { this.selected = selected }
             .background(
                 if (selected) MaterialTheme.colorScheme.secondaryContainer
                 else androidx.compose.ui.graphics.Color.Transparent,
             )
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-            .padding(horizontal = 10.dp, vertical = 10.dp),
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -686,9 +685,9 @@ private fun DrawerSessionRow(
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = session.title ?: stringResource(R.string.chat_menu_new_chat),
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -710,7 +709,7 @@ private fun DrawerSessionRow(
                 // transcript; see stripOrphanThinkClosers).
                 text = session.lastMessage?.let { stripOrphanThinkClosers(it) }
                     ?.takeIf { it.isNotBlank() } ?: " ",
-                fontSize = 12.sp,
+                style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -724,8 +723,8 @@ private fun DrawerSessionRow(
         if (showTime) {
             Text(
                 text = timeText,
-                fontSize = 11.sp,
-                color = MaterialTheme.colorScheme.outline,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
 
@@ -735,13 +734,13 @@ private fun DrawerSessionRow(
         if (showPin) {
             IconButton(
                 onClick = onTogglePin,
-                modifier = Modifier.size(28.dp),
+                modifier = Modifier.size(48.dp),
             ) {
                 Icon(
                     imageVector = Icons.Filled.PushPin,
                     contentDescription = stringResource(R.string.sessionlist_unpin),
                     tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(16.dp),
+                    modifier = Modifier.size(20.dp),
                 )
             }
         }
