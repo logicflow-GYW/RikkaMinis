@@ -66,6 +66,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -234,7 +235,7 @@ internal fun ChatInputArea(
     // mid-string position. This never contains the corruption: onValueChange
     // is the single writer of the true caret, and LaunchedEffect merely reads
     // this stable value back when no external pendingCaret intent exists.
-    var lastTrueCaretEnd by remember { mutableStateOf(0) }
+    var lastTrueCaretEnd by remember { mutableStateOf(inputText.length) }
     // T217-2: suppress IME commits arriving briefly after send. clearFocus
     // triggers finishComposingText, which makes voice/Pinyin IMEs commit
     // their pending candidate back through onValueChange even after we
@@ -524,18 +525,48 @@ internal fun ChatInputArea(
     // the flush sees the caret that belonged to that exact burst, not a
     // later-arrived one.
     var imeBurstCaret by remember { mutableStateOf(0) }
+    // Navigation / recreation cancels the composition scope, including the
+    // timer. Flush here as well, but only while this field owns the snapshot.
+    // A successful handoff to New Chat has already claimed its pending text.
+    val flushPendingImeBurst: () -> Unit = {
+        val flushed = imeBurstBuffer
+        imeBurstJob = null
+        imeBurstBuffer = null
+        if (flushed != null && viewModel._pendingComposerText.compareAndSet(flushed, null) &&
+            shouldCommitImeBurst(flushed, viewModel.inputText.value, inputFieldValue.text)
+        ) {
+            selfWrite.text = flushed
+            viewModel.setInputText(flushed)
+            viewModel.updateSlashMenuState(flushed)
+            viewModel.updateMentionMenuState(
+                text = flushed,
+                caret = imeBurstCaret.coerceIn(0, flushed.length),
+            )
+        }
+    }
+    DisposableEffect(viewModel) {
+        onDispose {
+            imeBurstJob?.cancel()
+            flushPendingImeBurst()
+        }
+    }
+
     // Commit the composer input-mode pref on send. Voice input was removed, so
     // every composition is now "text"; the old voiceUsedSinceClear tracker and
     // the VoiceCorrection vocabulary miner went with it.
     val noteSendForInputModePref: () -> Unit = {
         ComposerInputModePrefs.save(context, voice = false)
     }
+    var inputFocused by remember { mutableStateOf(false) }
     androidx.compose.runtime.LaunchedEffect(inputText) {
+        // Two IME callbacks can arrive before collectAsState catches up.
+        // An older emission must never replace the newest candidate.
+        if (inputText != viewModel.inputText.value) return@LaunchedEffect
         if (shouldMirrorComposerText(
                 vmText = inputText,
                 selfWrittenText = selfWrite.text,
                 fieldText = inputFieldValue.text,
-                imeDictating = { ImeDictation.recordingActive(context) },
+                imeDictating = { inputFocused && ImeDictation.recordingActive(context) },
             )
         ) {
             // [Txxx-android-composer-caret-jump] Honor a one-shot caret
@@ -566,7 +597,7 @@ internal fun ChatInputArea(
                 // updateUIView L5638).
                 composition = null,
             )
-        } else if (!dictationSkipLogged && inputFieldValue.text != inputText &&
+        } else if (!dictationSkipLogged && inputFocused && inputFieldValue.text != inputText &&
             ImeDictation.recordingActive(context)
         ) {
             dictationSkipLogged = true
@@ -577,9 +608,6 @@ internal fun ChatInputArea(
             )
         }
     }
-    // Mirror of iOS `inputFocused` — needed so the swipe-up-on-empty-input
-    // gesture only pops the keyboard when it's actually collapsed.
-    var inputFocused by remember { mutableStateOf(false) }
 
     // --- Swipe-up-to-send (parity with iOS AIChatView.swift) ---------------
     // Drag progress 0..1 as fraction of the trigger distance. Drives the
@@ -1885,24 +1913,15 @@ internal fun ChatInputArea(
                     BasicTextField(
                         value = inputFieldValue,
                         onValueChange = { tfv ->
-                            // T217-2: drop IME residue commits after send.
-                            // clearFocus triggers finishComposingText, which makes
-                            // voice/Pinyin IMEs replay their composing candidate
-                            // through onValueChange after we cleared inputText.
-                            // Residue always carries a non-null composition region;
-                            // normal user typing arrives with composition==null,
-                            // so we only gate the post-send window when the IME
-                            // is mid-composition — fast typing right after a send
-                            // is never dropped.
+                            // Read directly on each callback. collectAsState may still
+                            // hold the text from before a same-frame correction.
+                            val committedText = viewModel.inputText.value
                             val now = SystemClock.elapsedRealtime()
-                            // [W1118-COMPOSER C-A F-02] The predicate is a pure
-                            // function: whether this window is even ARMED is a
-                            // decision `commitComposerBody` makes, so it must be
-                            // pinned on the JVM rather than inferred here.
                             if (isPostSendImeResidue(
                                     hasComposingRegion = tfv.composition != null,
                                     msSinceSend = now - lastSendTimeMs,
-                                    incomingEmpty = tfv.text.isEmpty(),
+                                    incoming = tfv.text,
+                                    clearedText = lastClearedText,
                                 )
                             ) {
                                 return@BasicTextField
@@ -1919,7 +1938,7 @@ internal fun ChatInputArea(
                             val verdict = composerResidueVerdict(
                                 incoming = tfv.text,
                                 fieldText = inputFieldValue.text,
-                                vmText = inputText,
+                                vmText = committedText,
                                 clearedText = lastClearedText,
                                 msSinceClear = now - lastClearedAtMs,
                             )
@@ -2046,36 +2065,11 @@ internal fun ChatInputArea(
                                     stash = { pasted, inlineMarker ->
                                         viewModel.stashPastedText(pasted, inlineMarker)
                                     },
+                                    imeDictating = { ImeDictation.recordingActive(context) },
                                 )
-                                // [T-android-enter-to-send-multiline] Root cause:
-                                // the composer is a multi-line BasicTextField
-                                // (maxLines=6 ⇒ EditorInfo carries
-                                // TYPE_TEXT_FLAG_MULTI_LINE, confirmed inputType
-                                // 0x28001 in dumpsys input_method). In multi-line
-                                // mode soft IMEs (Gboard/LatinIME, Sogou, MIUI)
-                                // render Enter as a newline and IGNORE
-                                // IME_ACTION_SEND — so KeyboardActions.onSend
-                                // never fires and the "Return key sends" pref
-                                // looked inert. The IME commits the Enter as a
-                                // plain '\n' through onValueChange (not through
-                                // onKeyEvent / a KEYCODE_ENTER), so the only
-                                // place to catch it for soft keyboards is here.
-                                //
-                                // Detect a single '\n' freshly inserted into the
-                                // text (one Enter keypress) and convert it to a
-                                // send. Guarded to a single added newline so a
-                                // paste containing newlines is NOT swallowed —
-                                // those increase the count by >1 and fall through
-                                // to the normal multi-line edit. Hardware
-                                // Shift+Enter is the exception: `onKeyEvent` below
-                                // deliberately lets it through so Compose inserts a
-                                // newline, and that insertion is byte-identical to
-                                // the soft-IME shape caught here — so the key
-                                // handler flags it and this block stands down
-                                // ([meta-audit-1028 C3/F-03]; before, Shift+Enter
-                                // sent the message instead of breaking the line).
-                                // A single pasted '\n' is still indistinguishable
-                                // from a soft Enter and still sends (see report §6).
+                                // Multiline keyboards may insert a newline instead of
+                                // emitting ImeAction.Send. A dictation result containing a
+                                // newline must still be accepted as an edit.
                                 val previousFieldText = inputFieldValue.text
                                 val hardwareShiftEnterNewline = shiftEnterNewlinePending
                                 // Consume unconditionally: one key event, at most
@@ -2087,6 +2081,8 @@ internal fun ChatInputArea(
                                         oldText = previousFieldText,
                                         newText = tfv.text,
                                         caretEnd = tfv.selection.end,
+                                        composing = inputFieldValue.composition != null || tfv.composition != null,
+                                        imeDictating = { ImeDictation.recordingActive(context) },
                                     )
                                 ) {
                                     performEnterSend()
@@ -2106,7 +2102,7 @@ internal fun ChatInputArea(
                                 // paste back to that very string, and this branch is
                                 // the only place that drops the buffered snapshot
                                 // (and the ViewModel's pending copy) on the way out.
-                                if (inputText != tfv.text || imeBurstBuffer != null) {
+                                if (committedText != tfv.text || imeBurstBuffer != null) {
                                     // [fix/voice-crash-observability tail] IME
                                     // voice dictation drives onValueChange with
                                     // high-frequency, large text bursts. Each
@@ -2144,46 +2140,7 @@ internal fun ChatInputArea(
                                         imeBurstJob?.cancel()
                                         imeBurstJob = coroutineScope.launch {
                                             delay(150)
-                                            val flushed = imeBurstBuffer
-                                            // [fix/ttfb-thinktag-composer] Always
-                                            // clear the buffer so a stale snapshot
-                                            // can never outlive its flush (the old
-                                            // code left it set, and the send path
-                                            // then preferred the stale snapshot
-                                            // over newer edits). Commit only while
-                                            // the snapshot still matches the
-                                            // field's live text — if newer edits
-                                            // landed during the window (they
-                                            // commit immediately), committing the
-                                            // snapshot would overwrite them.
-                                            imeBurstJob = null
-                                            imeBurstBuffer = null
-                                            // [dv25-B08] The pending snapshot is spent:
-                                            // whatever the field commits next is the
-                                            // authoritative text, so the ViewModel's
-                                            // pending copy must not outlive its flush
-                                            // (the `fix/ttfb-thinktag-composer` lesson).
-                                            viewModel.publishPendingComposerText(null)
-                                            if (flushed != null &&
-                                                shouldCommitImeBurst(flushed, inputText, inputFieldValue.text)
-                                            ) {
-                                                selfWrite.text = flushed
-                                                viewModel.setInputText(flushed)
-                                                viewModel.updateSlashMenuState(flushed)
-                                                // [fix/voice-ime-mention-scan] Sweep the
-                                                // @-mention scan into the same flush as the
-                                                // slash state. A voice/Pinyin burst arrives as
-                                                // dozens of large, space-less CJK edits; the old
-                                                // unconditional mention scan below was walking back
-                                                // from the caret to the text head (O(n)) on EVERY
-                                                // one of them, re-typing unchanged menu state.
-                                                // Folding it into the 150 ms flush keeps the scan
-                                                // semantics identical while collapsing N scans to 1.
-                                                viewModel.updateMentionMenuState(
-                                                    text = flushed,
-                                                    caret = imeBurstCaret.coerceIn(0, flushed.length),
-                                                )
-                                            }
+                                            flushPendingImeBurst()
                                         }
                                     } else {
                                         // [meta-audit-1028 C3/F-05] A concrete edit
@@ -2219,8 +2176,8 @@ internal fun ChatInputArea(
                                         caret = tfv.selection.end,
                                     )
                                 }
-                                                    }
-},
+                            }
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 25.dp)
@@ -2815,23 +2772,21 @@ internal fun composerFunnelCaret(
 ): Int = composerCommitCaret(caret ?: pendingCaret, lastTrueCaretEnd, length)
 
 /**
- * [meta-audit-1028 C3/F-03] Does this `onValueChange` look like a soft-keyboard
- * Enter (→ send) rather than an ordinary edit?
- *
- * Multi-line composers report Enter as a single inserted `'\n'` (the IME never
- * fires `KeyboardActions.onSend`), so that is the whole signal: exactly one
- * character added, exactly one newline more, and the newline sitting before the
- * caret. A paste with line breaks adds more than one newline and falls through
- * to the normal multi-line edit.
- *
- * The shape cannot separate "IME Enter" from "hardware Shift+Enter" — Compose
- * inserts the same `'\n'` for both — so that discrimination lives one level up
- * (the `shiftEnterNewlinePending` flag the key handler raises). A clipboard
- * paste of a lone newline is likewise indistinguishable from a soft Enter and
- * still sends; see the fix report's residual section.
+ * Only an isolated newline may invoke the soft Enter fallback. An IME can
+ * revise a same-length phrase and append a line break in a single update.
+ * Sending there would submit the old words and discard the corrected ones.
  */
-internal fun isEnterSendEdit(oldText: String, newText: String, caretEnd: Int): Boolean {
-    if (newText.length != oldText.length + 1) return false
-    if (newText.count { it == '\n' } != oldText.count { it == '\n' } + 1) return false
-    return caretEnd in 1..newText.length && newText[caretEnd - 1] == '\n'
+internal fun isEnterSendEdit(
+    oldText: String,
+    newText: String,
+    caretEnd: Int,
+    composing: Boolean = false,
+    imeDictating: () -> Boolean = { false },
+): Boolean {
+    if (composing || newText.length != oldText.length + 1) return false
+    if (caretEnd !in 1..newText.length || newText[caretEnd - 1] != '\n') return false
+    val at = caretEnd - 1
+    return newText.regionMatches(0, oldText, 0, at) &&
+        newText.regionMatches(caretEnd, oldText, at, oldText.length - at) &&
+        !imeDictating()
 }

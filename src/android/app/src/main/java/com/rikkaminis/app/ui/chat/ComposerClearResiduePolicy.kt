@@ -43,25 +43,17 @@ internal const val COMPOSER_CLEAR_RESIDUE_MIN_REPLAY_CHARS = 4
 internal const val COMPOSER_POST_SEND_IME_WINDOW_MS = 500L
 
 /**
- * [W1118-COMPOSER C-A F-02] Should this `onValueChange` edit be dropped as a
- * post-send IME residue commit?
- *
- * Pure so the "window is disarmed after a composer commit" half is pinnable on
- * the JVM: the composer resets the send time to `0L`, which makes the elapsed
- * delta the device uptime — far past the window — and this returns false.
- * `msSinceSend < window` is kept exactly as the inline condition was, including
- * its behaviour on a backwards clock, because `elapsedRealtime` is monotonic and
- * a rewrite of that edge would be a silent behaviour change.
+ * A fresh Pinyin or voice candidate can have a composing range immediately after
+ * a send too. Only suppress a replay of text that was actually cleared.
  */
 internal fun isPostSendImeResidue(
     hasComposingRegion: Boolean,
     msSinceSend: Long,
-    incomingEmpty: Boolean,
-): Boolean {
-    if (!hasComposingRegion) return false
-    if (incomingEmpty) return false
-    return msSinceSend < COMPOSER_POST_SEND_IME_WINDOW_MS
-}
+    incoming: String,
+    clearedText: String?,
+): Boolean = hasComposingRegion &&
+    msSinceSend in 0L until COMPOSER_POST_SEND_IME_WINDOW_MS &&
+    !clearedText.isNullOrEmpty() && isFragmentOfClearedBody(incoming, clearedText)
 
 /**
  * [W1118-COMPOSER A1] Fastest rate at which a human can plausibly TYPE into the

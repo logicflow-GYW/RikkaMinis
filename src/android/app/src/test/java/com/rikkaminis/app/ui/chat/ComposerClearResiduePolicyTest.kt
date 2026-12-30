@@ -109,21 +109,20 @@ class ComposerClearResiduePolicyTest {
     @Test
     fun `a restored body does not arm the post-send IME window`() {
         assertEquals(500L, COMPOSER_POST_SEND_IME_WINDOW_MS)
-        // lastSendTimeMs = 0 after a composer commit: the delta is uptime-scale.
-        assertFalse(
-            isPostSendImeResidue(
-                hasComposingRegion = true,
-                msSinceSend = 42_000L,
-                incomingEmpty = false,
-            ),
-        )
-        // A genuinely armed window still drops the commit, boundary included.
-        assertTrue(isPostSendImeResidue(hasComposingRegion = true, msSinceSend = 0L, incomingEmpty = false))
-        assertTrue(isPostSendImeResidue(hasComposingRegion = true, msSinceSend = 499L, incomingEmpty = false))
-        assertFalse(isPostSendImeResidue(hasComposingRegion = true, msSinceSend = 500L, incomingEmpty = false))
-        // ...and the two conditions that were never about timing are unchanged.
-        assertFalse(isPostSendImeResidue(hasComposingRegion = false, msSinceSend = 100L, incomingEmpty = false))
-        assertFalse(isPostSendImeResidue(hasComposingRegion = true, msSinceSend = 100L, incomingEmpty = true))
+        val body = "今天去图书馆"
+        assertFalse(isPostSendImeResidue(true, 42_000L, body, body))
+        assertTrue(isPostSendImeResidue(true, 0L, body, body))
+        assertTrue(isPostSendImeResidue(true, 499L, "图书馆。", body))
+        assertFalse(isPostSendImeResidue(true, 500L, body, body))
+        assertFalse(isPostSendImeResidue(false, 100L, body, body))
+        assertFalse(isPostSendImeResidue(true, 100L, "", body))
+    }
+
+    @Test
+    fun `a fresh composing edit can start immediately after send`() {
+        assertFalse(isPostSendImeResidue(true, 50L, "ming", "今天去图书馆"))
+        assertFalse(isPostSendImeResidue(true, 100L, "明天还要上班", "今天去图书馆"))
+        assertFalse(isPostSendImeResidue(true, 100L, "明天还要上班", null))
     }
 
     // ── arm A: the box is still empty ────────────────────────────────────────

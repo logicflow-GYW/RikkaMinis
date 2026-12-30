@@ -154,6 +154,13 @@ fun ChatViewModel.promoteDraftIfNeeded(): Boolean {
     // composer copy is already gone. The bit is a session-ownership claim, not a
     // grace period: it is cleared in `finally`, so a failed promotion releases it.
     promoteInFlight = true
+    // Take ownership of a still-debounced dictation tail. Keep the complete
+    // draft in memory until persistence succeeds, but disarm the composer's
+    // timer / disposal flush before releasing this draft's disk slot.
+    if (pendingAtCapture != null) {
+        _inputText.value = text
+        publishPendingComposerText(null)
+    }
 
     // Free the draft slot synchronously — the text is captured in `text` and still
     // sits in the composer, so nextDraftId may mint a fresh ID before the
@@ -214,8 +221,7 @@ fun ChatViewModel.promoteDraftIfNeeded(): Boolean {
                 // Each copy is dropped only if it still holds the snapshot captured
                 // on entry — a newer keystroke, a newer pending burst or an extra
                 // attachment belongs to the next draft, not to this promotion.
-                if (_inputText.value == committedAtCapture) _inputText.value = ""
-                if (_pendingComposerText.value == pendingAtCapture) publishPendingComposerText(null)
+                if (_inputText.value == text && _pendingComposerText.value == null) _inputText.value = ""
                 val stagedIds = stagedAttachments.mapTo(HashSet()) { it.id }
                 if (stagedIds.isNotEmpty()) {
                     val current = _attachments.value
