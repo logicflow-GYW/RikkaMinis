@@ -6,16 +6,14 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -41,6 +39,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
@@ -125,7 +127,7 @@ internal fun SessionUsagePanel(
     } else {
         StandardChatSheet(
             title = stringResource(R.string.token_usage_sheet_title),
-            onDismiss = onDismiss, heightFraction = null, showClose = false,
+            onDismiss = onDismiss, heightFraction = null,
         ) {
             Column(
                 Modifier.fillMaxWidth().verticalScroll(scroll)
@@ -185,14 +187,36 @@ private fun ChatViewModel.usageStatus(): UsageStatus? {
 @Composable
 private fun SessionTotals(stats: SessionTokenStats?, expanded: Boolean, toggle: () -> Unit) {
     SectionToggle(R.string.session_usage_totals, R.string.session_usage_cache_rounds, expanded, toggle)
-    Row(
-        Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-        verticalAlignment = Alignment.Bottom,
+    val colors = MaterialTheme.colorScheme
+    val labelSize = MaterialTheme.typography.labelLarge.fontSize
+    BoxWithConstraints(
+        Modifier.fillMaxWidth()
+            .background(colors.secondaryContainer, MaterialTheme.shapes.medium)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
     ) {
-        Total(R.string.token_usage_input_with_cache, stats?.reportedInput, Modifier.weight(1f))
-        Spacer(Modifier.width(1.dp).fillMaxHeight().background(MaterialTheme.colorScheme.outlineVariant))
-        Total(R.string.token_usage_output, stats?.reportedOutput, Modifier.weight(1f))
+        // Reserve about eight em per label. Avoid intrinsic measurement of
+        // auto-sized text: its pre-fit height left blank space at large scales.
+        if (maxWidth < with(LocalDensity.current) { labelSize.toDp() } * 16) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                InlineTotal(R.string.token_usage_input_with_cache, stats?.reportedInput)
+                InlineTotal(R.string.token_usage_output, stats?.reportedOutput)
+            }
+        } else {
+            Row(
+                Modifier.fillMaxWidth().drawBehind {
+                    val x = size.width / 2
+                    drawLine(
+                        colors.onSecondaryContainer.copy(alpha = 0.22f),
+                        Offset(x, 0f), Offset(x, size.height), strokeWidth = 1.dp.toPx(),
+                    )
+                },
+                horizontalArrangement = Arrangement.spacedBy(24.dp),
+                verticalAlignment = Alignment.Bottom,
+            ) {
+                Total(R.string.token_usage_input_with_cache, stats?.reportedInput, Modifier.weight(1f))
+                Total(R.string.token_usage_output, stats?.reportedOutput, Modifier.weight(1f))
+            }
+        }
     }
     if (stats != null && (stats.reports.inputs < stats.reports.rows || stats.reports.outputs < stats.reports.rows)) {
         Note(R.string.session_usage_partial_tokens)
@@ -232,17 +256,42 @@ private fun SessionTotals(stats: SessionTokenStats?, expanded: Boolean, toggle: 
 }
 
 @Composable
+private fun InlineTotal(label: Int, value: Long?) {
+    Row(
+        Modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            stringResource(label), Modifier.weight(1f), style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSecondaryContainer,
+        )
+        TotalNumber(value, Modifier.weight(0.75f), TextAlign.End)
+    }
+}
+
+@Composable
 private fun Total(label: Int, value: Long?, modifier: Modifier) {
     Column(modifier.semantics(mergeDescendants = true) {}) {
-        Text(stringResource(label), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        BasicText(
-            tokens(value),
-            style = MaterialTheme.typography.headlineMedium.copy(
-                color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold,
-            ),
-            autoSize = TextAutoSize.StepBased(minFontSize = 16.sp, maxFontSize = 28.sp, stepSize = 1.sp),
+        Text(
+            stringResource(label), style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSecondaryContainer,
         )
+        TotalNumber(value, Modifier.fillMaxWidth(), TextAlign.Start)
     }
+}
+
+@Composable
+private fun TotalNumber(value: Long?, modifier: Modifier, align: TextAlign) {
+    BasicText(
+        tokens(value), modifier,
+        style = MaterialTheme.typography.headlineMedium.copy(
+            color = MaterialTheme.colorScheme.onSecondaryContainer,
+            fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum", textAlign = align,
+        ),
+        maxLines = 1,
+        autoSize = TextAutoSize.StepBased(minFontSize = 16.sp, maxFontSize = 28.sp, stepSize = 1.sp),
+    )
 }
 
 @Composable
@@ -295,14 +344,15 @@ private fun ContextUsage(model: UsageModel, report: Int?, expanded: Boolean, tog
 @Composable
 private fun SettingsLink(open: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = open).heightIn(min = 52.dp),
+        Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small)
+            .clickable(role = Role.Button, onClick = open).heightIn(min = 52.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
     ) {
         val primary = MaterialTheme.colorScheme.primary
         Icon(Icons.Default.Tune, null, Modifier.size(20.dp), tint = primary)
         Text(
             stringResource(R.string.context_management_settings), Modifier.weight(1f),
-            style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.secondary,
+            style = MaterialTheme.typography.labelLarge, color = primary,
         )
         Text(
             stringResource(R.string.session_usage_all_sessions), Modifier.weight(1f),
@@ -318,8 +368,8 @@ private fun RunStatus(status: UsageStatus, expanded: Boolean, toggle: () -> Unit
     val queued = status == UsageStatus.Queued
     val warning = !queued && (status !is UsageStatus.Running || status.budget?.warning == true)
     val colors = MaterialTheme.colorScheme
-    val tint = if (warning) colors.error else colors.primary
-    val background = if (warning) colors.errorContainer.copy(alpha = 0.45f) else colors.surfaceContainer
+    val tint = if (warning) colors.onErrorContainer else colors.primary
+    val background = if (warning) colors.errorContainer else colors.surfaceContainerHigh
     Column(
         Modifier.fillMaxWidth().padding(top = 10.dp).background(background, RoundedCornerShape(14.dp))
             .padding(horizontal = 12.dp),
@@ -444,7 +494,7 @@ private fun SectionToggle(title: Int, detail: Int, expanded: Boolean, toggle: ()
         )
         Text(
             stringResource(detail), Modifier.weight(1.2f), textAlign = TextAlign.End,
-            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.secondary,
+            style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary,
         )
         ExpandIcon(expanded)
     }
@@ -453,7 +503,7 @@ private fun SectionToggle(title: Int, detail: Int, expanded: Boolean, toggle: ()
 @Composable
 private fun Modifier.expandable(expanded: Boolean, toggle: () -> Unit): Modifier {
     val state = stringResource(if (expanded) R.string.session_usage_expanded else R.string.session_usage_collapsed)
-    return fillMaxWidth().semantics { stateDescription = state }
+    return fillMaxWidth().clip(MaterialTheme.shapes.small).semantics { stateDescription = state }
         .clickable(role = Role.Button, onClick = toggle).heightIn(min = 48.dp)
 }
 
@@ -469,7 +519,7 @@ private fun ExpandIcon(expanded: Boolean) {
 private fun Details(content: @Composable ColumnScope.() -> Unit) {
     Column(
         Modifier.fillMaxWidth().padding(top = 10.dp)
-            .background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(14.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh, MaterialTheme.shapes.medium)
             .padding(horizontal = 14.dp, vertical = 10.dp),
         content = content,
     )
@@ -479,7 +529,7 @@ private fun Details(content: @Composable ColumnScope.() -> Unit) {
 private fun GroupDivider() {
     HorizontalDivider(
         Modifier.padding(top = 12.dp, bottom = 4.dp),
-        thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant,
+        color = MaterialTheme.colorScheme.outlineVariant,
     )
 }
 
