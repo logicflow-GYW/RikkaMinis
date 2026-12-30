@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="backup_remote_cleanup_incomplete">Загрузка на сервер завершена. Очистка старых копий выполнена не полностью.</string>
+    <string name="backup_snapshot_unreadable_tasks_preserved">Снимок перед восстановлением сохранён. Исходный нечитаемый файл задач включён для ручного восстановления; автоматически восстановить его как задачи нельзя.</string>
+</resources>

@@ -175,6 +175,7 @@ object WebDavSync {
         // existing `pruneAutoBackups(cfg, keep = N, client)` call site keeps
         // binding `client` positionally.
         protectName: String? = null,
+        onDeleteFailure: (Throwable) -> Unit = {},
     ): Int {
         val dav = WebDavClient(config, client)
         // [FIX-1028 / B-12] Order and deletion eligibility both come from the
@@ -194,9 +195,43 @@ object WebDavSync {
         for (entry in stale) {
             if (runCatching {
                 dav.delete(dav.resourcePathFromHref(entry.item.href, expectedSubdir = entry.subdir))
-            }.isSuccess) deleted++
+            }.onFailure(onDeleteFailure).isSuccess) deleted++
         }
         return deleted
+    }
+
+    data class AutoPushOutcome(val uploadFailed: Boolean, val cleanupFailed: Boolean)
+
+    /** A confirmed PUT stays confirmed when a later listing or deletion fails. */
+    fun pushAutoAndPrune(
+        config: WebDavConfig,
+        file: File,
+        client: OkHttpClient = WebDavClient.defaultClient(),
+    ): AutoPushOutcome {
+        return pushAutoAndPrune(
+            upload = { backupAuto(config, file, client) },
+            prune = { name, failed ->
+                pruneAutoBackups(config, client = client, protectName = name, onDeleteFailure = failed)
+            },
+        )
+    }
+
+    internal fun pushAutoAndPrune(
+        upload: () -> String,
+        prune: (String, (Throwable) -> Unit) -> Unit,
+    ): AutoPushOutcome {
+        val remoteName = try {
+            upload()
+        } catch (_: Exception) {
+            return AutoPushOutcome(uploadFailed = true, cleanupFailed = false)
+        }
+        var cleanupFailed = false
+        try {
+            prune(remoteName) { cleanupFailed = true }
+        } catch (_: Exception) {
+            cleanupFailed = true
+        }
+        return AutoPushOutcome(uploadFailed = false, cleanupFailed = cleanupFailed)
     }
 
     /** How many auto-backup copies to keep on the remote (and locally).
@@ -317,6 +352,7 @@ object WebDavSync {
         return WebDavClient(config, client)
             .getHref(entry.item.href, expectedSubdir = entry.subdir)
             .toString(Charsets.UTF_8)
+            .also { BackupPayload.parse(it) }
     }
 
     private fun resourceToBackupItem(

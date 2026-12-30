@@ -1698,6 +1698,7 @@
     <string name="scheduled_resume">恢复</string>
     <string name="scheduled_state_suspended">连续失败 %1$d 次，已挂起</string>
     <string name="scheduled_state_ok">上次运行成功（%1$s）</string>
+    <string name="scheduled_state_cancelled">上次运行已取消（%1$s），当天不自动重试</string>
     <string name="scheduled_state_failed">上次失败（%1$s）</string>
     <string name="scheduled_state_never_ran">尚未运行</string>
     <string name="scheduled_new_title">新建定时任务</string>
@@ -1711,10 +1712,10 @@
     <string name="scheduled_field_window_start">开始</string>
     <string name="scheduled_field_window_end">结束</string>
     <string name="scheduled_section_budget">预算</string>
-    <string name="scheduled_budget_footer">超出任一上限时运行会被终止：回合数、时长（秒）或预估 token。</string>
+    <string name="scheduled_budget_footer">达到回合数或时长上限时，运行会被终止。预估 token 目标仅作提示，不会强制停止运行，也不是费用上限。</string>
     <string name="scheduled_field_max_turns">最大回合数</string>
     <string name="scheduled_field_deadline">时长上限（秒）</string>
-    <string name="scheduled_field_max_tokens">预估 token 上限</string>
+    <string name="scheduled_field_max_tokens">预估 token 目标（仅作提示）</string>
     <string name="scheduled_delete_title">删除定时任务？</string>
     <string name="scheduled_delete_body">「%1$s」将被永久删除。</string>
     <string name="scheduled_fuse_notification_title">定时任务已挂起</string>

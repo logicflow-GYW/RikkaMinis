@@ -234,17 +234,12 @@ internal fun ChatViewModel.clearInlineError() {
     // [T-error-persist-android] Clear the persisted sticker too, so a
     // recovered turn doesn't resurrect the error banner on the next reload.
     // Clear by the message's source DB rows when known (the in-memory bubble
-    // maps to one or more persisted rows via sourceDbIds); fall back to the
-    // last-assistant-row update otherwise.
+    // maps to one or more persisted rows via sourceDbIds or live inserts).
     if (sid.isNotEmpty()) {
-        val dbIds = msg.sourceDbIds
+        val dbIds = msg.sourceDbIds.ifEmpty { liveRowIdsSnapshot()[msg.id].orEmpty() }
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                if (dbIds.isNotEmpty()) {
-                    dbIds.forEach { chatRepository.updateMessageErrorInfo(it, null) }
-                } else {
-                    chatRepository.updateLastAssistantError(sid, null)
-                }
+                dbIds.forEach { chatRepository.updateMessageErrorInfo(it, null) }
             } catch (e: Exception) { Log.w(ChatViewModel.TAG, "clear error_info failed: ${e.message}") }
         }
     }
@@ -1968,19 +1963,8 @@ internal fun ChatViewModel.prepareUserAttachments(
         // matching URI/mediaRef, shifting every later pair by one.
         val safeName = uniqueUploadFileName(uploadsHostDir, attachment.fileName)
         val dest = java.io.File(uploadsHostDir, safeName)
-        val uploadOk = try {
-            context.contentResolver.openInputStream(attachment.uri)?.use { input ->
-                dest.outputStream().use { output -> input.copyTo(output) }
-            } != null
-        } catch (e: Exception) {
-            Log.w(ChatViewModel.TAG, "non-image upload write failed for ${attachment.fileName}: ${e.message}")
-            runCatching { dest.delete() }
-            false
-        }
-        if (!uploadOk) continue
-
         val ref = try {
-            dest.inputStream().use { input ->
+            stageDocument(dest, { context.contentResolver.openInputStream(attachment.uri) }) { input ->
                 mediaStore.saveMediaStreamed(
                     source = input,
                     mimeType = attachment.mimeType,
@@ -1988,19 +1972,22 @@ internal fun ChatViewModel.prepareUserAttachments(
                     originalFileName = attachment.fileName,
                 )
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(ChatViewModel.TAG, "Failed to persist non-image attachment ${attachment.fileName}", e)
             null
-        }
-        if (ref != null) {
-            nonImageNames.add(attachment.fileName)
-            nonImageMediaRefPartsJson.add(buildMediaRefPartJson(ref))
-            nonImageUris.add(Uri.fromFile(java.io.File(mediaStore.mediaBaseDir, ref.relativePath)))
-        }
+        } ?: continue
+        nonImageNames.add(attachment.fileName)
+        nonImageMediaRefPartsJson.add(buildMediaRefPartJson(ref))
+        nonImageUris.add(Uri.fromFile(java.io.File(mediaStore.mediaBaseDir, ref.relativePath)))
 
         val linuxPath = "/var/minis/attachments/uploads/$safeName"
         metas.add(UploadMeta(linuxPath = linuxPath, size = dest.length(), modifiedIso = nowStr))
     }
+
+    val skipped = attachments.count { !it.isImage } - nonImageNames.size
+    if (skipped > 0) skippedDocuments.tryEmit(skipped)
 
     // T-imgsize: byte-level budget enforcement. The resizeImageBytes pass
     // above caps *resolution* at 2000px but does nothing for the JPEG byte
@@ -2067,6 +2054,26 @@ internal fun ChatViewModel.prepareUserAttachments(
         attachedFilesXml = xml,
         nonImageUris = nonImageUris,
     )
+}
+
+/** Only publish a document after both copies succeed. Never clean up a
+ * same-name upload owned by another send, even if allocation raced. */
+internal fun <T : Any> stageDocument(
+    stagedFile: java.io.File,
+    open: () -> java.io.InputStream?,
+    persist: (java.io.InputStream) -> T?,
+): T? {
+    if (!stagedFile.createNewFile()) return null
+    var saved = false
+    try {
+        val source = open() ?: return null
+        source.use { input -> stagedFile.outputStream().use { input.copyTo(it) } }
+        val ref = stagedFile.inputStream().use(persist) ?: return null
+        saved = true
+        return ref
+    } finally {
+        if (!saved) stagedFile.delete()
+    }
 }
 
 /**

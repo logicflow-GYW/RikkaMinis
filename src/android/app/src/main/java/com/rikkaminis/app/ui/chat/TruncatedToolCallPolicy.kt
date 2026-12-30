@@ -107,6 +107,15 @@ object TruncatedToolCallPolicy {
                 "was exhausted before the response completed, so its arguments may " +
                 "be incomplete. Reduce the input context before planning a complete call."
         }
+        // A clean SSE terminator is not proof that the provider accepted the turn.
+        // Do not classify these as output limits: length continuation must not fire.
+        if (ContentFilterFinishPolicy.isBlockedFinish(finishReason)) {
+            return "[BLOCKED] Tool '$toolName' was NOT executed: the provider blocked this response."
+        }
+        if (ContentFilterFinishPolicy.isErrorShapedFinish(finishReason)) {
+            return "[PROVIDER_ERROR] Tool '$toolName' was NOT executed: the provider ended the turn " +
+                "with ${finishReason?.trim()}; the arguments may be incomplete."
+        }
         val ceilingDeclared = isTruncatedFinish(finishReason)
         if (!ceilingDeclared && !turnTruncated) return null
         if (ceilingDeclared) {

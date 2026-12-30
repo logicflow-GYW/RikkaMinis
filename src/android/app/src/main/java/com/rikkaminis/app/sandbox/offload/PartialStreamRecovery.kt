@@ -171,25 +171,36 @@ internal suspend fun recoverRunDirs(
     // [surgery-1120 A-01 review] The row index comes from the dir's meta
     // (stamped at stream start). Dirs without it (older build) keep the old
     // contract: one row per bubble, attempt order.
-    val groups = linkedMapOf<String, MutableList<RecoverableDir>>()
+    val groups = linkedMapOf<RecoveryKey, MutableList<RecoverableDir>>()
+    val deferred = mutableSetOf<RecoveryKey>()
     val children = runCatching { root.listFiles()?.filter { it.isDirectory } }.getOrDefault(emptyList())
     for (dir in children.orEmpty()) {
         try {
-            if (!recoverDir(dir, root, store, now, procRoot, groups)) continue
+            if (!recoverDir(dir, root, now, procRoot, groups, deferred)) continue
         } catch (t: Throwable) {
+            TranscriptCommit.readMeta(dir)?.let { deferred.add(it.keyFor(dir)) }
             Log.w(TAG, "recovery skipped for ${dir.name}: ${t.message}")
         }
     }
 
     for ((key, dirs) in groups) {
+        // A row is the unit of commit. Once its id exists a later scan can
+        // only reclaim the spools, not append the missing sibling's text.
+        if (key in deferred) continue
         try {
             recovered += recoverGroup(root, dirs, store, procRoot)
         } catch (t: Throwable) {
-            Log.w(TAG, "recovery skipped for group $key: ${t.message}")
+            Log.w(TAG, "recovery skipped for row ${key.index}: ${t.message}")
         }
     }
     return recovered
 }
+
+private data class RecoveryKey(val session: String, val turn: String, val index: Int)
+
+private fun TranscriptCommit.Meta.keyFor(dir: File) = RecoveryKey(
+    sessionId, turnId?.takeIf { it.isNotBlank() } ?: "run-${dir.name.removePrefix("run-")}", rowIndex ?: 0,
+)
 
 /**
  * Decide ONE dir and, when it is a recoverable candidate, add it to [groups].
@@ -198,13 +209,13 @@ internal suspend fun recoverRunDirs(
  * Split out of [recoverRunDirs] only so the per-dir body stays readable; there
  * is exactly one caller and no second copy of the decision table.
  */
-private suspend fun recoverDir(
+private fun recoverDir(
     dir: File,
     root: File,
-    store: RecoveryStore,
     now: Long,
     procRoot: File,
-    groups: MutableMap<String, MutableList<RecoverableDir>>,
+    groups: MutableMap<RecoveryKey, MutableList<RecoverableDir>>,
+    deferred: MutableSet<RecoveryKey>,
 ): Boolean {
     val stream = File(dir, ModelExecutionService.STREAM_FILE)
     val metaFile = File(dir, PartialStreamRecovery.META_FILE)
@@ -212,8 +223,15 @@ private suspend fun recoverDir(
 
     // [surgery-1120 A-01 review] A dir created AFTER this process's first
     // stream is not a killed run: it is ours (or belongs to a turn that is
-    // still unwinding). Not even a candidate — no content read.
-    if (!StreamOwnership.existedAtBoot(dir)) return false
+    // still unwinding). It cannot be recovered this boot, but its row
+    // identity must hold back older siblings so they cannot commit a prefix.
+    // Only metadata is read; the active stream is never scanned.
+    if (!StreamOwnership.existedAtBoot(dir)) {
+        if (!TranscriptCommit.isCommitted(dir)) {
+            TranscriptCommit.readMeta(dir)?.let { deferred.add(it.keyFor(dir)) }
+        }
+        return false
+    }
 
     // Memoised: the policy's `readDone` and the text below share one bounded
     // pass, and a dir answered by a cheap gate is never read at all.
@@ -238,6 +256,15 @@ private suspend fun recoverDir(
     )
     when (decision) {
         PartialStreamRecoveryPolicy.Decision.RECOVER -> Unit // handled below
+        PartialStreamRecoveryPolicy.Decision.SKIP_ACTIVE,
+        PartialStreamRecoveryPolicy.Decision.SKIP_OWNED -> {
+            // Read identity only, never the active stream. Hold its siblings
+            // even when the directory listing put a ready segment first.
+            if (!TranscriptCommit.isCommitted(dir)) {
+                TranscriptCommit.readMeta(dir)?.let { deferred.add(it.keyFor(dir)) }
+            }
+            return false
+        }
         PartialStreamRecoveryPolicy.Decision.SKIP_EMPTY,
         PartialStreamRecoveryPolicy.Decision.SKIP_NO_META,
         -> {
@@ -276,21 +303,12 @@ private suspend fun recoverDir(
     if (scanned.droppedFrames > 0) {
         Log.w(TAG, "spool ${dir.name} dropped ${scanned.droppedFrames} oversized frame(s)")
     }
-    val turnId = meta.turnId?.takeIf { it.isNotBlank() }
-        ?: "run-${dir.name.removePrefix("run-")}"
-    // [surgery-1120 A-01 review] The row a spool lands in is part of its
-    // identity: a tool-turn bubble persists row 0 and the final text row 1, and
-    // two dirs of the SAME bubble can belong to different rows.
-    val groupKey = if (meta.rowIndex != null) {
-        "$sessionId|$turnId|r${meta.rowIndex}"
-    } else {
-        "$sessionId|$turnId"
-    }
+    val groupKey = meta.keyFor(dir)
     groups.getOrPut(groupKey) { mutableListOf() }.add(
         RecoverableDir(
             dir = dir,
             sessionId = sessionId,
-            turnId = turnId,
+            turnId = groupKey.turn,
             rowIndex = meta.rowIndex,
             attempt = meta.attempt,
             text = text,

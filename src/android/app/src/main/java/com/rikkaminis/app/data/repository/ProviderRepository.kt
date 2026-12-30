@@ -386,13 +386,13 @@ class ProviderRepository internal constructor(
      * [T-android-provider-room-store] DB-first load with three-way
      * reconciliation between provider.db and the legacy JSON mirror:
      *
-     *   - DB has rows AND meta.json_sync_hash matches the live mirror's
+     *   - DB (even zero instances) has a sync hash matching the live mirror's
      *     hash → DB is in sync with what we last wrote. Use DB.
-     *   - DB has rows but the hash mismatches → an older app build was
+     *   - DB has a snapshot but the hash mismatches → an older app build was
      *     installed at some point, wrote through the JSON path, and
      *     bypassed our DB. The JSON is fresher. Re-import JSON → rewrite
      *     DB → resync hash.
-     *   - DB is empty but JSON exists → first launch on a build that
+     *   - DB has neither instances nor sync hash but JSON exists → first launch on a build that
      *     knows about the DB. One-shot import from JSON → DB.
      *   - Both empty → empty config (fresh install).
      *
@@ -404,23 +404,31 @@ class ProviderRepository internal constructor(
     private suspend fun loadConfigSuspending(): ProviderConfig {
         val tLoad = System.nanoTime()
         val rawJson = prefs.getString("config", null)
-        val instanceCount = try {
-            providerDao.instanceCount()
-        } catch (e: Exception) {
-            android.util.Log.w("ProviderRepo", "[ProviderStore] DAO instanceCount failed: ${e.message}")
-            0
-        }
-
-        val (dbConfig, dbHashStored) = if (instanceCount > 0) {
-            try {
-                val tDb = System.nanoTime()
-                val snapshot = ProviderConfigSnapshot(
-                    instances = providerDao.loadInstances(),
+        // syncAllIncremental writes the hash in the same transaction as the
+        // rows. An empty snapshot with a hash is a real save (e.g. last
+        // provider removed). A fresh DB has no hash and can import legacy JSON.
+        val tDb = System.nanoTime()
+        val snapshot = try {
+            val instances = providerDao.loadInstances()
+            val meta = providerDao.loadMeta()
+            if (instances.isEmpty() && meta.none { it.key == ProviderConfigMetaKeys.JSON_SYNC_HASH }) {
+                null
+            } else {
+                ProviderConfigSnapshot(
+                    instances = instances,
                     entries = providerDao.loadEntries(),
                     groups = providerDao.loadGroups(),
                     loopIds = providerDao.loadAgentLoopIds(),
-                    meta = providerDao.loadMeta(),
+                    meta = meta,
                 )
+            }
+        } catch (e: Exception) {
+            android.util.Log.w("ProviderRepo", "[ProviderStore] DB read failed, falling back to JSON: ${e.message}")
+            null
+        }
+
+        val (dbConfig, dbHashStored) = if (snapshot != null) {
+            try {
                 val dbMs = (System.nanoTime() - tDb) / 1_000_000
                 val tAssemble = System.nanoTime()
                 // [fix/p1028-provider-corrupt-row] Load through the diagnostics
@@ -487,12 +495,6 @@ class ProviderRepository internal constructor(
             val liveHash = rawJson?.let(::hashJsonMirror)
             val hashMs = (System.nanoTime() - tHash) / 1_000_000
             android.util.Log.i("ProviderPerf", "hashJsonMirror: ${hashMs}ms (jsonLen=${rawJson?.length})")
-            // [fix/meta1028-d1 F-01] The hash gate is now a pure decision
-            // ([decideConfigSource]) so that it is unit-tested TOGETHER with the
-            // write order that makes it sound ([persistMirrorThenDb]). The
-            // decision itself is unchanged; what changed is that the mirror can
-            // no longer be older than the DB (see persistToDbAndMirror), which
-            // is the premise "mismatch ⇒ the mirror is fresher" rests on.
             // If the previous launch recorded the projected hash before the mirror commit,
             // the old mirror is still equivalent after removing just the retired fields.
             val retiredMirror = rawJson?.let(::normalizeRetiredCostMirror)
@@ -624,12 +626,17 @@ class ProviderRepository internal constructor(
         // reachable — provider_import_id_roundtrip_check arm 10 pins that shape
         // (envelope around the DAO call, mirror OUTSIDE it).
         //
-        // The sync token is hashed from the string we are ABOUT to commit, because
-        // the DB write needs a value now. That makes it a CLAIM, not a fact —
-        // [fix/meta1028-d1 F-01] repairs it to the truth right after commit()
-        // answers, see the block below the sync. (The mirror hash sees the string
-        // we put into prefs, not a hash of itself.)
-        val mirrorHash = hashJsonMirror(mirrorStr)
+        val previousMirror = acknowledgedMirror ?: runCatching { prefs.getString("config", null) }
+            .also { acknowledgedMirror = it }
+        // For a deletion to zero, commit the last acknowledged mirror hash
+        // WITH the deletion. Even a crash before commit() or a failed hash
+        // repair must not resurrect the old providers. If the new mirror
+        // lands before repair, re-importing that empty mirror is harmless.
+        val mirrorHash = if (config.instances.isEmpty()) {
+            previousMirror.getOrNull()?.let(::hashJsonMirror) ?: hashJsonMirror(mirrorStr)
+        } else {
+            hashJsonMirror(mirrorStr)
+        }
         // [fix/meta1028-d1 F-02] Rows whose blob we could not decode on load now
         // carry a PLACEHOLDER in the config (default overrides / empty member
         // list). Re-encoding the placeholder would make the damage permanent, so
@@ -692,8 +699,6 @@ class ProviderRepository internal constructor(
 
         // commit(), not apply(): this answer is about the disk write, not just
         // the prefs in-memory map. Keep DB -> mirror -> hash repair in this order.
-        val previousMirror = acknowledgedMirror ?: runCatching { prefs.getString("config", null) }
-            .also { acknowledgedMirror = it }
         val committed = runCatching { prefs.edit().putString("config", mirrorStr).commit() }
             .onFailure { android.util.Log.w("ProviderRepo", "[ProviderStore] mirror write threw", it) }
             .getOrDefault(false)
@@ -708,7 +713,8 @@ class ProviderRepository internal constructor(
         if (!mirrorWritten) {
             android.util.Log.w("ProviderRepo", "[ProviderStore] JSON mirror write not confirmed (commit=$committed)")
         }
-        // A hash naming a rejected write makes cold start treat the older
+        // Advance the baseline after an empty save, or repair a rejected
+        // non-empty save. A hash naming a rejected write makes cold start treat the older
         // mirror as a downgrade edit and overwrite the new DB rows. Repair to
         // the last acknowledged string (or the read-back after a successful
         // commit). Without a readable baseline we cannot safely invent a hash.
@@ -728,13 +734,9 @@ class ProviderRepository internal constructor(
                     )
                 }
             }.onFailure { e ->
-                // Best-effort: it cannot make the save durable, only stop a rejected
-                // commit from being read as a downgrade. Name the remaining risk.
                 android.util.Log.w(
                     "ProviderRepo",
-                    "[ProviderStore] could not repair json_sync_hash after a rejected mirror " +
-                        "write — the next cold start may re-import the previous mirror over " +
-                        "these rows: ${e.message}",
+                    "[ProviderStore] could not update json_sync_hash; next launch may re-import the mirror: ${e.message}",
                 )
             }
         }

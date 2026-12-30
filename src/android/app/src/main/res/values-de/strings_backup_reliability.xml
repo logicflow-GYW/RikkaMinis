@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="backup_remote_cleanup_incomplete">Auf den Remote-Server hochgeladen. Das Bereinigen alter Kopien ist unvollständig.</string>
+    <string name="backup_snapshot_unreadable_tasks_preserved">Sicherung vor der Wiederherstellung gespeichert. Die unlesbare Originaldatei der Aufgaben ist zur manuellen Wiederherstellung enthalten; sie kann nicht automatisch als Aufgaben wiederhergestellt werden.</string>
+</resources>

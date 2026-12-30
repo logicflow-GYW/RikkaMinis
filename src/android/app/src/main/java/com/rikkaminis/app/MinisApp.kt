@@ -1057,15 +1057,20 @@ class MinisApp : Application(), ImageLoaderFactory {
             backgroundSettings = backgroundSettingsRepository,
             isAppForeground = ::isAppForeground,
         )
-        SessionActivityTracker.setCompletionListener { sessionId, isError ->
-            backgroundTaskNotifier.notifyTaskCompleted(sessionId, isError)
+        SessionActivityTracker.setCompletionListener { sessionId, outcome ->
+            if (outcome != com.rikkaminis.app.service.SessionRunOutcome.CANCELLED) {
+                backgroundTaskNotifier.notifyTaskCompleted(
+                    sessionId,
+                    outcome == com.rikkaminis.app.service.SessionRunOutcome.ERROR,
+                )
+            }
             // [feat/scheduled-tasks-l0] Same single-listener chain: let the
             // scheduled runner settle its dispatches (B5: never add a second
             // listener — setCompletionListener overwrites).
             com.rikkaminis.app.scheduled.ScheduledTaskRunner.onSessionSettled(
                 this@MinisApp,
                 sessionId,
-                isError,
+                outcome,
             )
             // [feat/auto-backup-external-mirror] A settled session is exactly
             // when the work documents just changed, so this is the natural

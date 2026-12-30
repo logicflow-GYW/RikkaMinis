@@ -91,8 +91,8 @@ internal enum class ConfigLoadSource {
  * [fix/meta1028-d1 F-01] Read-side arbitration between provider.db and the
  * legacy JSON mirror.
  *
- * @param hasDbConfig the DB has rows AND they loaded (instanceCount > 0 and the
- *   snapshot query did not throw).
+ * @param hasDbConfig a snapshot loaded with instances or a sync hash,
+ *   including a saved configuration with zero instances.
  * @param hasMirror the prefs mirror string is present and non-null.
  * @param liveHashMatchesStored `sha256(mirror) == meta.json_sync_hash`.
  *

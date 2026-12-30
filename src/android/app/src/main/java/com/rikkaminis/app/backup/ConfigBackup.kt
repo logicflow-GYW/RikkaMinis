@@ -27,7 +27,6 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import org.json.JSONArray
 import org.json.JSONObject
-import org.json.JSONTokener
 import java.io.ByteArrayInputStream
 import java.io.File
 
@@ -60,7 +59,7 @@ object ConfigBackup {
     private val warnGroupRunConfig: (String) -> Unit = { Log.w(TAG, it) }
 
     /** Bumped only on breaking payload changes; readers reject newer majors. */
-    const val FORMAT_VERSION = 1
+    const val FORMAT_VERSION = BackupPayload.VERSION
 
     /**
      * Registry scopes included in a backup, i.e. the settings a user expects to
@@ -1071,9 +1070,9 @@ object ConfigBackup {
             }.toString().let(::utf8Length)
 
             val cutoff = System.currentTimeMillis() - chatWindowDays * 24L * 3600 * 1000
-            val sessions = runCatching {
+            val sessions = readRequiredBackupSource("chat session list") {
                 chatRepo.dao.sessionsUpdatedSince(cutoff)
-            }.getOrDefault(emptyList())
+            }
 
             // DAO contract: sessions ordered by updatedAt DESC; messagesLast
             // returns newest-first. That is exactly the packing order — the
@@ -1251,6 +1250,17 @@ object ConfigBackup {
     /** Thrown for payloads that aren't ours, or are from a future major format. */
     class InvalidBackupException(message: String) : Exception(message)
 
+    /** Runs before creating or rotating the rollback snapshot. No writes. */
+    fun validatePayload(json: String) {
+        parseBackupPayload(json)
+    }
+
+    private fun parseBackupPayload(json: String): JSONObject = try {
+        BackupPayload.parse(json)
+    } catch (e: IllegalArgumentException) {
+        throw InvalidBackupException(e.message ?: "Invalid backup")
+    }
+
     /**
      * Apply a backup document produced by [export].
      *
@@ -1295,40 +1305,7 @@ object ConfigBackup {
         // missing backup password really does mean "ask the user".
         existingWebDavConfig: WebDavConfig? = null,
     ): ImportResult {
-        // [fix-audit-p1-2] Reject oversized documents BEFORE any parsing /
-        // decoding: a backup with embedded skill archives or chat history is
-        // Base64-decoded into full byte arrays in memory, so an unbounded
-        // payload is an OOM door. This check runs on the raw string, before
-        // JSONTokener allocates the parsed tree.
-        // [D-C fix/backup-bootstrap-size] Measured in UTF-8 BYTES — the same
-        // unit the SAF read cap (BackupSettingsScreen) and the export-side
-        // budget use. It used to be `.length` (UTF-16 code units) while the
-        // reader above it capped bytes, so every non-ASCII document was
-        // judged by two different rulers.
-        if (documentExceedsPayloadCap(json)) {
-            throw InvalidBackupException(
-                "Backup too large (${utf8Length(json)} bytes, max $MAX_PAYLOAD_BYTES)"
-            )
-        }
-        val root = try {
-            JSONTokener(json).nextValue() as? JSONObject
-                ?: throw InvalidBackupException("Backup root is not a JSON object")
-        } catch (e: InvalidBackupException) {
-            throw e
-        } catch (t: Throwable) {
-            if (t is CancellationException) throw t
-            throw InvalidBackupException("Malformed JSON: ${t.message}")
-        }
-
-        if (root.optString("format") != "openminis.config.backup") {
-            throw InvalidBackupException("Not a RikkaMinis backup file")
-        }
-        val version = root.optInt("version", 0)
-        if (version > FORMAT_VERSION) {
-            throw InvalidBackupException(
-                "Backup was created by a newer version of the app (format $version)"
-            )
-        }
+        val root = parseBackupPayload(json)
 
         val skipped = ArrayList<String>()
         // [fix-audit-p0-4] Counters hoisted OUTSIDE the stage try so the catch
@@ -2553,26 +2530,7 @@ object ConfigBackup {
      * 2 bytes per broken char — an over-estimate can only make the packer
      * trim slightly more, never produce an oversize file.
      */
-    internal fun utf8Length(value: CharSequence): Long {
-        var bytes = 0L
-        var i = 0
-        val n = value.length
-        while (i < n) {
-            val c = value[i]
-            bytes += when {
-                c.code < 0x80 -> 1
-                c.code < 0x800 -> 2
-                Character.isHighSurrogate(c) && i + 1 < n &&
-                    Character.isLowSurrogate(value[i + 1]) -> {
-                    i++
-                    4
-                }
-                else -> 3
-            }
-            i++
-        }
-        return bytes
-    }
+    internal fun utf8Length(value: CharSequence): Long = BackupPayload.utf8Length(value)
 
     /**
      * [D-C fix/backup-bootstrap-size] The import-side ceiling test, in the ONE

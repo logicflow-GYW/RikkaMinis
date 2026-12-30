@@ -4,9 +4,7 @@ import android.Manifest
 import android.app.AlarmManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.PendingIntent
 import android.content.Context
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
@@ -19,7 +17,7 @@ import com.rikkaminis.app.logging.AppLogger
 import com.rikkaminis.app.offload.MinisNotificationListenerService
 import com.rikkaminis.app.offload.OffloadPermissionManager
 import com.rikkaminis.app.offload.ScheduledNotificationReceiver
-import com.rikkaminis.app.offload.ScheduledNotificationStore
+import com.rikkaminis.app.offload.ScheduledNotificationScheduler
 import com.rikkaminis.app.sandbox.NativeOffloadHandler
 import com.rikkaminis.app.sandbox.NativeOffloadRequest
 import com.rikkaminis.app.sandbox.NativeOffloadResult
@@ -73,7 +71,7 @@ internal sealed class SendDisposition {
 
 class NotificationOffloadHandler(private val context: Context) : NativeOffloadHandler {
     private val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-    private val store = ScheduledNotificationStore(context)
+    private val scheduler = ScheduledNotificationScheduler(context)
 
     init { ensureChannel() }
 
@@ -307,25 +305,6 @@ class NotificationOffloadHandler(private val context: Context) : NativeOffloadHa
         val id = args.get("id") ?: UUID.randomUUID().toString()
         val requestCode = id.hashCode() and 0x7FFFFFFF
 
-        val intent = Intent(context, ScheduledNotificationReceiver::class.java).apply {
-            putExtra(ScheduledNotificationReceiver.EXTRA_ID, id)
-            putExtra(ScheduledNotificationReceiver.EXTRA_TITLE, title)
-            putExtra(ScheduledNotificationReceiver.EXTRA_BODY, body)
-        }
-        val pi = PendingIntent.getBroadcast(
-            context, requestCode, intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        try {
-            am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pi)
-        } catch (e: SecurityException) {
-            val errBody = JSONObject().put("error", "exact_alarm_denied")
-                .put("message", "Exact alarms blocked. On Android 14+ grant 'Alarms & reminders' in Settings; on Xiaomi/Huawei/Oppo/OnePlus/Vivo also enable autostart and disable battery optimization. Underlying: ${e.message}")
-                .toString()
-            return NativeOffloadResult(77, OffloadOutput.formatBody(errBody, args) + "\n")
-        }
-
         val entry = JSONObject()
             .put("id", id)
             .put("title", title)
@@ -333,7 +312,14 @@ class NotificationOffloadHandler(private val context: Context) : NativeOffloadHa
             .put("trigger_at_ms", triggerAtMs)
             .put("trigger_at", formatIso(triggerAtMs))
             .put("request_code", requestCode)
-        store.add(entry)
+        try {
+            scheduler.schedule(entry)
+        } catch (e: SecurityException) {
+            val errBody = JSONObject().put("error", "exact_alarm_denied")
+                .put("message", "Exact alarms blocked. On Android 14+ grant 'Alarms & reminders' in Settings; on Xiaomi/Huawei/Oppo/OnePlus/Vivo also enable autostart and disable battery optimization. Underlying: ${e.message}")
+                .toString()
+            return NativeOffloadResult(77, OffloadOutput.formatBody(errBody, args) + "\n")
+        }
 
         AppLogger.info(TAG, "schedule: id=$id title='$title' trigger=${formatIso(triggerAtMs)}")
         val data = JSONObject()
@@ -355,18 +341,7 @@ class NotificationOffloadHandler(private val context: Context) : NativeOffloadHa
      */
     private fun handleCancel(args: OffloadArgs): NativeOffloadResult {
         if (args.hasFlag("all")) {
-            // Cancel pending: walk store, drop alarms, clear prefs.
-            val all = store.loadAll()
-            var n = 0
-            for (i in 0 until all.length()) {
-                val o = all.getJSONObject(i)
-                cancelAlarmFor(o.optString("id"), o.optInt("request_code"))
-                n++
-            }
-            store.clear()
-            // Also clear delivered notifications (matches apple-notification
-            // cancel --all semantics: nothing the user sees from us remains).
-            nm.cancelAll()
+            val n = scheduler.cancelAll { nm.cancelAll() }
             AppLogger.info(TAG, "cancel --all: pending=$n")
             val data = JSONObject().put("cancelled", "all").put("pending_cleared", n)
             return NativeOffloadResult(0, OffloadOutput.formatBody(data.toString(2), args) + "\n")
@@ -374,33 +349,11 @@ class NotificationOffloadHandler(private val context: Context) : NativeOffloadHa
         val id = args.get("id")
             ?: return NativeOffloadResult(2, "android-notification cancel: --id <id> or --all is required\n")
 
-        val entry = store.get(id)
-        if (entry != null) {
-            cancelAlarmFor(id, entry.optInt("request_code"))
-            store.remove(id)
-        }
-        // Also drop any delivered notification posted with the same id —
-        // notifId = id.hashCode() & 0x7FFFFFFF, same convention as both
-        // immediate-send and scheduled-fire.
-        val notifId = id.hashCode() and 0x7FFFFFFF
-        nm.cancel(notifId)
+        val wasPending = scheduler.cancel(id) { nm.cancel(id.hashCode() and 0x7fffffff) }
 
-        AppLogger.info(TAG, "cancel: id=$id pending=${entry != null}")
-        val data = JSONObject().put("cancelled", id).put("was_pending", entry != null)
+        AppLogger.info(TAG, "cancel: id=$id pending=$wasPending")
+        val data = JSONObject().put("cancelled", id).put("was_pending", wasPending)
         return NativeOffloadResult(0, OffloadOutput.formatBody(data.toString(2), args) + "\n")
-    }
-
-    private fun cancelAlarmFor(id: String, requestCode: Int) {
-        val intent = Intent(context, ScheduledNotificationReceiver::class.java).apply {
-            putExtra(ScheduledNotificationReceiver.EXTRA_ID, id)
-        }
-        val pi = PendingIntent.getBroadcast(
-            context, requestCode, intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        am.cancel(pi)
-        pi.cancel()
     }
 
     // ── pending ─────────────────────────────────────────────────────────
@@ -408,8 +361,7 @@ class NotificationOffloadHandler(private val context: Context) : NativeOffloadHa
     /** List scheduled-but-not-yet-fired notifications. iOS equivalent is
      *  UNUserNotificationCenter.getPendingNotificationRequests. */
     private fun handlePending(args: OffloadArgs): NativeOffloadResult {
-        store.sweepExpired()
-        val all = store.loadAll()
+        val all = scheduler.pending()
         val out = JSONObject()
             .put("notifications", all)
             .put("count", all.length())
@@ -665,6 +617,8 @@ Notes:
   - --after / --at use AlarmManager.setExactAndAllowWhileIdle so they
     fire reliably even in Doze. Requires SCHEDULE_EXACT_ALARM on
     Android 14+ (settings reports schedule_exact_allowed).
+  - Scheduled notifications are restored after reboot and unlock. Overdue
+    notifications are delivered then. pending retains undelivered entries.
   - list needs Notification access (Settings → Apps → Special app
     access → Notification access → Minis). First list call opens it.
 """

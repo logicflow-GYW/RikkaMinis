@@ -367,8 +367,7 @@ object SessionActivityTracker {
     /**
      * T180-bg-notif: per-session "this RUN ended in error" flag. Drives the
      * success/error variant of the completion notification AND the
-     * scheduled-task outcome ([com.rikkaminis.app.scheduled.ScheduledTaskRunner]
-     * maps `isError` → RESULT_ERROR / RESULT_OK).
+     * scheduled-task outcome, unless an explicit stop supersedes it.
      *
      * Lifecycle — one flag per run, every edge owned by a named call:
      *  - **set** → [markStreamError] the moment a terminal failure reaches the
@@ -391,6 +390,7 @@ object SessionActivityTracker {
      * run-scoping rule is unit-testable directly.
      */
     private val pendingErrorFlag = StreamErrorFlags()
+    private val pendingCancellationFlag = StreamCancellationFlags()
 
     /**
      * T180-bg-notif: completion listener. Wired in MinisApp.onCreate to
@@ -404,9 +404,9 @@ object SessionActivityTracker {
      * direct ChatRepository / Notifier dependencies preserves its
      * "pure session-tracking" responsibility.
      */
-    private var completionListener: ((sessionId: String, isError: Boolean) -> Unit)? = null
+    private var completionListener: ((sessionId: String, outcome: SessionRunOutcome) -> Unit)? = null
 
-    fun setCompletionListener(listener: ((sessionId: String, isError: Boolean) -> Unit)?) {
+    fun setCompletionListener(listener: ((sessionId: String, outcome: SessionRunOutcome) -> Unit)?) {
         completionListener = listener
     }
 
@@ -483,12 +483,13 @@ object SessionActivityTracker {
         // as the NEXT run's outcome (false "failed" → task fuse counts a
         // failure for a run that succeeded). A new run starts from a clean
         // slate; it re-flags itself if it fails.
-        pendingErrorFlag.clear(sessionId)
         // [fix/audit0917-b8] Same lock as setInactive — activation and
         // deactivation of the same session can arrive from different threads
         // (stream job vs. UI teardown); a concurrent pair used to be able to
         // leave the id removed while the service had already been started.
         val wasIdle = synchronized(activeSessionsLock) {
+            pendingErrorFlag.clear(sessionId)
+            pendingCancellationFlag.clear(sessionId)
             val was = !shouldRunService()
             _activeSessions.value = _activeSessions.value + sessionId
             was
@@ -555,10 +556,14 @@ object SessionActivityTracker {
         // invoke completionListener twice (double "run completed" notification).
         // Membership check + removal now happen under one lock; only the caller
         // that actually removed the id is the transition owner.
-        val wasActive = synchronized(activeSessionsLock) {
+        val (wasActive, outcome) = synchronized(activeSessionsLock) {
             val was = sessionId in _activeSessions.value
+            // Consume under the same lock as the transition: a duplicate
+            // finally must not steal the stop intent from its owner.
+            val wasError = pendingErrorFlag.consume(sessionId)
+            val wasCancelled = pendingCancellationFlag.consume(sessionId)
             _activeSessions.value = _activeSessions.value - sessionId
-            was
+            was to SessionRunOutcome.fromFlags(wasError, wasCancelled)
         }
         synchronized(streamCancellers) { streamCancellers.remove(sessionId) }
         // [gpt62-chat-state S3] A run just ENDED. Any badge derivation that read
@@ -573,7 +578,6 @@ object SessionActivityTracker {
         // value the UI will use makes completion and interruption settle the
         // badge in one transaction.
         SessionBadgeStore.publishPausedFromCanResume(sessionId, canResumeAtEnd)
-        val wasError = pendingErrorFlag.consume(sessionId)
         AppLogger.info(TAG, "Session deactivated: $sessionId (total: ${_activeSessions.value.size})")
 
         // [R4-U F-06] The ended session owns no running tool any more.
@@ -597,8 +601,10 @@ object SessionActivityTracker {
             // an error (markStreamError was called); otherwise keep
             // whatever the last tool reported (Success / Error / etc.)
             // so the glyph reflects the actual end state.
-            if (wasError) {
-                _lastToolOutcome.value = ToolOutcome.Error
+            when (outcome) {
+                SessionRunOutcome.ERROR -> _lastToolOutcome.value = ToolOutcome.Error
+                SessionRunOutcome.CANCELLED -> _lastToolOutcome.value = ToolOutcome.Cancelled
+                SessionRunOutcome.SUCCESS -> Unit
             }
         }
         if (!shouldRunService()) {
@@ -637,14 +643,35 @@ object SessionActivityTracker {
         // Skip if the session was never marked active (defensive — keeps
         // the "completed" semantic honest).
         if (wasActive) {
-            completionListener?.invoke(sessionId, wasError)
+            completionListener?.invoke(sessionId, outcome)
+        }
+    }
+
+    /**
+     * Record stop intent BEFORE cancelling the job, whose finally may run immediately.
+     * A scheduled dispatch can still be waiting for a concurrency slot and has
+     * not called setActive yet. Report that explicit stop too: its scheduler
+     * owns the dispatch and deduplicates settlement by session identity.
+     */
+    fun markStreamCancelled(sessionId: String) {
+        val wasActive = synchronized(activeSessionsLock) {
+            val active = sessionId in _activeSessions.value
+            if (active) {
+                pendingCancellationFlag.mark(sessionId)
+            }
+            active
+        }
+        // Keep listener fan-out outside the tracker lock. Ordinary inactive
+        // cleanup still reports nothing; only an explicit stop uses this path.
+        if (!wasActive) {
+            completionListener?.invoke(sessionId, SessionRunOutcome.CANCELLED)
         }
     }
 
     /**
      * Marks the session's CURRENT run as having ended in an error. Must be
      * invoked BEFORE [setInactive] (the flag is consumed there). If never
-     * called, the completion listener fires with `isError=false`.
+     * called, completion is successful unless the user explicitly stopped it.
      *
      * [fix/da1015-sched-errorprop] Idempotent, and paired with
      * [clearStreamError]: terminal failures flag here, a same-run recovery
@@ -652,8 +679,8 @@ object SessionActivityTracker {
      * when the next run starts.
      *
      * User cancellation is deliberately NOT an error: no `CancellationException`
-     * handler calls this (they only log), so a stopped run still reports
-     * `isError=false`.
+     * handler calls this. Explicit stops are recorded by [markStreamCancelled]
+     * and settle as [SessionRunOutcome.CANCELLED], even with an error pending.
      */
     fun markStreamError(sessionId: String) {
         if (pendingErrorFlag.mark(sessionId)) {
@@ -668,8 +695,7 @@ object SessionActivityTracker {
      * the previous run's flag is stale.
      *
      * Fires no completion listener and does not change [setInactive]'s
-     * semantics: a session with no flag still completes with `isError=false`,
-     * exactly as before this method existed.
+     * semantics: clearing an error does not retract an explicit cancellation.
      */
     fun clearStreamError(sessionId: String) {
         if (pendingErrorFlag.clear(sessionId)) {

@@ -19,20 +19,19 @@ class AlarmReceiver : BroadcastReceiver() {
     }
 
     override fun onReceive(context: Context, intent: Intent) {
-        // [audit-0919 F-279] BOOT_COMPLETED is declared in the manifest so the
-        // receiver is (re)instantiated at boot, but there is nothing to do
-        // here. The comment that used to live at this spot claimed boot
-        // "keeps the receiver resident so the AlarmManager re-fires the
-        // persisted alarms after a reboot" — that mechanism does not exist:
-        // Android's AlarmManager does NOT retain alarms across a reboot (they
-        // must be re-registered from a BOOT_COMPLETED handler), and this repo
-        // has no reschedule implementation at all (`grep -rn 'fun .*[Rr]eschedul'`
-        // == 0). Since T266/T268 alarm scheduling belongs to the system Clock
-        // app, whose alarms deskclock persists and re-arms itself — the app
-        // has nothing to re-register. Do not add rescheduling logic here on
-        // the strength of the old comment.
-        if (intent.action == Intent.ACTION_BOOT_COMPLETED) {
-            AppLogger.info(TAG, "BOOT_COMPLETED — nothing to reschedule (scheduling owned by system Clock, T266)")
+        // System Clock owns android-alarm appointments. Our notification
+        // appointments use AlarmManager and must be registered again at boot.
+        if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+            val pending = goAsync()
+            Thread({
+                try {
+                    ScheduledNotificationScheduler(context.applicationContext).restore()
+                } catch (e: Exception) {
+                    AppLogger.error(TAG, "Scheduled notification recovery failed: ${e.message}")
+                } finally {
+                    pending.finish()
+                }
+            }, "RestoreNotifications").start()
             return
         }
 

@@ -23,6 +23,32 @@ internal class ScheduledNotificationStore(
     private val prefs: SharedPreferences,
 ) {
 
+    /** Shared with the scheduler so cancel/reboot/fire cannot interleave their
+     * platform side effects with another ledger transaction in this process. */
+    fun <T> transaction(block: () -> T): T = synchronized(lock) { block() }
+
+    fun replaceDurably(entries: JSONArray) = synchronized(lock) {
+        val previous = prefs.getString(KEY, null)
+        try {
+            check(prefs.edit().putString(KEY, entries.toString()).commit()) {
+                "Cannot persist scheduled notifications"
+            }
+        } catch (e: Exception) {
+            // A rejected commit can still change the process cache. Restore
+            // the previous view so pending/fire do not act on a failed write.
+            runCatching { prefs.edit().putString(KEY, previous).commit() }
+                .onFailure { e.addSuppressed(it) }
+            throw e
+        }
+    }
+
+    fun upsertDurably(entry: JSONObject) = synchronized(lock) {
+        val all = loadAll()
+        removeAllById(all, entry.getString("id"))
+        all.put(entry)
+        replaceDurably(all)
+    }
+
     /**
      * Production entry point — callers keep writing
      * `ScheduledNotificationStore(context)`.
@@ -38,34 +64,9 @@ internal class ScheduledNotificationStore(
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE),
     )
 
-    // [audit-0919 F-283] Every write below is a whole-blob read-modify-write
-    // (`loadAll()` → mutate → `putString(entire JSON)`). Without mutual
-    // exclusion two concurrent writers each read the same snapshot and the
-    // second write silently discards the first writer's entry. The handler
-    // that owns this store runs on the NativeOffloadServer worker pool
-    // (NativeOffload.kt:242, sized by ConcurrencyPrefs.maxConcurrentSessions(),
-    // default 2), so two overlapping `android-notification schedule` calls are
-    // enough to trigger it — reproduced at 20/26/29/32/37 surviving entries out
-    // of 100 (63-80% loss) in wave2-d1/exp_d1/ExpA.java.
-    //
-    // The consequence is worse than a lost bookkeeping row: the AlarmManager
-    // alarm is registered BEFORE `add()` (NotificationOffloadHandler
-    // `scheduleDeferred`: `am.setExactAndAllowWhileIdle(...)` then
-    // `store.add(entry)`), so a dropped entry leaves an alarm that fires but
-    // cannot be listed by `pending` nor cancelled by `cancel --id` (get()
-    // returns null) — the user can only wait for it.
-    //
-    // [da1028-A] The lock therefore lives in the COMPANION, not on the
-    // instance: the handler (NotificationOffloadHandler:55) and the receiver
-    // (ScheduledNotificationReceiver:113) each construct their own store, both
-    // in the same process. An instance-level lock handed each of them a private
-    // mutex, so the two writers above never excluded each other and the
-    // `remove()` that a fired notification performs to stop its row lingering
-    // could be rolled back by a concurrent `add()`: the fired alarm's row comes
-    // back in `pending` with its AlarmManager alarm already gone (or, when the
-    // add is the one that loses, the same orphan state this class exists to
-    // prevent). One process-wide lock is the only granularity that matches the
-    // single SharedPreferences file both instances write to.
+    // All instances use one monitor. Scheduler transactions also hold it
+    // through AlarmManager and notification calls so ledger state and those
+    // side effects cannot interleave with cancel, restore or delivery.
 
     /**
      * [audit-0919 F-283] Soft ceiling. Exceeding it triggers a sweep of

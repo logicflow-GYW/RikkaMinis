@@ -1790,6 +1790,7 @@
     <string name="scheduled_resume">Resume</string>
     <string name="scheduled_state_suspended">%1$d failures in a row — suspended</string>
     <string name="scheduled_state_ok">Last run ok (%1$s)</string>
+    <string name="scheduled_state_cancelled">Last run cancelled (%1$s); no automatic retry that day</string>
     <string name="scheduled_state_failed">Last run failed (%1$s)</string>
     <string name="scheduled_state_never_ran">Never ran</string>
     <string name="scheduled_new_title">New scheduled task</string>
@@ -1803,10 +1804,10 @@
     <string name="scheduled_field_window_start">Start</string>
     <string name="scheduled_field_window_end">End</string>
     <string name="scheduled_section_budget">Budget</string>
-    <string name="scheduled_budget_footer">The run stops when any limit is reached: turns, wall-clock seconds, or estimated tokens.</string>
+    <string name="scheduled_budget_footer">The run stops at the turn or time limit. The estimated token target is guidance only; it does not force the run to stop or cap spending.</string>
     <string name="scheduled_field_max_turns">Max turns</string>
     <string name="scheduled_field_deadline">Time limit (seconds)</string>
-    <string name="scheduled_field_max_tokens">Estimated token limit</string>
+    <string name="scheduled_field_max_tokens">Estimated token target (advisory)</string>
     <string name="scheduled_delete_title">Delete scheduled task?</string>
     <string name="scheduled_delete_body">“%1$s” will be permanently deleted.</string>
     <string name="scheduled_fuse_notification_title">Scheduled task suspended</string>

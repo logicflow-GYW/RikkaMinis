@@ -40,13 +40,14 @@ sealed interface AutoBackupRunOutcome {
      *        (documents that lost fields to an unreadable source).
      * @param externalMirrorFailed `MirrorStore.mirrorAutoSnapshot` threw or
      *        returned false — the copy outside `filesDir` is stale.
-     * @param remotePushFailed the WebDAV upload (or its prune) threw — the
-     *        offsite copy is stale.
+     * @param remotePushFailed the WebDAV upload failed, leaving the offsite copy stale.
+     * @param remoteCleanupFailed upload completed, but old copies could not all be cleaned up.
      */
     data class Partial(
         val unreadableFields: Int,
         val externalMirrorFailed: Boolean,
         val remotePushFailed: Boolean,
+        val remoteCleanupFailed: Boolean = false,
     ) : AutoBackupRunOutcome
 
     /** The local snapshot itself did not land (export/write threw). Nothing
@@ -68,14 +69,16 @@ object AutoBackupRunOutcomePolicy {
         unreadableFields: Int,
         externalMirrorFailed: Boolean,
         remotePushFailed: Boolean,
+        remoteCleanupFailed: Boolean = false,
     ): AutoBackupRunOutcome =
-        if (unreadableFields <= 0 && !externalMirrorFailed && !remotePushFailed) {
+        if (unreadableFields <= 0 && !externalMirrorFailed && !remotePushFailed && !remoteCleanupFailed) {
             AutoBackupRunOutcome.Success
         } else {
             AutoBackupRunOutcome.Partial(
                 unreadableFields = unreadableFields.coerceAtLeast(0),
                 externalMirrorFailed = externalMirrorFailed,
                 remotePushFailed = remotePushFailed,
+                remoteCleanupFailed = remoteCleanupFailed,
             )
         }
 }

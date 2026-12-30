@@ -1,0 +1,3 @@
+<resources>
+    <string name="chat_documents_skipped">Could not save %1$d document(s). They were not included in the message.</string>
+</resources>

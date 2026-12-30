@@ -1670,6 +1670,7 @@
     <string name="scheduled_resume">再開</string>
     <string name="scheduled_state_suspended">連続 %1$d 回失敗 — 停止中</string>
     <string name="scheduled_state_ok">前回成功（%1$s）</string>
+    <string name="scheduled_state_cancelled">前回の実行はキャンセルされました（%1$s）。当日は自動再試行しません</string>
     <string name="scheduled_state_failed">前回失敗（%1$s）</string>
     <string name="scheduled_state_never_ran">未実行</string>
     <string name="scheduled_new_title">定時タスクを作成</string>
@@ -1683,10 +1684,10 @@
     <string name="scheduled_field_window_start">開始</string>
     <string name="scheduled_field_window_end">終了</string>
     <string name="scheduled_section_budget">予算</string>
-    <string name="scheduled_budget_footer">いずれかの上限（ターン数・経過秒・推定トークン）に達すると実行を終了します。</string>
+    <string name="scheduled_budget_footer">ターン数または実行時間の上限に達すると実行を終了します。推定トークン目標は指示用の目安であり、実行を強制停止するものでも、料金を制限するものでもありません。</string>
     <string name="scheduled_field_max_turns">最大ターン数</string>
     <string name="scheduled_field_deadline">時間上限（秒）</string>
-    <string name="scheduled_field_max_tokens">推定トークン上限</string>
+    <string name="scheduled_field_max_tokens">推定トークン目標（目安）</string>
     <string name="scheduled_delete_title">定時タスクを削除しますか？</string>
     <string name="scheduled_delete_body">「%1$s」は完全に削除されます。</string>
     <string name="scheduled_fuse_notification_title">定時タスクを停止しました</string>

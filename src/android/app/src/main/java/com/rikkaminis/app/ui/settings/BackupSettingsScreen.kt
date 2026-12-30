@@ -451,6 +451,20 @@ fun BackupSettingsScreen(
         // this restores the same discipline here.
         backupTaskOwner.launch(application.applicationScope, token) snapshotBeforeRestore@{
             try {
+                withContext(Dispatchers.Default) { ConfigBackup.validatePayload(json) }
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                val message = t.message ?: errImport
+                withContext(Dispatchers.Main) { errorMessage = message }
+                backupTaskOwner.release(token)
+                notifier.notifyWorkCompleted(
+                    tag = "webdav-restore",
+                    title = context.getString(R.string.webdav_notify_title_failed),
+                    body = message,
+                )
+                return@snapshotBeforeRestore
+            }
+            try {
                 // [T-backup-streaming-export] Stream the pre-restore snapshot
                 // straight to disk — the in-memory String variant OOMs on a
                 // heavy install (see exportToWriter). writeSnapshotStreaming
@@ -469,6 +483,7 @@ fun BackupSettingsScreen(
                 // resolved against the directory, so a same-second restore can
                 // neither truncate nor overwrite the existing rollback point.
                 val dir = File(context.filesDir, "backup-snapshots")
+                val taskSnapshot = ScheduledTasksStore.exportRestoreSnapshotDocument(context)
                 ConfigBackup.writeSnapshotStreaming(dir) { w ->
                     ConfigBackup.exportToWriter(
                         providerRepo = providerRepository,
@@ -481,12 +496,14 @@ fun BackupSettingsScreen(
                         chatWindowDays = chatWindowDays,
                         artifactRoots = artifactRoots,
                         webDavConfig = webDavConfig,
-                        scheduledTasks = ScheduledTasksStore.exportDocument(context),
+                        scheduledTasks = taskSnapshot.document,
                         writer = w,
                     )
                 }
                 withContext(Dispatchers.Main) {
-                    snapshotNote = context.getString(R.string.backup_snapshot_local)
+                    snapshotNote = if (taskSnapshot.preservesUnreadableSource) {
+                        context.getString(R.string.backup_snapshot_unreadable_tasks_preserved)
+                    } else context.getString(R.string.backup_snapshot_local)
                     refreshSnapshots()
                 }
             } catch (t: Throwable) {
@@ -496,7 +513,10 @@ fun BackupSettingsScreen(
                 // ENOSPC, or a document over the payload cap). The failure is
                 // reported through the existing error dialog + tray, so this
                 // adds no UI surface of its own.
-                val failed = context.getString(R.string.backup_snapshot_failed)
+                if (t is CancellationException) throw t
+                val failed = listOfNotNull(
+                    context.getString(R.string.backup_snapshot_failed), t.message,
+                ).joinToString("\n")
                 withContext(Dispatchers.Main) {
                     snapshotNote = failed
                     errorMessage = failed
@@ -1039,7 +1059,7 @@ fun BackupSettingsScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                     )
-                    autoBackupFiles.take(com.rikkaminis.app.backup.WebDavSync.AUTO_BACKUP_KEEP).forEach { file ->
+                    autoBackupFiles.forEach { file ->
                         SettingsRow(
                             title = file.name.removePrefix(com.rikkaminis.app.backup.AutoBackupManager.LOCAL_FILE_PREFIX)
                                 .removeSuffix(".json"),
@@ -1813,6 +1833,9 @@ fun BackupSettingsScreen(
                                 // fetched copy shows up immediately (state
                                 // write back on Main — scope.launch is Main).
                                 autoBackupFiles = withContext(Dispatchers.IO) { com.rikkaminis.app.backup.AutoBackupManager.listLocal(context) }
+                                autoBackupsExpanded = true
+                                autoRemoteOpen = false
+                                snapshotRestoreTarget = local
                                 android.widget.Toast.makeText(
                                     context,
                                     context.getString(R.string.auto_backup_fetched),
@@ -1843,7 +1866,7 @@ fun BackupSettingsScreen(
                             // can be cancelled at any moment, and a refresh
                             // started from a cancelled scope never reaches its
                             // own `finally` (stuck spinner again).
-                            if (isActive) openAutoRemoteList()
+                            if (isActive && snapshotRestoreTarget == null) openAutoRemoteList()
                         }
                     }
                 },
@@ -2801,6 +2824,7 @@ private fun autoBackupPartialDetail(
         }
         if (outcome.externalMirrorFailed) add(context.getString(R.string.auto_backup_partial_mirror))
         if (outcome.remotePushFailed) add(context.getString(R.string.auto_backup_partial_remote))
+        if (outcome.remoteCleanupFailed) add(context.getString(R.string.backup_remote_cleanup_incomplete))
     }
     return parts.joinToString(context.getString(R.string.auto_backup_partial_joiner))
 }

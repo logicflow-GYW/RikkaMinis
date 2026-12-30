@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="backup_remote_cleanup_incomplete">已上传到远端，旧副本清理未完成。</string>
+    <string name="backup_snapshot_unreadable_tasks_preserved">已保存恢复前快照，其中包含无法读取的原始任务文件，可供手动提取恢复，不能自动还原为任务。</string>
+</resources>

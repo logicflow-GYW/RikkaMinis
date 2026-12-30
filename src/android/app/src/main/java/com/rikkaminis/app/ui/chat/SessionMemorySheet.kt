@@ -319,9 +319,7 @@ fun SessionMemorySheet(
                         if (result is MemoryRepository.EntryMutationResult.Success) {
                             // Update the displayed record in-place so a follow-up
                             // revoke targets the new body.
-                            mode = MemorySheetMode.Write(
-                                m.record.copy(writtenContent = editedState.text.toString())
-                            )
+                            mode = MemorySheetMode.Write(m.record.withBody(editedState.text.toString()))
                             isEditing = false
                             autoItemsRefreshTick++
                             savedToastVisible = true
@@ -566,7 +564,18 @@ data class MemoryToolRecord(
      * a read-only search.
      */
     val toolName: String,
-)
+    // Local to this session's op log. Copies on the detail and list sides
+    // must keep the same key, even for two writes with identical text.
+    internal val operationId: String = java.util.UUID.randomUUID().toString(),
+) {
+    internal fun withBody(body: String): MemoryToolRecord = copy(
+        writtenContent = body.trim(),
+        preview = body.lineSequence().firstOrNull { it.isNotBlank() }?.trim()?.take(100).orEmpty(),
+    )
+}
+
+internal fun List<MemoryToolRecord>.replaceBody(record: MemoryToolRecord, body: String) =
+    map { if (it.operationId == record.operationId) it.withBody(body) else it }
 
 /**
  * Sheet navigation state. System back pops without unmounting the sheet host.

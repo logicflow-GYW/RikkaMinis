@@ -1,5 +1,8 @@
 package com.rikkaminis.app.offload
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.os.Build
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -26,6 +29,7 @@ class ScheduledNotificationReceiver : BroadcastReceiver() {
 
     companion object {
         const val EXTRA_ID = "scheduled_notification_id"
+        const val EXTRA_GENERATION = "scheduled_notification_generation"
         const val EXTRA_TITLE = "scheduled_notification_title"
         const val EXTRA_BODY = "scheduled_notification_body"
         private const val TAG = "ScheduledNotifReceiver"
@@ -85,37 +89,29 @@ class ScheduledNotificationReceiver : BroadcastReceiver() {
             AppLogger.warning(TAG, "scheduled notification fired without EXTRA_ID — ignored")
             return
         }
-        val title = intent.getStringExtra(EXTRA_TITLE) ?: "RikkaMinis"
-        val body = intent.getStringExtra(EXTRA_BODY) ?: ""
-        AppLogger.debug(TAG, "scheduled notification fired: id=$id title='$title'")
-
-        val notifId = id.hashCode() and 0x7FFFFFFF
-
-        // Same channel id as the immediate path (NotificationOffloadHandler
-        // owns the constant AND creates the channel) — see CHANNEL_ID there.
-        val notification = NotificationCompat.Builder(context, NotificationOffloadHandler.CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(title)
-            .setContentText(body)
-            .setAutoCancel(true)
-            // [GH#116] Shared with the immediate path — see contentIntentFor.
-            .setContentIntent(contentIntentFor(context, notifId))
-            .build()
         try {
-            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE)
-                as android.app.NotificationManager
-            nm.notify(notifId, notification)
-            // [audit-0917] Drop the pending record only AFTER the notification
-            // was actually posted. Removing first meant a SecurityException
-            // (POST_NOTIFICATIONS revoked) or process death in between lost the
-            // notification with no pending record left to retry from.
-            try {
-                ScheduledNotificationStore(context).remove(id)
-            } catch (e: Throwable) {
-                AppLogger.warning(TAG, "remove($id) failed: ${e.message}")
+            ScheduledNotificationScheduler(context).deliver(id, intent.getStringExtra(EXTRA_GENERATION)) { entry ->
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                // The receiver may be the first component started in this
+                // process. Channel creation must also work without the handler.
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    nm.createNotificationChannel(NotificationChannel(
+                        NotificationOffloadHandler.CHANNEL_ID, "Agent Notifications", NotificationManager.IMPORTANCE_DEFAULT,
+                    ))
+                }
+                val notifId = id.hashCode() and 0x7fffffff
+                val notification = NotificationCompat.Builder(context, NotificationOffloadHandler.CHANNEL_ID)
+                    .setSmallIcon(R.mipmap.ic_launcher)
+                    .setContentTitle(entry.optString("title", "RikkaMinis"))
+                    .setContentText(entry.optString("body"))
+                    .setAutoCancel(true)
+                    .setOnlyAlertOnce(true)
+                    .setContentIntent(contentIntentFor(context, notifId))
+                    .build()
+                nm.notify(notifId, notification)
             }
-        } catch (e: SecurityException) {
-            AppLogger.error(TAG, "post denied — POST_NOTIFICATIONS missing: ${e.message}")
+        } catch (e: Exception) {
+            AppLogger.error(TAG, "Scheduled notification delivery failed for $id: ${e.message}")
         }
     }
 }

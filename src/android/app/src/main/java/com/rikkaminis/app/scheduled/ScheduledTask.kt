@@ -25,9 +25,9 @@ data class ScheduledTask(
     val maxTurns: Int = DEFAULT_MAX_TURNS,
     val deadlineSec: Int = DEFAULT_DEADLINE_SEC,
     val maxEstimatedTokens: Long = DEFAULT_MAX_TOKENS,
-    /** "YYYY-MM-DD" (local) of the last COMPLETED run; failures do not advance it. */
+    /** Scheduled local day ("YYYY-MM-DD") last completed or cancelled; failures do not advance it. */
     val lastRunDate: String? = null,
-    /** "ok" | "error" | "timeout" — outcome of the last completed run. */
+    /** "ok" | "error" | "timeout" | "cancelled" — outcome of the last settled run. */
     val lastResult: String? = null,
     val failStreak: Int = 0,
     val suspendedByFuse: Boolean = false,
@@ -40,6 +40,7 @@ data class ScheduledTask(
         const val RESULT_OK = "ok"
         const val RESULT_ERROR = "error"
         const val RESULT_TIMEOUT = "timeout"
+        const val RESULT_CANCELLED = "cancelled"
     }
 }
 

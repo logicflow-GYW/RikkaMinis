@@ -10,10 +10,8 @@ import org.junit.Test
 /**
  * [T-truncated-tool-call-guard] Truncated-turn tool-call guard.
  *
- * The guard only makes the app safer if it fires on exactly the ceiling
- * reasons and on nothing else: a false positive refuses a legitimate tool
- * call and burns a turn, a false negative lets a prefix argument execute.
- * Both directions are pinned here.
+ * Output limits are only one reason to refuse dispatch. Pin the classification
+ * separately from the dispatch verdict.
  */
 class TruncatedToolCallPolicyTest {
 
@@ -79,9 +77,18 @@ class TruncatedToolCallPolicyTest {
     }
 
     @Test
-    fun `gate triggers exactly when the finish is truncated`() {
-        for (r in truncated) assertNotNull(TruncatedToolCallPolicy.rejectionReason("file_edit", r))
-        for (r in notTruncated) assertNull(TruncatedToolCallPolicy.rejectionReason("file_edit", r))
+    fun `only healthy or unknown finishes reach the executor`() {
+        var executions = 0
+        fun dispatch(reason: String?, eof: Boolean = false) {
+            if (TruncatedToolCallPolicy.rejectionReason("file_edit", reason, eof) == null) executions++
+        }
+        for (r in truncated + listOf("network_error", "timeout", " SERVER_ERROR ", "bad_gateway",
+                "content_filter", "refusal", "SAFETY", "model_context_window_exceeded")) dispatch(r)
+        dispatch(null, eof = true)
+        assertEquals(0, executions)
+        dispatch("tool_calls")
+        assertEquals(1, executions)
+        assertNull(TruncatedToolCallPolicy.rejectionReason("file_edit", "unknown_reason_we_do_not_know"))
     }
 
     @Test

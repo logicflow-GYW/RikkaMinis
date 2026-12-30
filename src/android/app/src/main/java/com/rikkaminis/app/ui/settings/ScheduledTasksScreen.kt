@@ -177,6 +177,8 @@ private fun taskSubtitle(task: ScheduledTask): String = buildString {
             )
         task.lastResult == ScheduledTask.RESULT_OK ->
             append(stringResource(R.string.scheduled_state_ok, task.lastRunDate ?: ""))
+        task.lastResult == ScheduledTask.RESULT_CANCELLED ->
+            append(stringResource(R.string.scheduled_state_cancelled, task.lastRunDate ?: ""))
         task.lastResult != null ->
             append(stringResource(R.string.scheduled_state_failed, task.lastResult ?: ""))
         else -> append(stringResource(R.string.scheduled_state_never_ran))

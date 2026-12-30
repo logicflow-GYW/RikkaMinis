@@ -174,12 +174,14 @@ object ScheduledTaskTransitions {
     )
 
     /**
-     * A scheduled run settled. [outcome] is one of "ok" / "error" / "timeout".
+     * A scheduled run settled. [outcome] is "ok", "error", "timeout", or "cancelled".
      *
      * Success advances lastRunDate (daily gate) and resets the streak; a failed
      * run leaves lastRunDate untouched so the task retries on the next eligible
      * foreground beat inside the same window (brief §3 crash semantics share
-     * this shape). The persisted run marker is cleared either way.
+     * this shape). A user cancellation advances the daily gate to avoid
+     * automatically restarting the stopped task, while preserving its failure
+     * streak and fuse state. Every settled run clears the persisted marker.
      *
      * [A03 late settlement] The write is gated on run IDENTITY: only the run
      * [file]'s `running` marker names may be credited — see
@@ -219,22 +221,28 @@ object ScheduledTaskTransitions {
             return Result(clearMarker(file, taskId), null, fuseTripped = false)
         }
         val ok = outcome == ScheduledTask.RESULT_OK
+        val cancelled = outcome == ScheduledTask.RESULT_CANCELLED
         val updated = file.tasks[idx].let { t ->
-            if (ok) {
-                t.copy(
+            when {
+                ok -> t.copy(
                     lastRunDate = today,
                     lastResult = ScheduledTask.RESULT_OK,
                     failStreak = 0,
                 )
-            } else {
-                val streak = t.failStreak + 1
-                val fuse = streak >= ScheduledTaskPolicy.FUSE_THRESHOLD
-                t.copy(
-                    lastResult = outcome,
-                    failStreak = streak,
-                    enabled = if (fuse) false else t.enabled,
-                    suspendedByFuse = if (fuse) true else t.suspendedByFuse,
+                cancelled -> t.copy(
+                    lastRunDate = today,
+                    lastResult = ScheduledTask.RESULT_CANCELLED,
                 )
+                else -> {
+                    val streak = t.failStreak + 1
+                    val fuse = streak >= ScheduledTaskPolicy.FUSE_THRESHOLD
+                    t.copy(
+                        lastResult = outcome,
+                        failStreak = streak,
+                        enabled = if (fuse) false else t.enabled,
+                        suspendedByFuse = if (fuse) true else t.suspendedByFuse,
+                    )
+                }
             }
         }
         val next = clearMarker(file, taskId).let { f ->
@@ -243,7 +251,7 @@ object ScheduledTaskTransitions {
         return Result(
             file = next,
             task = updated,
-            fuseTripped = !ok && updated.failStreak >= ScheduledTaskPolicy.FUSE_THRESHOLD,
+            fuseTripped = !ok && !cancelled && updated.failStreak >= ScheduledTaskPolicy.FUSE_THRESHOLD,
         )
     }
 

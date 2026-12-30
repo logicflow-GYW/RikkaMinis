@@ -1146,7 +1146,7 @@ class SkillRepository(private val context: Context) {
         // ships has to leave the directory as well — the pre-fix loop only wrote,
         // and a script dropped upstream kept sitting in `scripts/` forever.
         val writtenRelPaths = mutableSetOf<String>()
-        var writeFailures = 0
+        val writeFailures = mutableListOf<String>()
 
         for (entry in entries) {
             if (entry.isDirectory) continue
@@ -1159,15 +1159,15 @@ class SkillRepository(private val context: Context) {
             val destFile = File(skillDir, relativePath)
             val canonical = destFile.canonicalPath
             if (canonical != rootCanonical && !canonical.startsWith(rootPrefix)) {
+                writeFailures.add("$relativePath (unsafe path)")
                 Log.w(TAG, "importFromArchive: rejected zip-slip entry $relativePath")
                 continue
             }
-            destFile.parentFile?.mkdirs()
             try {
-                destFile.writeBytes(entry.data)
+                com.rikkaminis.app.backup.writeSkillArchiveFile(skillDir, relativePath, entry.data)
                 writtenRelPaths.add(relativePath.replace('\\', '/'))
             } catch (e: Exception) {
-                writeFailures++
+                writeFailures.add("$relativePath (${e.message ?: e.javaClass.simpleName})")
                 Log.w(TAG, "Failed to write $relativePath: ${e.message}")
             }
         }
@@ -1175,10 +1175,13 @@ class SkillRepository(private val context: Context) {
         // extraction means our idea of "what this skill ships" is incomplete, and
         // a SKILL.md-only archive says nothing about the payload (deleting on that
         // evidence would wipe a skill's scripts on a paste-shaped import).
-        if (manifestComplete && writeFailures == 0 && writtenRelPaths.isNotEmpty()) {
+        if (writeFailures.isNotEmpty()) {
+            // SKILL.md may already have changed. The caller must report this as
+            // partial and must not count the skill as fully restored.
+            throw java.io.IOException("skill files were not restored: ${writeFailures.joinToString()}")
+        }
+        if (manifestComplete && writtenRelPaths.isNotEmpty()) {
             deleteStaleSiblingFiles(skillDir, writtenRelPaths)
-        } else if (writeFailures > 0) {
-            Log.w(TAG, "importFromArchive: $writeFailures write failure(s) — skipped stale cleanup")
         }
         return skill
     }

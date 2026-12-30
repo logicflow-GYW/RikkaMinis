@@ -1124,47 +1124,6 @@ internal class AgentLoopEngine(
 
             val toolCalls = mutableListOf<Triple<String, String, JSONObject>>() // id, name, args
 
-            // [T-dedupe-toolcallid 03fbcbfd] Per-turn dedupe of tool_call_id.
-            // Some upstream OpenAI-compatible gateways occasionally emit
-            // multiple parallel tool_calls with the SAME id but different
-            // name/args. Sending both back unchanged trips the receiver's
-            // uniqueness check (HTTP 400 "duplicate tool_call_id"). Mirror
-            // the iOS fix: the FIRST occurrence keeps the raw id, second
-            // becomes "<id>-2", third "<id>-3", etc.
-            //
-            // Three pieces of state because Android routes ToolInputDelta
-            // by chunk.id (iOS routes by name) and OpenAI emits ALL completes
-            // together after finish_reason — so we can't drop the
-            // "currently in-flight" map by the time completes arrive.
-            //
-            //   dedupeStartCounts    raw id → # ToolUseStart events seen
-            //   dedupeCompleteCounts raw id → # ToolCallComplete events seen
-            //   inFlightRenamedId    raw id → renamed id of the tool currently
-            //                        streaming deltas (overwritten on each start)
-            //
-            // Start/complete ordering match: OpenAI streams emit tools in
-            // `index` order at finish_reason, mirroring start order.
-            val dedupeStartCounts = mutableMapOf<String, Int>()
-            val dedupeCompleteCounts = mutableMapOf<String, Int>()
-            val inFlightRenamedId = mutableMapOf<String, String>()
-            fun dedupeToolStartId(raw: String): String {
-                val n = (dedupeStartCounts[raw] ?: 0) + 1
-                dedupeStartCounts[raw] = n
-                val renamed = if (n == 1) raw else "$raw-$n"
-                if (n > 1) {
-                    AppLogger.warning(TAG_STREAM, "[ToolDedupe] duplicate tool_call id on stream start: '$raw' #$n -> renamed '$renamed'")
-                }
-                inFlightRenamedId[raw] = renamed
-                return renamed
-            }
-            fun dedupeToolInputId(raw: String): String =
-                inFlightRenamedId[raw] ?: raw
-            fun dedupeToolCompleteId(raw: String): String {
-                val n = (dedupeCompleteCounts[raw] ?: 0) + 1
-                dedupeCompleteCounts[raw] = n
-                return if (n == 1) raw else "$raw-$n"
-            }
-
             // Stream the response — with auto-retry on transient errors, then fallback.
             // callbackFlow wraps throws into CancellationException(cause=LLMError),
             // so we catch at collect level and unwrap.
@@ -1181,6 +1140,12 @@ internal class AgentLoopEngine(
             // user turn, above the `turnLoop@` (see its declaration site) — not
             // here, where every new turn used to re-arm it.
             while (!collectDone) {
+                val attemptIds = AttemptToolIds(
+                    loopState.allToolBlocks.map { it.id } + loopState.allToolInputs.keys,
+                    loopState.toolInputChunkRings,
+                )
+                turnFinishReason = null
+                turnTruncated = false
                 turnReplay = null
                 val replayAttempt = AnthropicReplayAttempt()
                 // A retry/fallback re-enters here with the previous attempt's
@@ -1503,7 +1468,7 @@ internal class AgentLoopEngine(
                         // renamed value drives the AssistantBlock.id used by
                         // ToolCallComplete / ToolInputDelta lookups and ends
                         // up as the persisted tool_call_id on the next request.
-                        val toolUseId = dedupeToolStartId(chunk.id)
+                        val toolUseId = attemptIds.start(chunk.id)
                         android.util.Log.d("ToolChain[VM]", "[turn=$turn] ToolUseStart id=$toolUseId name=${chunk.name}")
                         // Mark thinking block as done when tool use starts
                         loopState.finishThinkingBlock(turn)
@@ -1570,7 +1535,7 @@ internal class AgentLoopEngine(
                         // [T-dedupe-toolcallid] Translate to the currently-in-flight
                         // renamed id so the per-tool ring + block lookup match
                         // the block that ToolUseStart created.
-                        val toolInputId = dedupeToolInputId(chunk.id)
+                        val toolInputId = attemptIds.input(chunk.id)
                         // [log-diet 2026-09-14] This per-delta line ran at ~85k
                         // lines/day (~60% of the on-device log by line count,
                         // ~half its bytes) while carrying almost no post-hoc
@@ -1639,7 +1604,7 @@ internal class AgentLoopEngine(
                         // persisted tool_calls list, the block lookup, and
                         // the downstream tool-result join all key on the
                         // same value (matches the rename applied at start).
-                        val toolCompleteId = dedupeToolCompleteId(chunk.id)
+                        val toolCompleteId = attemptIds.complete(chunk.id)
                         // [log-diet 2026-09-14] `len=` preserves the full-size
                         // signal that the now-debug-gated per-delta trace used
                         // to carry.
@@ -1954,6 +1919,7 @@ internal class AgentLoopEngine(
                             currentTextBlockSb = null
                             turnTextBlockIdx = -1
                             turnThinking.clear()
+                            attemptIds.rollback()
                             toolCalls.clear()
                             loopState.pendingChunkSb.setLength(0)
                             loopState.resetStreamThrottle()
@@ -2199,6 +2165,7 @@ internal class AgentLoopEngine(
                         // this turn's partial blocks.
                         turnTextBlockIdx = -1
                         turnThinking.clear()
+                        attemptIds.rollback()
                         toolCalls.clear()
                         // T94 fix 2 + T256: throttle bookkeeping is per-stream
                         // attempt; reset alongside the partial-block rollback so
@@ -2412,6 +2379,7 @@ internal class AgentLoopEngine(
                         // shifted every block index anyway.
                         turnTextBlockIdx = -1
                         turnThinking.clear()
+                        attemptIds.rollback()
                         toolCalls.clear()
                         // §24a Same per-stream throttle reset as the retry and
                         // completion paths — without it the fallback provider's

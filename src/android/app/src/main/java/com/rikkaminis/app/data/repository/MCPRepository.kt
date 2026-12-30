@@ -81,11 +81,11 @@ class MCPRepository private constructor(
          * JVM-unit-testable.
          */
         internal fun deriveFallbackName(entry: JSONObject): String {
-            entry.optString("command", "").trim().ifBlank { null }?.let { cmd ->
+            (entry.opt("command") as? String)?.trim()?.takeIf { it.isNotEmpty() }?.let { cmd ->
                 val basename = cmd.substringAfterLast('/').substringAfterLast('\\').trim()
                 if (basename.isNotEmpty()) return "mcp-$basename"
             }
-            entry.optString("url", "").trim().ifBlank { null }?.let { url ->
+            (entry.opt("url") as? String)?.trim()?.takeIf { it.isNotEmpty() }?.let { url ->
                 val host = runCatching { java.net.URI(url).host }
                     .getOrNull()?.replace(Regex("[^A-Za-z0-9._-]"), "_")
                 if (!host.isNullOrBlank()) return "mcp-$host"
@@ -332,9 +332,9 @@ class MCPRepository private constructor(
             id = name,
             note = note,
             enabled = enabled,
-            url = entry.optString("url", "").ifBlank { null },
+            url = (entry.opt("url") as? String)?.ifBlank { null },
             headers = headers,
-            command = entry.optString("command", "").ifBlank { null },
+            command = (entry.opt("command") as? String)?.ifBlank { null },
             args = args,
             env = env,
             startupTimeoutSeconds = parseStartupTimeout(entry),
@@ -634,12 +634,18 @@ class MCPRepository private constructor(
     }
 
     private fun parseImportRoot(root: JSONObject): List<MCPServerConfig> {
+        // Preview and commit must reject the same entries before any same-name
+        // replacement or OAuth cleanup. optString would coerce JSON null, numbers
+        // and objects to non-blank strings on Android.
+        fun candidate(name: String, entry: JSONObject): MCPServerConfig? =
+            parseEntry(name, entry).takeIf { it.isStdio || !it.url.isNullOrBlank() }
+
+        fun namedEntries(entries: JSONObject) = entries.keys().asSequence().mapNotNull { name ->
+            entries.optJSONObject(name)?.let { candidate(name, it) }
+        }.toList()
+
         // Variant 1: { "mcpServers": { … } }
-        root.optJSONObject("mcpServers")?.let { obj ->
-            return obj.keys().asSequence().mapNotNull { name ->
-                obj.optJSONObject(name)?.let { parseEntry(name, it) }
-            }.toList()
-        }
+        root.optJSONObject("mcpServers")?.let { return namedEntries(it) }
         // Variant 3: single bare entry { "command"|"url": … }
         if (root.has("command") || root.has("url")) {
             // [T-mcp-import-unique-fallback] Derive a fallback name from the
@@ -650,17 +656,10 @@ class MCPRepository private constructor(
             val name = root.optString("name", "").ifBlank {
                 deriveFallbackName(root)
             }
-            return listOf(parseEntry(name, root))
+            return listOfNotNull(candidate(name, root))
         }
         // Variant 2: name-keyed object { "name": { "command"|"url": … } }
-        val out = mutableListOf<MCPServerConfig>()
-        for (name in root.keys()) {
-            val entry = root.optJSONObject(name) ?: continue
-            if (entry.has("command") || entry.has("url")) {
-                out.add(parseEntry(name, entry))
-            }
-        }
-        return out
+        return namedEntries(root)
     }
 
     // -- Prompt Fragment (Top 20) --

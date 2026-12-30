@@ -12,6 +12,7 @@ import com.rikkaminis.app.diagnostics.MemorySpikeRecorder
 import com.rikkaminis.app.logging.AppLogger
 import com.rikkaminis.app.service.SessionActivityTracker
 import com.rikkaminis.app.service.SessionConcurrencyManager
+import com.rikkaminis.app.service.SessionRunOutcome
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
@@ -126,7 +127,7 @@ object ScheduledTaskRunner {
      * notification). Called on the tracker's thread — only the cheap map
      * eviction happens here; the bookkeeping hops to the app scope.
      */
-    fun onSessionSettled(context: Context, sessionId: String, isError: Boolean) {
+    fun onSessionSettled(context: Context, sessionId: String, outcome: SessionRunOutcome) {
         val app = context.applicationContext as? MinisApp ?: return
         val dispatch = dispatched.remove(sessionId) ?: return
         app.applicationScope.launch {
@@ -137,7 +138,11 @@ object ScheduledTaskRunner {
             finalizeRun(
                 app = app,
                 run = dispatch.run,
-                outcome = if (isError) ScheduledTask.RESULT_ERROR else ScheduledTask.RESULT_OK,
+                outcome = when (outcome) {
+                    SessionRunOutcome.SUCCESS -> ScheduledTask.RESULT_OK
+                    SessionRunOutcome.ERROR -> ScheduledTask.RESULT_ERROR
+                    SessionRunOutcome.CANCELLED -> ScheduledTask.RESULT_CANCELLED
+                },
                 scheduledDate = dispatch.scheduledDate,
             )
         }
@@ -333,6 +338,9 @@ object ScheduledTaskRunner {
         if (pending.outcome == ScheduledTask.RESULT_OK) {
             AppLogger.info(TAG, "done task=${pending.run.taskId} result=ok")
             MemorySpikeRecorder.onEvent(TAG, "done task=${pending.run.taskId} result=ok")
+        } else if (pending.outcome == ScheduledTask.RESULT_CANCELLED) {
+            AppLogger.info(TAG, "cancel task=${pending.run.taskId} result=cancelled")
+            MemorySpikeRecorder.onEvent(TAG, "cancel task=${pending.run.taskId} result=cancelled")
         } else {
             AppLogger.info(TAG, "fail task=${pending.run.taskId} result=${pending.outcome} streak=${result.task?.failStreak ?: 0}")
             MemorySpikeRecorder.onEvent(TAG, "fail task=${pending.run.taskId} result=${pending.outcome}")
@@ -617,8 +625,9 @@ object ScheduledTaskRunner {
         append("Execute the task below directly — do not ask questions or wait for confirmation. ")
         append("If it is impossible or ambiguous, state why briefly and finish.\n")
         append("Budget: up to ").append(task.maxTurns).append(" agent turns, ")
-        append(task.deadlineSec).append(" seconds wall-clock, ~").append(task.maxEstimatedTokens)
-        append(" estimated tokens; the run stops when any limit is reached.\n")
+        append(task.deadlineSec).append(" seconds wall-clock; the run stops at the turn or time limit.\n")
+        append("Estimated token target: ~").append(task.maxEstimatedTokens)
+        append(" tokens, advisory only. This target does not force a stop or cap spending.\n")
         append("---\n")
         append(task.prompt)
     }
@@ -725,12 +734,10 @@ internal object ScheduledRunDating {
      *   rejected alternative (settle-day pinning, the defect shape) stays an
      *   addressable arm: swapping the return to [settleDate] is exactly the
      *   old behavior and must flip the harness's cross-midnight arm red.
-     * @param outcome ScheduledTask.RESULT_OK / RESULT_ERROR / RESULT_TIMEOUT.
+     * @param outcome ScheduledTask.RESULT_OK / RESULT_CANCELLED / RESULT_ERROR / RESULT_TIMEOUT.
      *   Failures never advance the gate — [ScheduledTaskTransitions.completeRun]
-     *   ignores the date for non-OK outcomes (brief §3 semantics, preserved
-     *   verbatim) — so returning [scheduledDate] for those is inert at the
-     *   store; [outcome] is part of the signature to keep that dependency
-     *   explicit at the call site and addressable by the failure arm.
+     *   ignores the date for failures. Success and explicit cancellation close
+     *   the scheduled day's gate; cancellation preserves the failure streak.
      */
     fun gateDateOnSettle(scheduledDate: String, settleDate: String, outcome: String): String = scheduledDate
 }
