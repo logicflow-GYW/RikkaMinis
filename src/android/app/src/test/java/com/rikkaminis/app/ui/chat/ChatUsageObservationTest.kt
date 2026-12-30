@@ -79,6 +79,21 @@ class ChatUsageObservationTest {
         }
     }
 
+    @Test fun legacyCacheKeysAreCountedOnceAndExplicitNewValuesWin() = runBlocking {
+        val old = """"cacheReadInputTokens":22,"cacheCreationInputTokens":11"""
+        suspend fun stats(extra: String) = observeUsageTotals(
+            flowOf(listOf("""{"inputTokens":10,$old$extra}""")), flowOf(null),
+        ).first()
+        val legacy = stats("")
+        assertEquals(43L, legacy.reportedInput)
+        assertEquals(22L, legacy.reportedRead)
+        assertEquals(11L, legacy.reportedWrite)
+        val both = stats(""","cacheReadTokens":0,"hasCacheRead":true,"cacheCreationTokens":3""")
+        assertEquals(13L, both.reportedInput)
+        assertEquals(0L, both.reportedRead)
+        assertEquals(3L, both.reportedWrite)
+    }
+
     @Test fun readsAndWritesAreIncludedOnceAndCoverageIsIndependent() = runBlocking {
         val rows = listOf(
             buildUsageJson(LLMUsage(49_000, 12_800, 6_400, 129_200, 36_200)),

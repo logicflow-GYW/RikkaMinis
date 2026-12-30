@@ -14,6 +14,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertWidthIsEqualTo
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
@@ -91,7 +93,7 @@ class HistoryDrawerHeaderTest {
         search.assertWidthIsEqualTo(48.dp).assertHeightIsEqualTo(48.dp).performClick()
         compose.runOnIdle { assertEquals(listOf("tasks", "search"), clicks) }
 
-        compose.onNodeWithText(searchLabel).performScrollTo().performClick()
+        compose.onNodeWithText(searchLabel).performScrollTo().assertIsOn().performClick().assertIsOff()
         search.assertDoesNotExist()
         buttons.assertCountEquals(1)
         assertEquals(trailing, tasks.getUnclippedBoundsInRoot())
@@ -115,6 +117,14 @@ class HistoryDrawerHeaderTest {
 
         compose.onNodeWithText(target.getString(R.string.appearance_chat_menu_footer_drawer_header))
             .performScrollTo().assertIsDisplayed()
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            compose.runOnIdle { ChatMenuPrefs.prefs(isolated).edit().clear().apply() }
+            buttons.assertCountEquals(2)
+            // Tapping either restored switch must hide its icon on the first tap.
+            compose.onNodeWithText(taskLabel).performScrollTo().performClick()
+            compose.onNodeWithText(searchLabel).performScrollTo().performClick()
+            buttons.assertCountEquals(0)
+        }
         compose.onNodeWithText(taskLabel).performScrollTo().performClick()
         compose.onNodeWithText(searchLabel).performScrollTo().performClick()
         tasks.assertIsDisplayed()

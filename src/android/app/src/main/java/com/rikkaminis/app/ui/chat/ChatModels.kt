@@ -97,6 +97,9 @@ data class ChatMessage(
     // has no per-message extras column and a room migration for a
     // presentation offset would be the wrong trade.
     val pasteStartIndex: Int? = null,
+    // Only a typed refusal on this turn can associate an inline error with a shared cooldown.
+    // Like errorDetail this is transient. Durable pauses have their own reason in Room.
+    val limitedRoute: String? = null,
 ) {
     /**
      * [T-bridge-message-ui-leak-android] True when this UI message is the

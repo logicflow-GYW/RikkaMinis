@@ -238,7 +238,7 @@ internal fun ChatViewModel.setTransientInlineError(errorText: String) {
     val lastAssistantIdx = msgs.indexOfLast { it.role == "assistant" }
     if (lastAssistantIdx < 0) return
     val msg = msgs[lastAssistantIdx]
-    msgs[lastAssistantIdx] = msg.copy(error = errorText)
+    msgs[lastAssistantIdx] = msg.copy(error = errorText, limitedRoute = null)
     _messages.value = msgs
 }
 
@@ -259,7 +259,7 @@ internal fun ChatViewModel.clearInlineError() {
     if (lastAssistantIdx < 0) return
     val msg = msgs[lastAssistantIdx]
     if (msg.error == null) return
-    msgs[lastAssistantIdx] = msg.copy(error = null, errorDetail = null)
+    msgs[lastAssistantIdx] = msg.copy(error = null, errorDetail = null, limitedRoute = null)
     _messages.value = msgs
     // [T-error-persist-android] Clear the persisted sticker too, so a
     // recovered turn doesn't resurrect the error banner on the next reload.
@@ -1170,7 +1170,7 @@ internal fun ChatViewModel.updateAssistantMessage(
         val canonicalIdx = canonical.indexOfLast { it.id == id }
         if (canonicalIdx >= 0 && canonical[canonicalIdx].error != null) {
             val updated = canonical.toMutableList()
-            updated[canonicalIdx] = canonical[canonicalIdx].copy(error = null)
+            updated[canonicalIdx] = canonical[canonicalIdx].copy(error = null, limitedRoute = null)
             _messages.value = updated
         }
         return

@@ -73,9 +73,10 @@ fun TokenUsageSheet(viewModel: ChatViewModel, onDismiss: () -> Unit) = key(viewM
         }
     }
 
-    SessionUsagePanel(stats, model, status, onDismiss, onSettingsReturn = { model = viewModel.usageModel() }) { back ->
-        RuntimeLimitsScreen(onBack = back)
-    }
+    SessionUsagePanel(stats, model, status, onDismiss, onSettingsReturn = {
+        model = viewModel.usageModel()
+        status = viewModel.usageStatus()
+    })
 }
 
 @Composable
@@ -101,7 +102,6 @@ internal fun SessionUsagePanel(
     status: UsageStatus?,
     onDismiss: () -> Unit,
     onSettingsReturn: () -> Unit,
-    settingsContent: @Composable (onBack: () -> Unit) -> Unit,
 ) {
     var settings by rememberSaveable { mutableStateOf(false) }
     val scroll = rememberScrollState()
@@ -117,7 +117,7 @@ internal fun SessionUsagePanel(
             title = null, onDismiss = back, onBackPress = back,
             heightFraction = 0.95f, showClose = false,
         ) {
-            settingsContent(back)
+            RuntimeLimitsScreen(onBack = back, focusContext = true)
         }
     } else {
         StandardChatSheet(
@@ -166,13 +166,15 @@ private fun ChatViewModel.usageStatus(): UsageStatus? {
     // of a durable pause. Never attribute an unrelated chat's hold to idle UI.
     val cooldown = if (!streaming && (reason == null || reason.isRatePause())) activeRateCooldown() else null
     val resumable = !streaming && reason == null && canResume.value
-    val failed = if (reason == null && (cooldown != null || resumable)) {
+    val assistant = if (reason == null && (cooldown != null || resumable)) {
         val current = messages.value
-        error.value != null || !current.getOrNull(current.currentAssistantIndex())?.error.isNullOrBlank()
-    } else false
+        current.getOrNull(current.currentAssistantIndex())
+    } else null
+    val failed = error.value != null || !assistant?.error.isNullOrBlank()
     return usageStatus(
         streaming, traceObserver.activeRunBudget?.displayBudget(), reason,
         cooldown, System.currentTimeMillis(), failed, resumable,
+        providerLimited = assistant?.hasProviderLimit(rateEntry()) == true,
     )
 }
 
@@ -296,7 +298,7 @@ private fun SettingsLink(open: () -> Unit) {
         Icon(Icons.Default.Tune, null, Modifier.size(20.dp), tint = primary)
         Text(
             stringResource(R.string.context_management_settings), Modifier.weight(1f),
-            style = MaterialTheme.typography.labelLarge, color = primary,
+            style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.secondary,
         )
         Text(
             stringResource(R.string.session_usage_all_sessions), Modifier.weight(1f),
@@ -434,7 +436,7 @@ private fun SectionToggle(title: Int, detail: Int, expanded: Boolean, toggle: ()
         )
         Text(
             stringResource(detail), Modifier.weight(1.2f), textAlign = TextAlign.End,
-            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary,
+            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.secondary,
         )
         ExpandIcon(expanded)
     }

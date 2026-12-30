@@ -77,6 +77,7 @@ sealed class LLMError(message: String, cause: Throwable? = null) : Exception(mes
 class FallbackExhaustedError(
     val summary: String,
     val detail: String,
+    val limitedRoute: String? = null,
 ) : Exception(summary)
 
 /**

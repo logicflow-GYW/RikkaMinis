@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Search
@@ -36,6 +37,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -143,11 +145,10 @@ fun ChatMenuSettingsScreen(
             .getSharedPreferences(ChatMenuPrefs.PREFS, android.content.Context.MODE_PRIVATE)
         val listener =
             android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-                if (key != null && (
-                        key.startsWith("chatMenu.") ||
-                            key == ChatMenuPrefs.TOP_BAR_INPUT_HISTORY_PREF ||
-                            key == ChatMenuPrefs.COMPOSER_MODEL_PICKER_BUTTON_PREF
-                    )
+                // Android 11+ sends a null key when all preferences are cleared.
+                if (key == null || key.startsWith("chatMenu.") ||
+                    key == ChatMenuPrefs.TOP_BAR_INPUT_HISTORY_PREF ||
+                    key == ChatMenuPrefs.COMPOSER_MODEL_PICKER_BUTTON_PREF
                 ) {
                     prefsTick++
                     if (draggingEntry == null) {
@@ -243,13 +244,13 @@ fun ChatMenuSettingsScreen(
             // Re-read both switches on external config writes and restores.
             @Suppress("UNUSED_EXPRESSION")
             prefsTick
-            SettingsSwitchRow(
+            DrawerHeaderSwitch(
                 icon = Icons.Default.Checklist,
                 title = stringResource(R.string.task_list_title),
                 checked = ChatMenuPrefs.isDrawerHeaderTasksVisible(prefs),
                 onCheckedChange = { ChatMenuPrefs.setDrawerHeaderTasksVisible(prefs, it) },
             )
-            SettingsSwitchRow(
+            DrawerHeaderSwitch(
                 icon = Icons.Default.Search,
                 title = stringResource(R.string.message_search_title),
                 checked = ChatMenuPrefs.isDrawerHeaderSearchVisible(prefs),
@@ -419,6 +420,24 @@ fun ChatMenuSettingsScreen(
         }
 
     }
+}
+
+/** Expose the whole row as one labelled switch to accessibility services. */
+@Composable
+private fun DrawerHeaderSwitch(
+    title: String,
+    icon: ImageVector,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    showDivider: Boolean = true,
+) {
+    SettingsRow(
+        title = title,
+        icon = icon,
+        modifier = Modifier.toggleable(checked, role = Role.Switch, onValueChange = onCheckedChange),
+        trailing = { Switch(checked = checked, onCheckedChange = null) },
+        showDivider = showDivider,
+    )
 }
 
 /**

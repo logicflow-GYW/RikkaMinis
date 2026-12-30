@@ -1,8 +1,8 @@
 package com.rikkaminis.app.ui.chat
 
+import android.accessibilityservice.AccessibilityService
 import android.content.res.Configuration
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -13,6 +13,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -26,6 +27,7 @@ import com.rikkaminis.app.ui.theme.MinisTheme
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.flowOf
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -50,9 +52,7 @@ class SessionUsagePanelTest {
                 var live by remember { mutableStateOf(model) }
                 SessionUsagePanel(recorded, live, null, {}, onSettingsReturn = {
                     live = model.copy(policy = model.policy.copy(compact = false))
-                }) { back ->
-                    TextButton(onClick = back) { Text("test back") }
-                }
+                })
             }
         }
         compose.onNodeWithText("730").assertIsDisplayed()
@@ -72,7 +72,12 @@ class SessionUsagePanelTest {
             .config[SemanticsProperties.VerticalScrollAxisRange].value()
         val before = scroll()
         node(R.string.context_management_settings).performClick()
-        compose.onNodeWithText("test back").performClick()
+        node(R.string.runtime_context_global_hint).assertIsDisplayed()
+        node(R.string.settings_live_apply_hint).assertIsNotDisplayed()
+        assertTrue(InstrumentationRegistry.getInstrumentation().uiAutomation.performGlobalAction(
+            AccessibilityService.GLOBAL_ACTION_BACK,
+        ))
+        compose.waitForIdle()
         node(R.string.context_management_settings).assertIsDisplayed()
         assertEquals(before, scroll(), 1f)
         node(R.string.session_usage_cache_rounds).assert(expansion(R.string.session_usage_expanded))
@@ -86,7 +91,7 @@ class SessionUsagePanelTest {
             CompositionLocalProvider(LocalConfiguration provides shortScreen) {
                 MinisTheme(darkTheme = true, fontScale = 1.6f) {
                     val smaller = model.copy(window = UsageWindow(900, LLMModel.ContextWindowSource.EXPLICIT, 900, 4096))
-                    SessionUsagePanel(recorded, smaller, UsageStatus.Pause.IMAGE, {}, {}) {}
+                    SessionUsagePanel(recorded, smaller, UsageStatus.Pause.IMAGE, {}, {})
                 }
             }
         }

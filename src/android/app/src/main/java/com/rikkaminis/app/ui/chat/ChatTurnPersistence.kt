@@ -307,6 +307,7 @@ internal fun ChatViewModel.rollbackIncompleteTurn(): Boolean? {
     }
     msgs[lastAssistantIdx] = lastMsg.copy(
         error = null,
+        limitedRoute = null,
         isStreaming = false,
         isAwaitingModelResponse = false,
         toolBlocks = keptToolBlocks,

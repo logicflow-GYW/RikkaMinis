@@ -216,7 +216,7 @@ private fun TaskConcurrencySummary() {
     Text(
         text = stringResource(R.string.usage_run_sessions, limit, occupancy.active, occupancy.waiting),
         style = MaterialTheme.typography.bodySmall,
-        color = ChatColors.secondaryText,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 8.dp)
             .clearAndSetSemantics {
                 // Read each value with its label instead of announcing the ratio twice.

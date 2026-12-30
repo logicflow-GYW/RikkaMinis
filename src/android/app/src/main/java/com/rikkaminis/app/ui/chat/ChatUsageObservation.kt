@@ -85,8 +85,9 @@ private fun sumTokenUsage(rows: List<String>): SessionTokenStats {
         }
         val fresh = obj.optLong("inputTokens", -1L)
         val generated = obj.optLong("outputTokens", -1L)
-        val read = obj.optLong("cacheReadTokens", -1L)
-        val write = obj.optLong("cacheCreationTokens", -1L)
+        // Match the usage statistics page for transcripts written with the old names.
+        val read = obj.optLong("cacheReadTokens", obj.optLong("cacheReadInputTokens", -1L))
+        val write = obj.optLong("cacheCreationTokens", obj.optLong("cacheCreationInputTokens", -1L))
         if (fresh >= 0) {
             input += fresh
             inputs++

@@ -15,7 +15,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private fun ChatViewModel.rateEntry(): String? =
+internal fun ChatViewModel.rateEntry(): String? =
     _activeEntryId.value ?: currentProvider?.let { "scope:" + it.contextWindowScope() }
 
 internal fun ChatViewModel.activeRateCooldown(): MemberHealth.Cooling? =

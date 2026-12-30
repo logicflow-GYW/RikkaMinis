@@ -509,7 +509,7 @@ fun ChatScreen(
     var showSkillsSheet by remember { mutableStateOf(false) }
     // [T-mcp-integration-android] MCPs-in-Session sheet visibility.
     var showMcpsSheet by remember { mutableStateOf(false) }
-    var showTokenUsageSheet by remember { mutableStateOf(false) }
+    var showTokenUsageSheet by rememberSaveable(sessionId) { mutableStateOf(false) }
     // [bottom-toolbar-customizable] Export format picker shared by the "..." menu
     // and the history-drawer footer (replaces the old inline submenu).
     var showExportFormatSheet by remember { mutableStateOf(false) }

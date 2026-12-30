@@ -35,6 +35,9 @@ internal sealed interface UsageStatus {
     enum class Pause : UsageStatus { QUOTA, IMAGE, COMPACT, PENDING_SEND, CONTEXT, INTERRUPTED }
 }
 
+internal fun ChatMessage.hasProviderLimit(route: String?) =
+    !error.isNullOrBlank() && limitedRoute != null && limitedRoute == route
+
 /** Match ChatScreen's pause precedence. Shared provider health alone is not a session pause. */
 internal fun usageStatus(
     streaming: Boolean,
@@ -44,11 +47,12 @@ internal fun usageStatus(
     nowMs: Long,
     failedRequest: Boolean = false,
     resumable: Boolean = false,
+    providerLimited: Boolean = false,
 ): UsageStatus? {
     if (streaming) return UsageStatus.Running(budget)
     if (reason == null && budget != null) return UsageStatus.Running(budget)
     val ratePause = reason?.isRatePause() == true
-    if (ratePause || (reason == null && failedRequest && cooldown != null)) {
+    if (ratePause || (reason == null && providerLimited && cooldown != null)) {
         if (cooldown?.quotaExhausted == true) return UsageStatus.Pause.QUOTA
         // Local backoff is not a provider deadline. Another chat can extend
         // the hold, and an expired wait must not display a perpetual 0:00:00.

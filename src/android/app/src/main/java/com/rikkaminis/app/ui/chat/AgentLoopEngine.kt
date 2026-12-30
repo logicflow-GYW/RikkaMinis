@@ -2238,6 +2238,7 @@ internal class AgentLoopEngine(
                                 traceObserver.t7Reduce(AgentRunEvent.FallbackExhausted)
                                 throw com.rikkaminis.app.data.model.FallbackExhaustedError(
                                     summary = summary,
+                                    limitedRoute = routeEntryId.takeIf { limited != null },
                                     detail = "$trail\n${actual.message ?: actual.toString()}",
                                 )
                             }

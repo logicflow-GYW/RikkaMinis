@@ -65,16 +65,30 @@ class SessionUsageStateTest {
         val hold = MemberHealth.Cooling(85_000)
         val local = hold.copy(providerDirected = false)
         val quota = local.copy(quotaExhausted = true, untilMs = Long.MAX_VALUE)
-        fun status(reason: String?, cooldown: MemberHealth.Cooling?, failed: Boolean = false) =
-            usageStatus(false, null, reason, cooldown, 1000, failed)
+        fun status(reason: String?, cooldown: MemberHealth.Cooling?, limited: Boolean = false) =
+            usageStatus(false, null, reason, cooldown, 1000, failedRequest = limited, providerLimited = limited)
         assertNull(status(null, quota))
-        assertEquals(UsageStatus.Pause.QUOTA, status(null, quota, failed = true))
+        assertEquals(UsageStatus.Pause.QUOTA, status(null, quota, limited = true))
         assertEquals(UsageStatus.Pause.QUOTA, status("rate_wait_5000", quota))
         assertEquals(UsageStatus.RateLimit("0:01:24", RateAction.AUTO), status("rate_wait_5000", hold))
         assertEquals(UsageStatus.RateLimit("0:01:24", RateAction.MANUAL), status("rate_manual_5000", hold))
         assertEquals(UsageStatus.RateLimit(null, RateAction.RETRY), status("rate_wait_invalid", local))
-        assertEquals(UsageStatus.RateLimit(null, RateAction.RETRY), status(null, local, failed = true))
+        assertEquals(UsageStatus.RateLimit(null, RateAction.RETRY), status(null, local, limited = true))
         assertEquals(UsageStatus.RateLimit(null, RateAction.MANUAL), status("rate_manual_1000", null))
         assertEquals(UsageStatus.RateLimit("0:00:01", RateAction.AUTO), status("rate_wait_1001", null))
+    }
+
+    @Test fun anotherChatsCooldownCannotTurnAnUnrelatedErrorIntoAProviderRefusal() {
+        val network = ChatMessage("row", "assistant", "", error = "offline")
+        val refused = network.copy(error = "quota", limitedRoute = "a")
+        val hold = MemberHealth.Cooling(Long.MAX_VALUE, providerDirected = false, quotaExhausted = true)
+        fun status(row: ChatMessage, route: String) = usageStatus(
+            false, null, null, hold, 1000, failedRequest = row.error != null,
+            resumable = true, providerLimited = row.hasProviderLimit(route),
+        )
+        assertNull(status(network, "a"))
+        assertNull(status(refused, "b"))
+        assertEquals(UsageStatus.Pause.QUOTA, status(refused, "a"))
+        assertEquals(UsageStatus.Pause.INTERRUPTED, status(refused.copy(error = null), "a"))
     }
 }
