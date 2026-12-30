@@ -93,6 +93,39 @@ class ChatExecutionMigrationInstrumentedTest {
         } finally { current.close(); context.deleteDatabase(name) }
     }
 
+    @Test fun clearingDraftOrDeletedSessionDoesNotCreateCoverage() = runBlocking {
+        val room = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+        try {
+            val dao = room.chatExecutionDao()
+            val execution = ChatExecutionRepository(dao)
+            room.chatDao().insertSession(ChatSessionEntity("deleted", null, "m", 1, 1))
+            execution.initializeSession("deleted")
+            room.chatDao().deleteSession("deleted")
+            for (id in listOf("__new__draft", "deleted")) {
+                execution.clearConversationContents(id)
+                assertNull(room.chatDao().getSession(id))
+                assertNull(dao.coverage(id))
+            }
+        } finally { room.close() }
+    }
+
+    @Test fun queuedInputLargerThanCursorWindowRoundTripsWithoutTruncation() = runBlocking {
+        val room = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+        try {
+            room.chatDao().insertSession(ChatSessionEntity("queue", null, "m", 1, 1))
+            val execution = ChatExecutionRepository(room.chatExecutionDao())
+            val json = JSONObject().put("text", "文🌿x".repeat(300_000)).put("attachments", JSONArray()).toString()
+            assertTrue(json.toByteArray(Charsets.UTF_8).size > 2 * 1024 * 1024)
+            val long = DurableQueuedInputEntity("queue", "first", json, 1)
+            val short = DurableQueuedInputEntity("queue", "second", "{}", 2)
+            execution.saveQueued(short)
+            execution.saveQueued(long)
+            assertEquals(listOf(long, short), execution.queued("queue"))
+            execution.deleteQueued("queue", listOf(long.id))
+            assertEquals(listOf(short), execution.queued("queue"))
+        } finally { room.close() }
+    }
+
     @Test fun newDatabaseAndPauseQueueResetValidateThroughGeneratedRoom() = runBlocking {
         val room = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
         try {

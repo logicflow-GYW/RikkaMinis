@@ -33,6 +33,26 @@ class ChatExecutionRepositoryTest {
         assertEquals(1L, repo.stats("fresh").recordedRounds)
     }
 
+    @Test fun `clearing an unsent draft creates no coverage`() = runBlocking {
+        val dao = FakeChatExecutionDao()
+        ChatExecutionRepository(dao).clearConversationContents("__new__draft")
+        assertNull(dao.coverage("__new__draft"))
+    }
+
+    @Test fun `queued payload chunks use SQLite code points and preserve FIFO`() = runBlocking {
+        val dao = FakeChatExecutionDao()
+        val repo = ChatExecutionRepository(dao)
+        val small = DurableQueuedInputEntity("s", "small", "{}", 2)
+        repo.saveQueued(small)
+        assertEquals(listOf(small), repo.queued("s"))
+        assertEquals(0, dao.additionalQueueReads)
+        val large = DurableQueuedInputEntity("s", "large", "文🌿".repeat(120_000), 1)
+        repo.saveQueued(large)
+        repo.saveQueued(large.copy(sessionId = "other", payloadJson = "unrelated"))
+        assertEquals(listOf(large, small), repo.queued("s"))
+        assertTrue(dao.additionalQueueReads > 0)
+    }
+
     @Test fun `whole clear resets ledger pause and durable FIFO but internal token ledger is outside repository`() = runBlocking {
         val repo = ChatExecutionRepository(FakeChatExecutionDao())
         repo.recordDispatch("s", "r", "a", "run", "m")
@@ -142,8 +162,24 @@ internal class FakeChatExecutionDao : ChatExecutionDao {
     }
     override suspend fun deleteDispatches(sessionId: String) { events.entries.removeAll { it.key.first == sessionId }; changed() }
     override suspend fun putQueued(input: DurableQueuedInputEntity) { inputs[input.sessionId to input.id] = input; changed() }
-    override suspend fun queued(sessionId: String) = inputs.values.filter { it.sessionId == sessionId }.sortedWith(compareBy({ it.createdAt }, { it.id }))
+    var additionalQueueReads = 0
+    private fun String.sqliteSubstring(start: Int, size: Int): String {
+        val total = codePointCount(0, length)
+        return substring(offsetByCodePoints(0, start - 1), offsetByCodePoints(0, minOf(total, start - 1 + size)))
+    }
+    override suspend fun queuedPrefixes(sessionId: String, size: Int) = inputs.values
+        .filter { it.sessionId == sessionId }
+        .sortedWith(compareBy({ it.createdAt }, { it.id }))
+        .map { it.copy(payloadJson = it.payloadJson.sqliteSubstring(1, size)) }
+    override suspend fun queuedPayloadChunk(sessionId: String, id: String, start: Int, size: Int): String {
+        additionalQueueReads++
+        return inputs.getValue(sessionId to id).payloadJson.sqliteSubstring(start, size)
+    }
     override suspend fun deleteQueued(sessionId: String, ids: List<String>) { ids.forEach { inputs.remove(sessionId to it) }; changed() }
+    // Fixtures represent persisted sessions through their execution rows.
+    override suspend fun sessionExists(sessionId: String) =
+        sessionId in coverageRows || sessionId in pauses ||
+            events.keys.any { it.first == sessionId } || inputs.keys.any { it.first == sessionId }
     override suspend fun deleteSessionMessages(sessionId: String) {}
     override suspend fun deleteSessionMarkers(sessionId: String) {}
     override suspend fun clearQueued(sessionId: String) { inputs.entries.removeAll { it.key.first == sessionId }; changed() }
