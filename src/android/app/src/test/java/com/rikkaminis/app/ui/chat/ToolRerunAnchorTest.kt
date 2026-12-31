@@ -1,10 +1,10 @@
 package com.rikkaminis.app.ui.chat
 
 import com.rikkaminis.app.data.db.MessageEntity
+import java.io.File
 import org.json.JSONArray
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertSame
 import org.junit.Test
 
 class ToolRerunAnchorTest {
@@ -50,18 +50,24 @@ class ToolRerunAnchorTest {
         assertNull(findToolRerunCut(rows, owners, blocks, 2))
     }
 
-    @Test fun shortcutNeverWalksPastAnAttachmentOnlyPromptQueuedInputOrAnotherAnswer() {
-        // Only size matters to userRowHasVisibleContent. No platform Uri needed.
-        val attachments = object : AbstractList<Nothing>() {
-            override val size = 1
-            override fun get(index: Int): Nothing = error("unexpected URI read")
-        }
-        val before = ChatMessage("old", "user", "earlier question")
-        val prompt = ChatMessage("new", "user", "", attachmentUris = attachments)
-        val answer = answer("a", tool("a:0"))
-        assertSame(prompt, precedingToolRerunUser(listOf(before, prompt, answer), 2))
-        assertNull(precedingToolRerunUser(listOf(before, prompt.copy(isQueued = true), answer), 2))
-        assertNull(precedingToolRerunUser(listOf(before, answer, answer), 2))
+    @Test fun firstToolAfterInterjectionKeepsThePreviousCallsHiddenResult() {
+        val prompt = row("prompt", """{"type":"text","value":"next"}""").copy(role = "user")
+        val result = row("result", """{"type":"toolResult","value":{"toolUseId":"same","name":"read","output":"done","success":true}}""")
+            .copy(role = "user")
+        val rows = listOf(row("older"), prompt, result, row("selected"))
+            .mapIndexed { i, row -> row.copy(sortOrder = i) }
+        fun transcript(input: List<MessageEntity>) = buildChatMessagesTranscript(parseRows(input), File("."))
+        val messages = transcript(rows)
+        assertEquals(listOf("older", "prompt", "selected"), messages.map { it.id })
+        val selected = messages.last()
+        val target = findToolRerunTarget(messages, selected.toolBlocks.single().uiKey)!!
+        assertEquals(ToolRerunTarget(2, 0), target)
+        val cut = findToolRerunCut(rows, selected.sourceDbIds.toSet(), selected.toolBlocks, target.blockIndex)!!
+        assertEquals(ToolRerunCut(rows.last(), 0), cut)
+        val before = transcript(rows.filter { it.sortOrder < cut.row.sortOrder })
+        assertEquals(listOf("older", "prompt"), before.map { it.id })
+        assertEquals(ToolBlockStatus.SUCCESS, before.first().toolBlocks.single().toolStatus)
+        assertEquals("done", before.first().toolBlocks.single().content)
     }
 
     @Test fun retainedResultsPreserveStoredOutputAndFlagsAndExcludeLaterCalls() {

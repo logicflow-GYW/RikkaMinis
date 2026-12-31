@@ -3547,10 +3547,9 @@ class ChatViewModel(
      * [blockId] is the selected call's UI key. A provider can reuse its
      * tool_use id, even in adjacent rows merged into a single UI bubble.
      *
-     * Degenerate case: when the target is the FIRST real block of its turn
-     * (nothing precedes it), this is equivalent to truncating at the preceding
-     * user message — delegate to [retryFromMessage] (the existing whole-turn
-     * path) and skip the sub-message DB rewrite.
+     * Even the first block must use its own DB anchor. A result for an
+     * earlier tool may be stored after an interjected prompt and hidden
+     * from the UI. Rewinding to that prompt would delete the result.
      *
      * Android rewrites the surviving assistant and tool results together via
      * [ChatRepository.trimToolTurn] and rebuilds agentHistory from the
@@ -3580,21 +3579,6 @@ class ChatViewModel(
         // [T-android-tool-autoscroll] Start-of-turn snap — see resume().
         _forceScrollToBottom.tryEmit(Unit)
         val targetToolUseId = targetBlock.id
-
-        // Degenerate: nothing of substance precedes the target in this turn —
-        // a block cut here is identical to truncating at the preceding user
-        // message, so reuse the existing whole-turn path. "Substance" = any
-        // earlier block that isn't an empty text block (mirrors iOS
-        // hasPrecedingContent).
-        val hasPrecedingContent = asstMsg.toolBlocks.take(blockIdx).any { blk ->
-            if (blk.isText) blk.content.isNotEmpty() else true
-        }
-        val userMsg = precedingToolRerunUser(messages, asstIdx)
-        if (!hasPrecedingContent && userMsg != null) {
-            Log.i(TAG, "rerunFromToolBlock degenerate → retryFromMessage(precedingUser) tuId=${targetToolUseId.take(12)}")
-            retryFromMessage(userMsg.id)
-            return true
-        }
 
         val sourceIds = asstMsg.sourceDbIds.ifEmpty {
             liveRowIdsSnapshot()[assistantMessageId].orEmpty()
@@ -3668,12 +3652,8 @@ class ChatViewModel(
                 }
 
                 if (keptArr.length() == 0) {
-                    // Nothing precedes the target in its DB row — trimming would
-                    // leave an empty assistant row. Drop the whole row instead
-                    // (keepCount = its sort_order). The UI degenerate guard
-                    // above normally catches this, but a merged-bubble layout
-                    // could route a first-in-row tool_use here; handle it so we
-                    // never persist a phantom empty assistant message.
+                    // Keep every preceding row, including hidden tool results.
+                    // Drop the target row instead of saving an empty assistant.
                     chatRepository.deleteMessagesAfter(sid, row.sortOrder)
                     Log.i(TAG, "rerunFromToolBlock cut at row start (empty trim) tuId=${targetToolUseId.take(12)} keepCount=${row.sortOrder} row=${row.id.take(8)}")
                 } else {

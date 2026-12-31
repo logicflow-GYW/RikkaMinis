@@ -22,14 +22,6 @@ internal fun findToolRerunTarget(messages: List<ChatMessage>, key: String): Tool
     return found
 }
 
-/** A whole-turn retry is equivalent only for the immediately preceding
- * question. Never walk past an attachment-only prompt or an earlier tool. */
-internal fun precedingToolRerunUser(messages: List<ChatMessage>, assistantIndex: Int): ChatMessage? =
-    messages.getOrNull(assistantIndex - 1)?.takeIf {
-        it.role == "user" && !it.isQueued &&
-            userRowHasVisibleContent(it.content, it.imageUris, it.attachmentUris)
-    }
-
 internal data class ToolRerunCut(val row: MessageEntity, val partIndex: Int)
 
 /** Resolve an occurrence within the selected bubble's own persisted rows.
