@@ -558,7 +558,7 @@ internal class AgentLoopEngine(
         // Token enforcement note: the engine never calls consumeEstimatedTokens
         // today, so maxEstimatedTokens is snapshot-only either way; it is still
         // carried here so the cap becomes active the moment enforcement lands.
-        val ceiling = AgentRunBudgetCeilings.lookup(host.activeSessionId)
+        val ceiling = dispatch?.ceilingFor(runId) ?: AgentRunBudgetCeilings.lookup(host.activeSessionId)
         val userDeadlineMs = runtimeLimits.runDeadlineMinutes() * 60L * 1000L
         val startedAtMs = host.budgetClockMs()
         val observeBudget = AgentExecutionBudget(
@@ -673,7 +673,8 @@ internal class AgentLoopEngine(
         var pendingToolTurn: CompletedToolTurnPersistence? = null
         var contextPause: ContextPauseDescriptor? = null
         var unknownToolOutcome = false
-        var retryLogicalRoundId: String? = null
+        // A budget pause can precede the first attempt of a resumed request.
+        var retryLogicalRoundId = host.pendingContextLogicalRoundId
         var retryRequestPreparer: ContextRequestPreparer? = null
         val correctedWindows = mutableMapOf<String, Int>().apply {
             host.pendingProviderWindow?.let { (scope, limit) -> put(scope, limit) }
@@ -755,8 +756,7 @@ internal class AgentLoopEngine(
 
             // The final request preparer below owns all history recovery.
             // Old usage is pressure evidence, never a send admission verdict.
-            val logicalRoundId = retryLogicalRoundId ?: if (turn == 0) host.pendingContextLogicalRoundId
-                ?: java.util.UUID.randomUUID().toString() else java.util.UUID.randomUUID().toString()
+            val logicalRoundId = retryLogicalRoundId ?: java.util.UUID.randomUUID().toString()
             val requestPreparer = retryRequestPreparer ?: ContextRequestPreparer(host)
             retryLogicalRoundId = null
             retryRequestPreparer = null
@@ -944,6 +944,7 @@ internal class AgentLoopEngine(
                     // path both call `turnTextSb.setLength(0)` before looping),
                     // so the buffer is empty here and the fold would be a no-op.
                     // Pinned by AgentLoopBudgetStopExitTest.
+                    retryLogicalRoundId = logicalRoundId
                     break@turnLoop
                 }
                 var priorCooldown = host.groupRouter.activeCooldown(routeEntryId)
@@ -1000,6 +1001,7 @@ internal class AgentLoopEngine(
                         // condition's state, and the labeled break leaves the
                         // loop either way) — the label is what stops the turn
                         // from running on to the success tail.
+                        retryLogicalRoundId = logicalRoundId
                         break@turnLoop
                     }
                     // T7-D: 旁路验证 —— ProviderAttemptStarted
@@ -1289,6 +1291,7 @@ internal class AgentLoopEngine(
                             loopState.allToolBlocks.add(AssistantBlock(
                                 id = toolUseId,
                                 kind = "tool_use",
+                                toolUiKey = "live:${loopState.assistantId}:$toolUseId",
                                 toolName = chunk.name,
                                 toolStatus = ToolBlockStatus.STREAMING,
                                 toolTitle = friendlyToolTitle(chunk.name),
@@ -2169,18 +2172,25 @@ internal class AgentLoopEngine(
                         // request before releasing the session slot. Never
                         // resubmit a partial stream or assume a quota reset.
                         if (limited != null) {
+                            val now = System.currentTimeMillis()
                             val until = host.groupRouter.activeCooldown(routeEntryId)?.autoResumeDeadline(
-                                nowMs = System.currentTimeMillis(),
+                                nowMs = now,
                                 emptyAttempt = !hasToolActivity && turnTextSb.isEmpty() &&
                                     turnThinking.isEmpty() && turnReasoningBlob.isNullOrEmpty() &&
                                     loopState.allToolBlocks.size == turnStartBlockIndex &&
                                     workerFailure?.hadChunks != true,
                             )
-                            if (until != null) {
+                            // A shared cooldown can reject this request before
+                            // onContextRequestReady consumes the saved send.
+                            // Keep it resumable. For local backoff or quota the
+                            // selected route's live cooldown gates a manual tap,
+                            // so a model switch need not wait on the old route.
+                            if (until != null || priorCooldown != null) {
                                 discardTranscriptCommit(loopState, attemptCommitHandle)
                                 val scope = loopState.currentProvider.contextWindowScope()
+                                val manual = until == null || unknownToolOutcome || ceiling != null
                                 contextPause = ContextPauseDescriptor(
-                                    (if (unknownToolOutcome) RATE_MANUAL else RATE_WAIT) + until,
+                                    (if (manual) RATE_MANUAL else RATE_WAIT) + (until ?: now),
                                     runId, logicalRoundId, scope,
                                     loopState.currentProvider.model.id, preflightEstimate,
                                     host.effectiveContextWindowTokens() ?: 0, MIN_MAX_TOKENS_CONST,
@@ -4680,7 +4690,9 @@ internal class AgentLoopEngine(
                 contextPause = ContextPauseDescriptor(
                     reason = RUN_BUDGET + reason,
                     runId = runId,
-                    logicalRoundId = java.util.UUID.randomUUID().toString(),
+                    // A retry still owes the same response. After completed
+                    // tool results or visible continuations a new round begins.
+                    logicalRoundId = retryLogicalRoundId ?: java.util.UUID.randomUUID().toString(),
                     providerScope = scope,
                     modelId = loopState.currentProvider.model.id,
                     inputTokens = loopState.lastContextTokens.toLong(),

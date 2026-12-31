@@ -34,8 +34,8 @@ private fun mergeAssistantRows(messages: List<ChatMessage>, start: Int, end: Int
         sources.addAll(row.sourceDbIds)
         for (block in row.toolBlocks) {
             // Both the value and its position come from the LAST occurrence.
-            blocks.remove(block.id)
-            blocks[block.id] = block
+            blocks.remove(block.uiKey)
+            blocks[block.uiKey] = block
         }
         if (row.error != null) error = row.error
     }

@@ -14,6 +14,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.rikkaminis.app.R
 import com.rikkaminis.app.logging.AppLogger
+import com.rikkaminis.app.offload.AgentNotificationKey
 import com.rikkaminis.app.offload.MinisNotificationListenerService
 import com.rikkaminis.app.offload.OffloadPermissionManager
 import com.rikkaminis.app.offload.ScheduledNotificationReceiver
@@ -233,7 +234,7 @@ class NotificationOffloadHandler(private val context: Context) : NativeOffloadHa
         // schedules with trigger=nil deliver immediately, which is what
         // our pre-T58 `send` already does).
         val id = UUID.randomUUID().toString()
-        val notifId = id.hashCode() and 0x7FFFFFFF
+        val key = AgentNotificationKey(id)
         val n = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_rikka)
             .setContentTitle(title)
@@ -245,9 +246,9 @@ class NotificationOffloadHandler(private val context: Context) : NativeOffloadHa
             // shape was the one users hit. The deferred path (posted by
             // ScheduledNotificationReceiver) has always set one; both now go
             // through the same helper so they cannot drift apart again.
-            .setContentIntent(ScheduledNotificationReceiver.contentIntentFor(context, notifId))
+            .setContentIntent(ScheduledNotificationReceiver.contentIntentFor(context, key.number))
             .build()
-        nm.notify(notifId, n)
+        key.post(context, nm, n)
         // The system fans the post to bound listeners on its own thread, so
         // an immediate follow-up `list` may miss this notification. Block
         // until our listener observes it (best-effort: 2s, only when the
@@ -255,9 +256,9 @@ class NotificationOffloadHandler(private val context: Context) : NativeOffloadHa
         if (MinisNotificationListenerService.isEnabled(context) &&
             MinisNotificationListenerService.isConnected()
         ) {
-            val seen = MinisNotificationListenerService.awaitPosted(context.packageName, notifId)
+            val seen = MinisNotificationListenerService.awaitPosted(context.packageName, key.number, tag = key.tag)
             if (!seen) {
-                AppLogger.warning(TAG, "listener did not observe posted id=$notifId within timeout — list may not see it immediately")
+                AppLogger.warning(TAG, "listener did not observe posted id=${key.number} within timeout — list may not see it immediately")
             }
         }
         AppLogger.info(TAG, "send (immediate): id=$id title='$title'")
@@ -336,8 +337,8 @@ class NotificationOffloadHandler(private val context: Context) : NativeOffloadHa
      * Cancel pending (scheduled-but-not-yet-fired) notifications. Mirrors
      * apple-notification cancel: --id removes one, --all removes all.
      * If the id matches an already-delivered notification (very common —
-     * the model can't tell pending vs delivered), fall through to nm.cancel
-     * on the integer hash so the user-visible notification disappears too.
+     * the model can't tell pending vs delivered), clear the delivered
+     * post under the same scheduler lock.
      */
     private fun handleCancel(args: OffloadArgs): NativeOffloadResult {
         if (args.hasFlag("all")) {
@@ -349,7 +350,7 @@ class NotificationOffloadHandler(private val context: Context) : NativeOffloadHa
         val id = args.get("id")
             ?: return NativeOffloadResult(2, "android-notification cancel: --id <id> or --all is required\n")
 
-        val wasPending = scheduler.cancel(id) { nm.cancel(id.hashCode() and 0x7fffffff) }
+        val wasPending = scheduler.cancel(id) { AgentNotificationKey(id).cancel(nm) }
 
         AppLogger.info(TAG, "cancel: id=$id pending=$wasPending")
         val data = JSONObject().put("cancelled", id).put("was_pending", wasPending)
@@ -378,10 +379,13 @@ class NotificationOffloadHandler(private val context: Context) : NativeOffloadHa
      * channel_importance, schedule_exact_allowed, listener_access.
      */
     private fun handleSettings(args: OffloadArgs): NativeOffloadResult {
-        val canPost = NotificationManagerCompat.from(context).areNotificationsEnabled()
+        val appEnabled = NotificationManagerCompat.from(context).areNotificationsEnabled()
+        val channel = nm.getNotificationChannel(CHANNEL_ID)
+        val channelEnabled = AgentNotificationKey.channelEnabled(channel?.importance)
+        val canPost = appEnabled && channelEnabled
         // No iOS-style "ephemeral / provisional" on Android — collapse to
         // authorized vs denied, matching what users see in settings.
-        val authStatus = if (canPost) "authorized" else "denied"
+        val authStatus = if (appEnabled) "authorized" else "denied"
         val data = JSONObject()
             .put("authorization_status", authStatus)
             .put("can_post", canPost)
@@ -391,13 +395,9 @@ class NotificationOffloadHandler(private val context: Context) : NativeOffloadHa
             .put("lock_screen_enabled", canPost)
             .put("notification_center_enabled", canPost)
             .put("critical_alert_enabled", false)
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = nm.getNotificationChannel(CHANNEL_ID)
-            data.put("channel_id", CHANNEL_ID)
-            data.put("channel_importance", channel?.importance ?: -1)
-            data.put("channel_enabled", channel != null && channel.importance != NotificationManager.IMPORTANCE_NONE)
-        }
+            .put("channel_id", CHANNEL_ID)
+            .put("channel_importance", channel?.importance ?: -1)
+            .put("channel_enabled", channelEnabled)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
             val canSchedule = try { am?.canScheduleExactAlarms() == true } catch (_: Throwable) { false }

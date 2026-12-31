@@ -114,6 +114,7 @@ class SubagentSkillTest {
             timeoutSeconds = 42, dispatchId = "d2",
         )
         assertFalse("a timeout must never read as an answer", r.success)
+        assertTrue("a wait timeout must reach the tool status and retry policy", r.timedOut)
         assertTrue(r.output.contains("42s"))
         assertTrue(r.output.contains("minis-sessions-cli messages --id s2"))
         assertTrue(r.output.contains("minis-sessions-cli status --id d2"))
@@ -127,6 +128,7 @@ class SubagentSkillTest {
             status = "Paused", text = "image_budget", sessionId = "s-paused", timedOut = false,
         )
         assertFalse("paused work is not a completed answer", r.success)
+        assertFalse(r.timedOut)
         assertTrue(r.output.contains("progress is saved"))
         assertTrue(r.output.contains("status=Paused"))
         assertTrue(r.output.contains("pauseReason=image_budget"))
@@ -168,6 +170,7 @@ class SubagentSkillTest {
             status = "Error", text = "provider disabled", sessionId = "s3", timedOut = false,
         )
         assertFalse(r.success)
+        assertFalse(r.timedOut)
         assertTrue(r.output.contains("status=Error"))
         assertTrue(r.output.contains("provider disabled"))
     }

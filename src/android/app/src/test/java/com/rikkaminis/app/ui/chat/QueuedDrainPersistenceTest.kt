@@ -77,6 +77,23 @@ class QueuedDrainPersistenceTest {
     // ── the appended entity is bound ───────────────────────────────────────
 
     @Test
+    fun `even a first tool must use its own row instead of rewinding to a visible prompt`() {
+        val body = slice(viewModelFile, "fun rerunFromToolBlock(", "fun retryFromMessage(")
+        assertFalse(body.contains("retryFromMessage("))
+        val anchor = body.indexOf("findToolRerunCut(")
+        assertTrue(anchor >= 0 && body.indexOf("deleteMessagesAfter(sid, row.sortOrder)") > anchor)
+    }
+
+    @Test
+    fun `mid-loop injection binds persisted answers to the new placeholder before publication`() {
+        val body = injectBody()
+        val placeholder = body.indexOf("val nextAssistantMsg = ChatMessage(")
+        val binding = body.indexOf("persistingBubbleId = newAssistantId")
+        val publish = body.indexOf("_messages.value = _messages.value + queuedUserMsg + nextAssistantMsg")
+        assertTrue(placeholder >= 0 && binding > placeholder && publish > binding)
+    }
+
+    @Test
     fun `the appended user entity is bound to a val`() {
         val body = drainBody()
         assertTrue(

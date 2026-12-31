@@ -44,6 +44,8 @@
     <string name="overlay_completion_failed">执行失败</string>
     <string name="overlay_completion_cancelled">已取消</string>
     <!-- [T-dedup-neutral-status] same-turn deduplicated tool pill content -->
+    <string name="tool_result_unknown">结果未知</string>
+    <string name="tool_in_progress">执行中</string>
     <string name="tool_dedup_skipped">已跳过 — 相同调用已执行过</string>
     <string name="overlay_completion_timeout">已超时</string>
     <string name="bg_service_notification_title">RikkaMinis Agent 运行中</string>
@@ -1099,11 +1101,9 @@
     <string name="thinking_level_auto">自动</string>
     <string name="thinking_level_sheet_title">思考强度</string>
     <string name="model_picker_title">选择模型</string>
-    <string name="model_picker_done">完成</string>
     <string name="model_picker_search_placeholder">搜索模型</string>
     <string name="model_picker_search_clear">清除</string>
     <string name="model_picker_groups_section">模型分组</string>
-    <string name="model_picker_groups_edit">编辑</string>
     <string name="model_picker_groups_footer">将本会话绑定到分组以实现自动回退或负载均衡。</string>
     <string name="model_picker_all_providers">全部提供商</string>
     <string name="model_picker_default_badge">默认</string>

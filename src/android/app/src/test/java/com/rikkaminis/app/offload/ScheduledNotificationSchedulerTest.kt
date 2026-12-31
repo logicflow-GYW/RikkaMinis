@@ -1,6 +1,8 @@
 package com.rikkaminis.app.offload
 
+import android.app.NotificationManager
 import android.content.SharedPreferences
+import com.rikkaminis.app.sandbox.offload.NotificationOffloadHandler
 import com.rikkaminis.app.util.InMemorySharedPreferences
 import java.util.concurrent.Callable
 import java.util.concurrent.CountDownLatch
@@ -169,6 +171,65 @@ class ScheduledNotificationSchedulerTest {
             assertEquals("awaiting_delivery", pending.getJSONObject(0).getString("status"))
         }
         assertNotNull(Fixture(fixture.disk).store.get("n"))
+    }
+
+    @Test fun collidingAppointmentIdsCanBothBeDeliveredAndIndividuallyCancelled() {
+        val fixture = Fixture()
+        val visible = mutableSetOf<Pair<String, Int>>()
+        fun identity(id: String) = AgentNotificationKey(id).let { it.tag to it.number }
+        assertEquals(identity("Aa").second, identity("BB").second)
+        fixture.scheduler.schedule(entry("Aa"))
+        fixture.scheduler.schedule(entry("BB"))
+        fixture.now = 300
+        for (id in listOf("Aa", "BB")) {
+            assertTrue(fixture.scheduler.deliver(id, fixture.token(id)) {
+                visible.add(identity(it.getString("id")))
+            })
+        }
+        assertEquals(2, visible.size)
+        fixture.scheduler.cancel("Aa") { visible.remove(identity("Aa")) }
+        assertEquals(setOf(identity("BB")), visible)
+    }
+
+    @Test fun legacyCancellationMatchesOnlyUntaggedPostsOnTheAgentChannel() {
+        val key = AgentNotificationKey("Aa")
+        val channel = NotificationOffloadHandler.CHANNEL_ID
+        val legacy = "Aa".hashCode() and 0x7fffffff
+        assertTrue(key.isLegacyPost(null, legacy, channel))
+        assertFalse(key.isLegacyPost(null, legacy, "storage"))
+        assertFalse(key.isLegacyPost(null, legacy + 1, channel))
+        assertFalse(key.isLegacyPost(AgentNotificationKey("BB").tag, legacy, channel))
+    }
+
+    @Test fun disabledAppOrChannelRetainsAnExplicitFailedDeliveryUntilRearmed() {
+        for ((enabled, importance) in listOf(
+            false to NotificationManager.IMPORTANCE_DEFAULT,
+            true to NotificationManager.IMPORTANCE_NONE,
+            true to null,
+        )) {
+            val fixture = Fixture()
+            fixture.scheduler.schedule(entry())
+            fixture.now = 300
+            try {
+                fixture.scheduler.deliver("n", fixture.token()) {
+                    AgentNotificationKey.checkPostAllowed(enabled, importance)
+                    fail("A blocked post must not be attempted")
+                }
+                fail("blocked delivery must not count as successful")
+            } catch (_: SecurityException) { }
+            assertEquals(listOf("register:n"), fixture.alarms.calls)
+            val reboot = Fixture(fixture.disk)
+            reboot.now = 300
+            val failed = reboot.scheduler.pending().getJSONObject(0)
+            assertEquals("delivery_failed", failed.getString("status"))
+            assertEquals("notification_denied", failed.getString("delivery_error"))
+            reboot.scheduler.restore()
+            assertEquals("awaiting_delivery", reboot.scheduler.pending().getJSONObject(0).getString("status"))
+            assertTrue(reboot.scheduler.deliver("n", reboot.token()) {
+                AgentNotificationKey.checkPostAllowed(true, NotificationManager.IMPORTANCE_LOW)
+            })
+            assertEquals(0, reboot.scheduler.pending().length())
+        }
     }
 
     @Test fun deniedPostRetainsLedgerForRecovery() {

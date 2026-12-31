@@ -29,6 +29,7 @@ sealed interface ParsedPart {
         val description: String,
         val pageURL: String?,
         val imageFilePath: String?,
+        val timedOut: Boolean = false,
     ) : ParsedPart
     data class ToolResult(
         val toolUseId: String,
@@ -94,6 +95,7 @@ fun tryParsePartsJson(partsJson: String): List<ParsedPart>? {
                         description = v.optString("description", ""),
                         pageURL = v.optString("pageURL", "").ifEmpty { null },
                         imageFilePath = v.optString("imageFilePath", "").ifEmpty { null },
+                        timedOut = v.optBoolean("timedOut", false),
                     )
                 }
                 "toolResult" -> {

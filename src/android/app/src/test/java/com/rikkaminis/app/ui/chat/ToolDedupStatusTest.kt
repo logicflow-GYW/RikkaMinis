@@ -53,17 +53,8 @@ class ToolDedupStatusTest {
 
     // ── DB reload status restoration ─────────────────────────────────────
 
-    private fun restoreStatus(resultSuccess: Boolean, resultOutput: String?): ToolBlockStatus {
-        // Mirrors buildChatMessages' toolStatus restoration when-branches.
-        val CANCELLED_MARKER = "[CANCELLED"
-        return when {
-            resultOutput == null -> ToolBlockStatus.SUCCESS
-            !resultSuccess && (resultOutput.startsWith(CANCELLED_MARKER)) -> ToolBlockStatus.CANCELLED
-            resultSuccess && resultOutput.startsWith("Deduplicated:") -> ToolBlockStatus.DEDUPLICATED
-            resultSuccess -> ToolBlockStatus.SUCCESS
-            else -> ToolBlockStatus.FAILED
-        }
-    }
+    private fun restoreStatus(resultSuccess: Boolean, resultOutput: String?) =
+        restoredToolStatus(resultOutput?.let { ParsedPart.ToolResult("id", "shell_execute", it, resultSuccess) })
 
     @Test fun `reload restores deduplicated from the synthetic success result`() {
         // The dedup drop persists isError=false + "Deduplicated: …" content.
@@ -76,9 +67,9 @@ class ToolDedupStatusTest {
 
     @Test fun `reload keeps plain success and cancelled and failed intact`() {
         assertEquals(ToolBlockStatus.SUCCESS, restoreStatus(true, "ok"))
-        assertEquals(ToolBlockStatus.CANCELLED, restoreStatus(false, "[CANCELLED by user"))
+        assertEquals(ToolBlockStatus.CANCELLED, restoreStatus(false, LEGACY_CANCELLED_MARKER))
         assertEquals(ToolBlockStatus.FAILED, restoreStatus(false, "boom"))
-        assertEquals(ToolBlockStatus.SUCCESS, restoreStatus(true, null))
+        assertEquals(null, restoreStatus(true, null))
     }
 
     // ── export label ─────────────────────────────────────────────────────

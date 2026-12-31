@@ -193,7 +193,11 @@ data class AssistantBlock(
     val browserURL: String? = null,
     /** Local file path to screenshot JPEG (mirrors iOS AssistantBlock.imageFilePath). */
     val imageFilePath: String? = null,
+    // Provider ids can be reused in later requests. Only the UI needs an
+    // occurrence key. Execution, persistence and clipboard keep the raw id.
+    val toolUiKey: String? = null,
 ) {
+    val uiKey: String get() = toolUiKey ?: id
     val isText: Boolean get() = kind == "text"
 }
 

@@ -1,5 +1,6 @@
 package com.rikkaminis.app.ui.chat
 
+import com.rikkaminis.app.agent.runtime.AgentRunBudgetCeilings
 import com.rikkaminis.app.data.model.FallbackExhaustedError
 import com.rikkaminis.app.data.model.LLMError
 import com.rikkaminis.app.data.model.LLMModel
@@ -15,6 +16,7 @@ import java.nio.file.Files
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.*
+import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -72,6 +74,41 @@ class ProviderWaitTest {
         assertNotNull(h.groupRouter.activeCooldown("first"))
         assertEquals(2, h.streamRequests.size)
         assertEquals(1, h.modelDispatches.map { it.roundId }.distinct().size)
+    }
+
+    @Test fun sharedLocalRefusalPreservesPendingAndResumedRequestsForManualRetry() = runTest(dispatcher) {
+        for (quota in listOf(false, true)) for (resuming in listOf(false, true)) {
+            val h = FakeAgentLoopHost()
+            h.pendingContextLogicalRoundId = "original"
+            h.resumingPausedRun = resuming
+            h.groupRouter.recordResult("first", RouteOutcome.RateLimited(null, quota))
+            val cooldown = h.groupRouter.activeCooldown("first")
+            val pause = (run(h) as AgentLoopRunResult.ContextPaused).descriptor
+            assertEquals("original", pause.logicalRoundId)
+            assertTrue(pause.reason.startsWith(RATE_MANUAL))
+            assertTrue(pause.reason.canResumePause(System.currentTimeMillis()) { false })
+            assertEquals(cooldown, h.groupRouter.activeCooldown("first"))
+            assertTrue(h.modelDispatches.isEmpty())
+            assertTrue(h.streamRequests.isEmpty())
+            assertFalse("onContextRequestReady" in h.calls)
+        }
+    }
+
+    @Test fun deletingAScheduleWhileQueuedDoesNotAuthorizeAnAutomaticRetry() = runTest(dispatcher) {
+        val h = FakeAgentLoopHost()
+        val dispatch = BackgroundDispatch("scheduled") {}
+        val ceiling = AgentRunBudgetCeilings.Ceiling(60_000L, 2, Long.MAX_VALUE)
+        AgentRunBudgetCeilings.register(h.activeSessionId, ceiling)
+        try {
+            dispatch.captureScheduledCeiling(h.activeSessionId)
+        } finally {
+            AgentRunBudgetCeilings.clear(h.activeSessionId)
+        }
+        h.scripts.add(TurnScript(throwBefore = frame(LLMError.RateLimited(120_000))))
+        val paused = withContext(dispatch) { run(h) } as AgentLoopRunResult.ContextPaused
+        assertEquals(ceiling, dispatch.ceilingFor(paused.descriptor.runId))
+        assertNull(dispatch.ceilingFor("later-foreground-run"))
+        assertEquals(RATE_MANUAL + h.groupRouter.activeCooldown("first")!!.untilMs, paused.descriptor.reason)
     }
 
     @Test fun fallbackCarriesOnlyTheLastMembersProviderRefusalToTheUsageSheet() = runTest(dispatcher) {

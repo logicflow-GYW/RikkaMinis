@@ -812,7 +812,6 @@
     <string name="thinking_level_max">Maximal</string>
     <string name="thinking_level_auto">Automatisch</string>
     <string name="model_picker_title">Modell wählen</string>
-    <string name="model_picker_done">Fertig</string>
     <string name="model_picker_search_placeholder">Modelle suchen</string>
     <string name="model_picker_search_clear">Löschen</string>
     <string name="model_picker_groups_section">Modellgruppen</string>
@@ -859,6 +858,8 @@
     <string name="overlay_completion_failed">Fehlgeschlagen</string>
     <string name="overlay_completion_cancelled">Abgebrochen</string>
     <!-- [T-dedup-neutral-status] same-turn deduplicated tool pill content -->
+    <string name="tool_result_unknown">Ergebnis unbekannt</string>
+    <string name="tool_in_progress">In Bearbeitung</string>
     <string name="tool_dedup_skipped">Übersprungen — identischer Aufruf lief bereits</string>
     <string name="overlay_completion_timeout">Zeitüberschreitung</string>
     <string name="image_action_copy">Kopieren</string>
@@ -1434,7 +1435,6 @@
     <string name="thinking_level_xhigh">XHigh</string>
     <string name="thinking_level_ultra">Ultra</string>
     <string name="thinking_level_sheet_title">Denkintensität</string>
-    <string name="model_picker_groups_edit">Bearbeiten</string>
     <string name="model_picker_modality_image">Bild</string>
     <string name="model_picker_modality_audio">Audio</string>
     <string name="model_picker_modality_video">Video</string>

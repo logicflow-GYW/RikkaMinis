@@ -43,6 +43,8 @@
     <string name="overlay_completion_failed">Не удалось</string>
     <string name="overlay_completion_cancelled">Отменено</string>
     <!-- [T-dedup-neutral-status] same-turn deduplicated tool pill content -->
+    <string name="tool_result_unknown">Результат неизвестен</string>
+    <string name="tool_in_progress">Выполняется</string>
     <string name="tool_dedup_skipped">Пропущено — идентичный вызов уже выполнен</string>
     <string name="overlay_completion_timeout">Время истекло</string>
     <string name="bg_service_notification_title">Агент RikkaMinis активен</string>
@@ -913,7 +915,6 @@
     <string name="thinking_level_max">Максимум</string>
     <string name="thinking_level_auto">Авто</string>
     <string name="model_picker_title">Выбор модели</string>
-    <string name="model_picker_done">Готово</string>
     <string name="model_picker_search_placeholder">Поиск моделей</string>
     <string name="model_picker_search_clear">Очистить</string>
     <string name="model_picker_groups_section">Группы моделей</string>
@@ -1452,7 +1453,6 @@
     <string name="thinking_level_xhigh">Сверхвысокий</string>
     <string name="thinking_level_ultra">Ультра</string>
     <string name="thinking_level_sheet_title">Интенсивность мышления</string>
-    <string name="model_picker_groups_edit">Изменить</string>
     <string name="system_permissions_a11y_oem_header">Служба постоянно завершается?</string>
     <string name="system_permissions_a11y_oem_footer">%1$s может показывать \"служба не работает\" и останавливать службу специальных возможностей в фоне. Добавьте в белый список автозапуска и снимите ограничение по батарее, чтобы она оставалась подключенной.</string>
     <string name="system_permissions_a11y_oem_autostart">Добавить в белый список автозапуска</string>

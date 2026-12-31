@@ -36,9 +36,9 @@ class MinisNotificationListenerService : NotificationListenerService() {
         // The system fans posts to bound listeners on its own thread, so a
         // notification we just sent via `NotificationManager.notify` won't
         // appear in `getActiveNotifications()` synchronously. `handleSend`
-        // registers a latch keyed by (package, id) here so it can block
+        // registers a latch keyed by (package, id, tag) here so it can block
         // until the listener has actually observed its own post.
-        val key = postKey(sbn.packageName, sbn.id)
+        val key = PostKey(sbn.packageName, sbn.id, sbn.tag)
         // [fix/audit0917-b8] Signal, don't evict: the holder is removed by the
         // last waiter leaving (see awaitPosted). Evicting here used to drop a
         // latch that a *second* concurrent waiter was still blocked on, so a
@@ -55,7 +55,7 @@ class MinisNotificationListenerService : NotificationListenerService() {
         @Volatile private var connected: Boolean = false
         @Volatile private var instance: MinisNotificationListenerService? = null
 
-        /** Latches awaiting a specific (package, id) post.
+        /** Latches awaiting a specific (package, id, tag) post.
          *  [fix/audit0917-b8] Value is a holder with a waiter count so
          *  concurrent waiters for the same key share one latch and only the
          *  last one leaving removes the entry — the old code removed on post
@@ -64,21 +64,21 @@ class MinisNotificationListenerService : NotificationListenerService() {
             val waiters = java.util.concurrent.atomic.AtomicInteger(0)
         }
 
-        private val postedLatches = ConcurrentHashMap<String, PostWaiter>()
+        private val postedLatches = ConcurrentHashMap<PostKey, PostWaiter>()
 
-        private fun postKey(pkg: String, id: Int): String = "$pkg#$id"
+        private data class PostKey(val pkg: String, val id: Int, val tag: String?)
 
         /** True once the system has bound our listener (implies access granted). */
         fun isConnected(): Boolean = connected
 
         /**
          * Block (up to [timeoutMs]) until [onNotificationPosted] fires for
-         * `(pkg, id)`. Returns true if observed, false on timeout. If the
+         * `(pkg, id, tag)`. Returns true if observed, false on timeout. If the
          * post has *already* arrived (visible in `activeNotifications`),
          * returns true immediately. Used by `android-notification send` so
          * a follow-up `list` always sees the freshly-posted notification.
          */
-        fun awaitPosted(pkg: String, id: Int, timeoutMs: Long = 2_000L): Boolean {
+        fun awaitPosted(pkg: String, id: Int, timeoutMs: Long = 2_000L, tag: String? = null): Boolean {
             val svc = instance ?: run {
                 AppLogger.warning(TAG, "awaitPosted($pkg#$id) called but listener not connected")
                 return false
@@ -86,16 +86,16 @@ class MinisNotificationListenerService : NotificationListenerService() {
             // Already there? `activeNotifications` is a snapshot of what the
             // system has fanned out to us, so a hit here means the post has
             // already propagated and no waiting is needed.
-            if (hasPosted(svc, pkg, id)) return true
-            val key = postKey(pkg, id)
+            if (hasPosted(svc, pkg, id, tag)) return true
+            val key = PostKey(pkg, id, tag)
             val waiter = postedLatches.computeIfAbsent(key) { PostWaiter(CountDownLatch(1)) }
             waiter.waiters.incrementAndGet()
             try {
                 // Re-check after registering the latch — closes the race where
                 // the post lands between our snapshot read and the insertion.
-                if (hasPosted(svc, pkg, id)) return true
+                if (hasPosted(svc, pkg, id, tag)) return true
                 val ok = waiter.latch.await(timeoutMs, TimeUnit.MILLISECONDS)
-                if (!ok) AppLogger.warning(TAG, "awaitPosted($key) timed out after ${timeoutMs}ms")
+                if (!ok) AppLogger.warning(TAG, "awaitPosted($pkg#$id) timed out after ${timeoutMs}ms")
                 return ok
             } finally {
                 // Only the last waiter leaving retires the entry; an already
@@ -113,8 +113,9 @@ class MinisNotificationListenerService : NotificationListenerService() {
             svc: MinisNotificationListenerService,
             pkg: String,
             id: Int,
+            tag: String?,
         ): Boolean = try {
-            svc.activeNotifications.any { it.packageName == pkg && it.id == id }
+            svc.activeNotifications.any { it.packageName == pkg && it.id == id && it.tag == tag }
         } catch (_: SecurityException) {
             // Listener bound but not yet authorized — fall through to wait.
             false

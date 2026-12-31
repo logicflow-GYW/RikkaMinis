@@ -139,7 +139,7 @@ class RenderUnitWiringTest {
         assertTrue(floating.contains("text = boundedDisplayLabel(\"${'$'} ${'$'}command\")"))
         assertTrue(floating.contains("boundedDisplayTail(block.content, 12)"))
         assertFalse(floating.contains("block.content.lines().takeLast(12)"))
-        val browser = detail.substringAfter("stableKey = \"tooldetail:${'$'}{block.id}\"", "")
+        val browser = detail.substringAfter("stableKey = \"tooldetail:${'$'}{block.uiKey}\"", "")
         before(browser, "if (needsBoundedTextReader(block.content))", "Text(text = block.content")
         assertTrue(browser.contains("BoundedTextReader(block.content, bodyModifier, style)"))
         val compact = source("chat/ChatMiscViews.kt").substringAfter("private fun CompactSummarySheet(", "")
@@ -149,7 +149,7 @@ class RenderUnitWiringTest {
     }
     @Test fun expandedBrowserKeepsSameMonospaceStyleAsItsRegularBody() {
         val detail = source("chat/ChatToolDetailUI.kt")
-        val key = "stableKey = \"tooldetail:${'$'}{block.id}\""
+        val key = "stableKey = \"tooldetail:${'$'}{block.uiKey}\""
         val style = detail.substringBefore(key).substringAfterLast("val style = androidx.compose.ui.text.TextStyle(")
         val body = between(detail, key, "Text(text = block.content, modifier = bodyModifier, style = style)")
         assertTrue(style.contains("fontSize = 13.sp, fontFamily = FontFamily.Monospace"))

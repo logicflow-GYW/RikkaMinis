@@ -207,10 +207,6 @@ fun ChatScreen(
     onBrowseChatFiles: () -> Unit = {},
     /** T150: open FilePreviewScreen for a non-image attachment in a user bubble. */
     onPreviewAttachment: (com.rikkaminis.app.ui.sandbox.FileItem) -> Unit = {},
-    /** [T-android-modelpicker-group-edit] Navigate to the Model Groups
-     *  management screen — wired to the "Edit" button on the model picker's
-     *  Model Groups section header. */
-    onModelGroupsClick: () -> Unit = {},
     /** Open another conversation from the chat-history drawer. The caller
      *  navigates to that chat (same funnel as the session list's onSessionClick). */
     onOpenSession: (String) -> Unit = {},
@@ -3595,7 +3591,7 @@ fun ChatScreen(
                 LaunchedEffect(pendingFocusId, flatItems, window) {
                     val requestedId = pendingFocusId ?: return@LaunchedEffect
                     if (flatItems.isEmpty() || messages.isEmpty()) return@LaunchedEffect
-                    val target = focusBubbleId(requestedId, viewModel.liveRowIdsSnapshot())
+                    val target = focusBubbleId(requestedId, viewModel.liveRowIdsSnapshot(), viewModel.messages.value)
                     val idx = focusRowIndex(flatItems, target)
                     if (idx < 0 || focusTailSize(messages, target) == null) {
                         if (viewModel.ensureFocusInWindow(target)) return@LaunchedEffect
@@ -3734,7 +3730,7 @@ fun ChatScreen(
                             safeBottomScrollIndex(listState.layoutInfo.totalItemsCount)?.let { idx ->
                                 coroutineScope.launch { tracedScrollToItem("RERUN-FROM-AGG-TOOL", idx, 0) }
                             }
-                            safeMutate { viewModel.rerunFromToolBlock(message.id, block.id) }
+                            safeMutate { viewModel.rerunFromToolBlock(message.id, block.uiKey) }
                         }) else null,
                         onCopyDetails = {
                             val text = formatToolDetailsForClipboard(block)
@@ -4454,7 +4450,7 @@ fun ChatScreen(
                     }
                 }
 
-                val hasSelectedTool = selectedToolDetailId != null && detailTools.any { it.id == selectedToolDetailId }
+                val hasSelectedTool = selectedToolDetailId != null && detailTools.any { it.uiKey == selectedToolDetailId }
                 LaunchedEffect(selectedToolDetailId, hasSelectedTool) {
                     if (selectedToolDetailId != null && !hasSelectedTool) viewModel.closeToolDetail()
                 }
@@ -5048,13 +5044,6 @@ fun ChatScreen(
                 }
             },
             onDismiss = { showModelPicker = false },
-            // [T-android-modelpicker-group-edit] Close the picker first, then
-            // navigate — pushing the management screen on top of an open bottom
-            // sheet leaves the sheet lingering behind it on back.
-            onEditGroups = {
-                showModelPicker = false
-                onModelGroupsClick()
-            },
         )
 
         pendingNonTextSelection?.let { pending ->

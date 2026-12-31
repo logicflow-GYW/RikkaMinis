@@ -526,6 +526,9 @@ internal suspend fun ChatViewModel.injectQueuedPromptsAsNewTurn(
             // turn, so it must match what the request actually carried.
             thinkingLevel = effectiveThinkingLevel,
         )
+        // This placeholder bypasses addAssistantPlaceholder. Subsequent
+        // persisted rows must resolve to the queued reply's own bubble.
+        persistingBubbleId = newAssistantId
         _messages.value = _messages.value + queuedUserMsg + nextAssistantMsg
         // Note: ChatScreen's `lastUserAppendMs` (the trailing-row
         // ScrollPin send-grace window) is updated reactively by

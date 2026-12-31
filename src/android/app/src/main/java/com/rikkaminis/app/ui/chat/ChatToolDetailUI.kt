@@ -9,7 +9,6 @@ package com.rikkaminis.app.ui.chat
 import java.io.File
 import androidx.compose.foundation.Image
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.material.icons.filled.Schedule
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.foundation.background
@@ -34,9 +33,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Psychology
@@ -49,6 +46,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -75,7 +73,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.filled.SkipNext
@@ -99,12 +96,11 @@ internal fun ToolDetailSheetContent(
     onOpenTerminalWithCommand: (String) -> Unit = {},
     onOpenBrowserForUrl: (String) -> Unit = {},
 ) {
-    val currentIdx = toolBlocks.indexOfFirst { it.id == selectedToolId }
+    val currentIdx = toolBlocks.indexOfFirst { it.uiKey == selectedToolId }
     val block = toolBlocks.getOrNull(currentIdx) ?: return
 
-    val isLive = block.toolStatus == ToolBlockStatus.RUNNING ||
-        block.toolStatus == ToolBlockStatus.STREAMING ||
-        block.toolStatus == ToolBlockStatus.PENDING
+    val status = toolStatusVisual(block.toolStatus, ChatColors)
+    val isLive = status.icon == null
     val toolAccent = toolAccentColor(block.toolName)
 
     Column(
@@ -150,7 +146,7 @@ internal fun ToolDetailSheetContent(
                 // the sheet header, which is shared by every paged tool block, so
                 // an unkeyed `remember` carried the 2-second "copied ✓" state onto
                 // the NEXT tool when the user paged within that window.
-                var copyDone by remember(block.id) { mutableStateOf(false) }
+                var copyDone by remember(block.uiKey) { mutableStateOf(false) }
                 val isShellTool = block.toolName == "shell_execute"
                 val isBrowserTool = block.toolName == "browser_use"
                 val toolArgsForAction = remember(block.toolArgs) {
@@ -164,7 +160,7 @@ internal fun ToolDetailSheetContent(
                 // "skip non-browser_use predecessors" guard and the body's URL
                 // bar did not, so a preceding web_fetch / MCP call's `url` arg
                 // could surface in one and not the other.
-                val browserActionUrl = remember(block.id, block.browserURL, block.toolArgs, toolBlocks) {
+                val browserActionUrl = remember(block.uiKey, block.browserURL, block.toolArgs, toolBlocks) {
                     if (!isBrowserTool) "" else resolveBrowserUseUrl(block, toolBlocks)
                 }
                 val hasBrowserUrl = isBrowserTool && browserActionUrl.isNotEmpty()
@@ -244,7 +240,7 @@ internal fun ToolDetailSheetContent(
             // ScrollState — no other call site scrolls this state programmatically,
             // which is also what makes `value != 0` a faithful "user scrolled"
             // signal for the auto-reveal gate below.
-            val outputScrollState = remember(block.id) { androidx.compose.foundation.ScrollState(0) }
+            val outputScrollState = remember(block.uiKey) { androidx.compose.foundation.ScrollState(0) }
             val toolArgsObj = remember(block.toolArgs) {
                 try { org.json.JSONObject(block.toolArgs) } catch (_: Exception) { org.json.JSONObject() }
             }
@@ -636,7 +632,7 @@ internal fun ToolDetailSheetContent(
                         // then inherit from preceding browser_use block (mirrors iOS resolvedBrowserURL).
                         // [F-10 meta-audit-1028] Shares [resolveBrowserUseUrl] with the header's
                         // globe button so the pill below and the action above can never disagree.
-                        val resolvedUrl = remember(block.id, block.browserURL, block.toolArgs, toolBlocks) {
+                        val resolvedUrl = remember(block.uiKey, block.browserURL, block.toolArgs, toolBlocks) {
                             resolveBrowserUseUrl(block, toolBlocks)
                         }
                         // Preview priority (matches iOS): live WebView snapshot while the
@@ -662,7 +658,7 @@ internal fun ToolDetailSheetContent(
                                 block.imageFilePath?.let { path ->
                                     DisplayBitmapLimits.decodeFileBounded(path)
                                 } ?: run {
-                                    val blockIdx = toolBlocks.indexOfFirst { it.id == block.id }
+                                    val blockIdx = toolBlocks.indexOfFirst { it.uiKey == block.uiKey }
                                     if (blockIdx <= 0) null
                                     else (blockIdx - 1 downTo 0).firstNotNullOfOrNull { i ->
                                         val prev = toolBlocks[i]
@@ -695,9 +691,9 @@ internal fun ToolDetailSheetContent(
                                             text = action,
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.SemiBold,
-                                            color = Color.White,
+                                            color = MaterialTheme.colorScheme.onPrimary,
                                             modifier = Modifier
-                                                .background(ChatColors.link, CircleShape)
+                                                .background(MaterialTheme.colorScheme.primary, CircleShape)
                                                 .padding(horizontal = 10.dp, vertical = 2.dp),
                                         )
                                     }
@@ -811,7 +807,7 @@ internal fun ToolDetailSheetContent(
                                     LargeContentGuard(
                                         content = block.content,
                                         isStreaming = isLive,
-                                        stableKey = "tooldetail:${block.id}",
+                                        stableKey = "tooldetail:${block.uiKey}",
                                         expandedTextStyle = style,
                                         expandedTextModifier = bodyModifier,
                                     ) {
@@ -985,24 +981,15 @@ internal fun ToolDetailSheetContent(
                         .padding(top = 10.dp, bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    // Status icon (iOS: 18x18)
-                    if (isLive) {
+                    val icon = status.icon
+                    if (icon == null) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(18.dp),
-                            color = toolAccent,
+                            color = status.tint,
                             strokeWidth = 2.dp,
                         )
                     } else {
-                        val (icon, tint) = when (block.toolStatus) {
-                            ToolBlockStatus.SUCCESS -> Icons.Default.CheckCircle to ToolCheckColor
-                            ToolBlockStatus.FAILED -> Icons.Default.Error to ToolErrorColor
-                            ToolBlockStatus.CANCELLED -> Icons.Default.Cancel to ToolCancelColor
-                            ToolBlockStatus.TIMEOUT -> Icons.Default.Schedule to ToolErrorColor
-                            // [T-dedup-neutral-status] Same as cancelled: neutral grey
-                            ToolBlockStatus.DEDUPLICATED -> Icons.Default.Cancel to ToolCancelColor
-                            else -> Icons.Default.CheckCircle to ToolCheckColor
-                        }
-                        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(18.dp))
+                        Icon(icon, contentDescription = stringResource(status.label), tint = status.tint, modifier = Modifier.size(18.dp))
                     }
 
                     Spacer(modifier = Modifier.width(8.dp))
@@ -1069,7 +1056,7 @@ internal fun ToolDetailSheetContent(
                 ) {
                     // Back button (iOS: backward.end.fill)
                     IconButton(
-                        onClick = { toolBlocks.getOrNull(currentIdx - 1)?.let { onSelectTool(it.id) } },
+                        onClick = { toolBlocks.getOrNull(currentIdx - 1)?.let { onSelectTool(it.uiKey) } },
                         enabled = currentIdx > 0,
                         modifier = Modifier.size(32.dp),
                     ) {
@@ -1115,7 +1102,7 @@ internal fun ToolDetailSheetContent(
 
                     // Forward button (iOS: forward.end.fill)
                     IconButton(
-                        onClick = { toolBlocks.getOrNull(currentIdx + 1)?.let { onSelectTool(it.id) } },
+                        onClick = { toolBlocks.getOrNull(currentIdx + 1)?.let { onSelectTool(it.uiKey) } },
                         enabled = currentIdx < toolBlocks.lastIndex,
                         modifier = Modifier.size(32.dp),
                     ) {
@@ -1281,7 +1268,7 @@ internal fun unescapeJsonStringBody(raw: String): String {
 internal fun resolveBrowserUseUrl(block: AssistantBlock, toolBlocks: List<AssistantBlock>): String {
     block.browserURL?.takeIf { it.isNotEmpty() }?.let { return it }
     parseToolArgUrl(block.toolArgs)?.let { return it }
-    val idx = toolBlocks.indexOfFirst { it.id == block.id }
+    val idx = toolBlocks.indexOfFirst { it.uiKey == block.uiKey }
     if (idx <= 0) return ""
     return (idx - 1 downTo 0).firstNotNullOfOrNull { i ->
         val prev = toolBlocks[i]

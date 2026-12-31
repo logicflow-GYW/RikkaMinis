@@ -804,7 +804,6 @@ fun AppNavigation(
                     // entry, so this is a no-op for the normal case.
                     navController.safeNavigate(Routes.filePreview(item.hostPath.absolutePath))
                 },
-                onModelGroupsClick = { navController.safeNavigate(Routes.MODEL_GROUPS) },
                 // Chat-history drawer: open another conversation (same funnel
                 // as the session click) or jump to Settings.
                 onOpenSession = { targetId -> openChat(targetId, null) },

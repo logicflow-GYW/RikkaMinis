@@ -286,7 +286,7 @@ internal fun AssistantMessageView(
                 if (!expanded) return@forEachIndexed
             }
             // Stable block scope, independent of added summaries and appended tokens.
-            key(message.id, block.id) {
+            key(message.id, block.uiKey) {
             when (block.kind) {
                 "thinking" -> {
                     // The live aggregate path must use the same per-message thinking-level
@@ -659,33 +659,8 @@ internal fun ToolCallPill(
         android.util.Log.d("ToolChain[UI]", "ToolCallPill render: id=${block.id} name=${block.toolName} title=${block.toolTitle} status=${block.toolStatus} contentLen=${block.content.length} argsLen=${block.toolArgs.length}")
     }
 
-    // PENDING shares RUNNING's spinner affordance — tool JSON is received but
-    // execution hasn't flipped the block to RUNNING yet (brief gap). TIMEOUT
-    // shares FAILED's error styling but the icon mapping distinguishes them.
-    val isRunning = block.toolStatus == ToolBlockStatus.RUNNING ||
-        block.toolStatus == ToolBlockStatus.STREAMING ||
-        block.toolStatus == ToolBlockStatus.PENDING
-    val isDone = block.toolStatus == ToolBlockStatus.SUCCESS
-    val isFailed = block.toolStatus == ToolBlockStatus.FAILED ||
-        block.toolStatus == ToolBlockStatus.TIMEOUT
-    // [T-dedup-neutral-status] DEDUPLICATED joins the cancelled bucket: neutral
-    // grey styling, NO error color — the drop was intentional, not a failure.
-    val isCancelled = block.toolStatus == ToolBlockStatus.CANCELLED ||
-        block.toolStatus == ToolBlockStatus.DEDUPLICATED
-
-    val toolAccent = toolAccentColor(block.toolName)
-    val toolIcon = toolIconFor(block.toolName)
-
-    // Icon color: tool color when running/done, error/cancel colors on failure
-    val iconTint = when {
-        isFailed -> ToolErrorColor
-        isCancelled -> ToolCancelColor
-        isDone -> ToolCheckColor
-        else -> toolAccent
-    }
-
-    // iOS: always shows tool-type icon, only changes color based on status
-    val displayIcon = toolIcon
+    val status = toolStatusVisual(block.toolStatus, ChatColors)
+    val isRunning = status.icon == null
 
     // Duration text (iOS: "0.4s" format)
     val durationText = if (block.durationMs > 0 && !isRunning) {
@@ -717,7 +692,7 @@ internal fun ToolCallPill(
                 .border(0.5.dp, ChatColors.toolBorder, CircleShape)
                 .clip(CircleShape)
                 .combinedClickable(
-                    onClick = { onOpenDetail(block.id) },
+                    onClick = { onOpenDetail(block.uiKey) },
                     onLongClick = if (onRerunFromHere != null || onCopyDetails != null) {
                         { showToolMenu = true }
                     } else null,
@@ -726,15 +701,12 @@ internal fun ToolCallPill(
                 .height(36.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // Status icon — always the typed tool icon. Color shifts to
-            // reflect terminal status (success / failed / cancelled); while
-            // running it stays in the tool's accent color so the user can
-            // still recognize the tool at a glance.
+            // Keep the tool identity and add a separate shape for the outcome.
             Icon(
-                displayIcon,
-                contentDescription = null,
-                tint = iconTint,
-                modifier = Modifier.size(14.dp),
+                toolIconFor(block.toolName),
+                contentDescription = if (isRunning) stringResource(status.label) else null,
+                tint = status.tint,
+                modifier = Modifier.size(16.dp),
             )
 
             Spacer(modifier = Modifier.width(8.dp))
@@ -771,6 +743,11 @@ internal fun ToolCallPill(
                         StreamingDotsText()
                     }
                 }
+            }
+
+            status.icon?.let { icon ->
+                Spacer(modifier = Modifier.width(6.dp))
+                Icon(icon, contentDescription = stringResource(status.label), tint = status.tint, modifier = Modifier.size(15.dp))
             }
 
             // Duration badge (iOS: monospaced gray text after title) — fixed width,
@@ -854,7 +831,7 @@ internal fun ToolCallPill(
         }
       }
         // T251: removed inline Retry affordance next to cancelled/failed pills —
-        // the pill's own status icon (yellow on FAILED, gray on CANCELLED) is
+        // the pill's own status icon (red on FAILED, gray on CANCELLED) is
         // already the unified failure tip. The button was visually noisy and
         // redundant. ToolCallPill keeps the `onRetry` parameter so upstream
         // callers don't need to change; the lambda just isn't surfaced inline

@@ -20,8 +20,15 @@ internal data class DispatchTask(
     val assistantMessageId: String? = null,
     // A waiter for the original run may still time out after a resume.
     val generation: Long = 0,
+    private val resumeFromRunId: String? = null,
 ) {
     val outstanding: Boolean get() = status == "Running" || status == "Timeout"
+
+    // A killed resume may still be queued behind a slot. Keep its receipt
+    // eligible for the same retention as a pause, without declaring it live.
+    // resumed() still requires the exact Room session and run at claim time.
+    val holdsPause: Boolean get() = !userMessageId.isNullOrBlank() && !runId.isNullOrBlank() &&
+        (status == "Paused" || (status == "Unknown" && resumeFromRunId == runId))
 
     fun json(): JSONObject = JSONObject()
         .put("dispatch_id", id)
@@ -34,12 +41,18 @@ internal data class DispatchTask(
         .put("assistant_message_id", assistantMessageId ?: JSONObject.NULL)
         .put("generation", generation)
 
+    // A resumed job can die in the slot queue before Room consumes its pause.
+    // Keep the old run solely for restart matching, out of the live status API.
+    fun storageJson(): JSONObject = json().apply {
+        if (resumeFromRunId != null) put("resume_from_run_id", resumeFromRunId)
+    }
+
     /** Only the exact saved pause may reopen a receipt. No prompt is resent. */
     fun resumed(sid: String, pausedRun: String, now: Long): DispatchTask? {
         if (status !in setOf("Paused", "Unknown") || userMessageId.isNullOrBlank() ||
             sessionId != sid || pausedRun.isBlank() || runId != pausedRun) return null
         return copy(status = "Running", updatedAt = now, generation = generation + 1,
-            runId = null, assistantMessageId = null)
+            runId = null, assistantMessageId = null, resumeFromRunId = pausedRun)
     }
 
     /** A waiter timing out is not a terminal event. Stale waiters cannot replace a final result. */
@@ -56,6 +69,7 @@ internal data class DispatchTask(
             userMessageId = userMessageId ?: userId,
             runId = runId ?: run,
             assistantMessageId = if (next == "Completed") answerId else null,
+            resumeFromRunId = if (next == "Timeout") resumeFromRunId else null,
         )
     }
 }
@@ -88,8 +102,7 @@ internal object DispatchIndex {
         return rows.filter { it.outstanding } + rows.filter { row ->
             when {
                 row.outstanding -> false
-                row.status == "Paused" && !row.userMessageId.isNullOrBlank() &&
-                    !row.runId.isNullOrBlank() && pausedSessions.add(row.sessionId) -> true
+                row.holdsPause && pausedSessions.add(row.sessionId) -> true
                 else -> history++ < HISTORY
             }
         }
@@ -110,11 +123,13 @@ internal object DispatchIndex {
                     "Completed", "Error", "Cancelled", "Paused" -> saved
                     else -> "Unknown"
                 }
+                val resumeFrom = if (status == "Unknown") field("resume_from_run_id") else null
                 add(DispatchTask(
                     id, field("parent_session_id"), session, status, item.optLong("updated_at"),
-                    field("user_message_id"), field("run_id"),
+                    field("user_message_id"),
+                    field("run_id") ?: resumeFrom,
                     if (status == "Completed") field("assistant_message_id") else null,
-                    item.optLong("generation"),
+                    item.optLong("generation"), resumeFrom,
                 ))
             }
         }.let(::trim)
@@ -140,7 +155,7 @@ internal object DispatchTasks {
         val snapshot = DispatchIndex.trim(fresh)
         if (snapshot == rows.value) return
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putString(KEY, JSONArray(snapshot.map { it.json() }).toString()).apply()
+            .edit().putString(KEY, JSONArray(snapshot.map { it.storageJson() }).toString()).apply()
         rows.value = snapshot
     }
 
@@ -171,7 +186,7 @@ internal object DispatchTasks {
         load(context)
         val old = rows.value.singleOrNull { it.sessionId == sid && it.runId == pausedRun } ?: return
         if (old.status !in setOf("Paused", "Unknown")) return
-        val next = old.copy(status = "Cancelled", updatedAt = System.currentTimeMillis())
+        val next = old.copy(status = "Cancelled", updatedAt = System.currentTimeMillis(), resumeFromRunId = null)
         publish(context, listOf(next) + (rows.value - old))
     }
 

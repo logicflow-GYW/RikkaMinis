@@ -34,12 +34,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
-import androidx.compose.material.icons.filled.Build
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Language
 import com.rikkaminis.app.R
@@ -602,17 +599,9 @@ internal fun FloatingToolStatusBar(
     // open events. The current-displayed block id is what we want shown
     // when the user opens the sheet from this surface (not necessarily
     // the latest tool — the user may have paged via the chevrons).
-    val onOpenCurrentDetail: () -> Unit = { onOpenDetail(block.id) }
+    val onOpenCurrentDetail: () -> Unit = { onOpenDetail(block.uiKey) }
 
-    val isDone = block.toolStatus == ToolBlockStatus.SUCCESS
-    val isFailed = block.toolStatus == ToolBlockStatus.FAILED ||
-        block.toolStatus == ToolBlockStatus.TIMEOUT
-    // [T-dedup-neutral-status] DEDUPLICATED shares cancelled's neutral styling.
-    val isCancelled = block.toolStatus == ToolBlockStatus.CANCELLED ||
-        block.toolStatus == ToolBlockStatus.DEDUPLICATED
-    val isRunning = block.toolStatus == ToolBlockStatus.RUNNING ||
-        block.toolStatus == ToolBlockStatus.STREAMING ||
-        block.toolStatus == ToolBlockStatus.PENDING
+    val status = toolStatusVisual(block.toolStatus, ChatColors)
     val toolAccent = toolAccentColor(block.toolName)
     val previewEnabled = LocalToolPreviewEnabled.current
 
@@ -642,21 +631,15 @@ internal fun FloatingToolStatusBar(
                 .padding(start = barStartPadding, end = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // Status icon
-            if (isRunning) {
+            val icon = status.icon
+            if (icon == null) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(15.dp),
-                    color = toolAccent,
+                    color = status.tint,
                     strokeWidth = 1.5.dp,
                 )
             } else {
-                val (icon, tint) = when {
-                    isDone -> Icons.Default.CheckCircle to ToolCheckColor
-                    isFailed -> Icons.Default.Error to ToolErrorColor
-                    isCancelled -> Icons.Default.Close to ToolCancelColor
-                    else -> Icons.Default.Build to MaterialTheme.colorScheme.onSurfaceVariant
-                }
-                Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(15.dp))
+                Icon(icon, contentDescription = stringResource(status.label), tint = status.tint, modifier = Modifier.size(15.dp))
             }
 
             Spacer(modifier = Modifier.width(6.dp))
@@ -740,10 +723,10 @@ internal fun FloatingToolStatusBar(
                 // browser_use screenshot fallback here (toolBlocks is in
                 // scope); ToolPreviewThumbnail uses it for browser_use blocks
                 // whose action did not produce a screenshot.
-                val fallbackImagePath = remember(block.id, toolBlocks) {
+                val fallbackImagePath = remember(block.uiKey, toolBlocks) {
                     if (block.toolName != "browser_use" || block.imageFilePath != null) null
                     else {
-                        val blockIdx = toolBlocks.indexOfFirst { it.id == block.id }
+                        val blockIdx = shownIndex
                         if (blockIdx <= 0) null
                         else (blockIdx - 1 downTo 0).firstNotNullOfOrNull { i ->
                             val prev = toolBlocks[i]

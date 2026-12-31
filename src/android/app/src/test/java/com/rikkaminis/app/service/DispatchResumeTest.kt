@@ -41,6 +41,46 @@ class DispatchResumeTest {
         assertEquals("Cancelled", resumed.settle("Cancelled", 70, expectedGeneration = resumed.generation).status)
     }
 
+    @Test fun restartWhileWaitingForASlotKeepsOnlyTheExactRoomPauseReopenable() {
+        val queued = checkNotNull(paused.resumed("child", "old", 30))
+        assertTrue(queued.json().isNull("run_id"))
+        assertFalse(queued.json().has("resume_from_run_id"))
+        val restored = DispatchIndex.restored(JSONArray().put(queued.storageJson()).toString()).single()
+        assertEquals("Unknown", restored.status)
+        assertFalse(restored.outstanding)
+        assertNull(restored.resumed("child", "unrelated", 40))
+        val retry = checkNotNull(restored.resumed("child", "old", 40))
+        assertEquals(queued.id, retry.id)
+        assertEquals(2L, retry.generation)
+        assertTrue(DispatchIndex.isActiveChild(listOf(retry), "child"))
+        val done = retry.settle("Completed", 50, "user", "new", "answer", retry.generation)
+        assertEquals("new", done.runId)
+        assertFalse(done.storageJson().has("resume_from_run_id"))
+    }
+
+    @Test fun interruptedResumeKeepsItsParentAcrossHistoryRotationAndTwoRestarts() {
+        val queued = checkNotNull(paused.resumed("child", "old", 30))
+        fun restart(rows: List<DispatchTask>) =
+            DispatchIndex.restored(JSONArray(rows.map { it.storageJson() }).toString())
+        val recovered = restart(listOf(queued)).single()
+        val finished = List(DispatchIndex.HISTORY + 1) {
+            DispatchTask("done-$it", null, "s-$it", "Completed", 40)
+        }
+        val unrelated = initial.copy(id = "other", status = "Unknown", sessionId = "other",
+            userMessageId = "user", runId = "r")
+        val after = restart(DispatchIndex.trim(finished + recovered + unrelated))
+        assertEquals(DispatchIndex.HISTORY + 1, after.size)
+        val receipt = after.last()
+        assertFalse(receipt.outstanding)
+        assertEquals("Unknown", receipt.status)
+        assertEquals("parent", receipt.parentId)
+        assertNull(receipt.resumed("wrong", "old", 50))
+        assertNull(receipt.resumed("child", "wrong", 50))
+        assertEquals(queued.id, receipt.resumed("child", "old", 50)?.id)
+        assertFalse(receipt.json().has("resume_from_run_id"))
+        assertFalse(receipt.copy(status = "Cancelled").holdsPause)
+    }
+
     @Test fun queueDrainCannotReceiveCancellationOrOverwriteAnAnswer() = runBlocking {
         val job = Job()
         val updates = mutableListOf<String>()

@@ -120,6 +120,32 @@ class PasteTextBufferTest {
     }
 
     @Test
+    fun `final IME commit can extend its candidate after recording stops`() {
+        val tail = cjkChars(1201)
+        val partial = TextFieldValue("我", TextRange(1), TextRange(0, 1))
+        val final = TextFieldValue("我$tail", TextRange(1 + tail.length))
+        val (stash, stored) = sequentialStash()
+
+        assertEquals(final, foldLongPasteIfNeeded(partial, final, stash = stash))
+        assertTrue(stored.isEmpty())
+
+        // Without a live candidate the same insertion is an ordinary paste.
+        val committed = partial.copy(composition = null)
+        assertEquals(committed, foldLongPasteIfNeeded(committed, final, stash = stash))
+        assertEquals(listOf(tail), stored)
+    }
+
+    @Test
+    fun `a paste away from an old composition still folds`() {
+        val block = cjkChars(1201)
+        val before = TextFieldValue("一二三", TextRange(0), TextRange(2, 3))
+        val pasted = TextFieldValue(block + before.text, TextRange(block.length))
+        val (stash, stored) = sequentialStash()
+        assertEquals(before.text, foldLongPasteIfNeeded(before, pasted, stash = stash).text)
+        assertEquals(listOf(block), stored)
+    }
+
+    @Test
     fun `small changes and active composition skip the microphone probe`() {
         val composing = TextFieldValue(cjkChars(1201), composition = TextRange(0, 1201))
         for (value in listOf(TextFieldValue("听写"), composing)) {

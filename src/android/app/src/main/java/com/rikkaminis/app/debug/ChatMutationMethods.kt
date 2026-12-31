@@ -148,6 +148,7 @@ internal object ChatMutationMethods {
                     dispatch.finish("Cancelled")
                     return refusal("schedule_not_admitted")
                 }
+                dispatch.captureScheduledCeiling(sessionId)
             } else if (newSessionId != null) {
                 HeadlessChatRunner.ensureSession(context, title = createdTitle, newSessionId = newSessionId)
             }

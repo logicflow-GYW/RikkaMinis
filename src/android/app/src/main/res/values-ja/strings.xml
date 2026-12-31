@@ -813,7 +813,6 @@
     <string name="thinking_level_max">最大</string>
     <string name="thinking_level_auto">自動</string>
     <string name="model_picker_title">モデルを選択</string>
-    <string name="model_picker_done">完了</string>
     <string name="model_picker_search_placeholder">モデルを検索</string>
     <string name="model_picker_search_clear">クリア</string>
     <string name="model_picker_groups_section">モデルグループ</string>
@@ -836,6 +835,8 @@
     <string name="overlay_completion_failed">失敗</string>
     <string name="overlay_completion_cancelled">キャンセル</string>
     <!-- [T-dedup-neutral-status] same-turn deduplicated tool pill content -->
+    <string name="tool_result_unknown">結果不明</string>
+    <string name="tool_in_progress">実行中</string>
     <string name="tool_dedup_skipped">スキップ — 同一呼び出しを既に実行済み</string>
     <string name="overlay_completion_timeout">タイムアウト</string>
     <string name="logs_config_revert">元に戻す</string>
@@ -1440,7 +1441,6 @@
     <string name="thinking_level_xhigh">超高</string>
     <string name="thinking_level_ultra">ウルトラ</string>
     <string name="thinking_level_sheet_title">思考の強度</string>
-    <string name="model_picker_groups_edit">編集</string>
     <string name="system_permissions_title">システム権限</string>
     <string name="system_permissions_section_a11y">アクセシビリティ</string>
     <string name="system_permissions_a11y_row">RikkaMinis アクセシビリティサービス</string>

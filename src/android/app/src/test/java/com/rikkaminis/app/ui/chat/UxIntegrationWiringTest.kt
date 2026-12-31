@@ -160,7 +160,7 @@ class UxIntegrationWiringTest {
         val ui = source("ui/chat/ChatAssistantMessageUI.kt")
         val aggregate = ui.substringAfter("internal fun AssistantMessageView(").substringBefore("internal fun BoundsTrackedBlock(")
         val loop = aggregate.indexOf("message.toolBlocks.forEachIndexed")
-        val keyedBlock = aggregate.indexOf("key(message.id, block.id)")
+        val keyedBlock = aggregate.indexOf("key(message.id, block.uiKey)")
         assertTrue(loop >= 0 && keyedBlock > loop)
         assertFalse(aggregate.contains("compactProcess"))
         assertTrue(aggregate.contains("FallbackInfoBlock(block, onRevert = onRevert)"))

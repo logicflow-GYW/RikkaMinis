@@ -99,15 +99,15 @@ class ScheduledNotificationReceiver : BroadcastReceiver() {
                         NotificationOffloadHandler.CHANNEL_ID, "Agent Notifications", NotificationManager.IMPORTANCE_DEFAULT,
                     ))
                 }
-                val notifId = id.hashCode() and 0x7fffffff
+                val key = AgentNotificationKey(id)
                 val notification = NotificationCompat.Builder(context, NotificationOffloadHandler.CHANNEL_ID)
                     .setSmallIcon(R.drawable.ic_stat_rikka)
                     .setContentTitle(entry.optString("title", "RikkaMinis"))
                     .setContentText(entry.optString("body"))
                     .setAutoCancel(true)
-                    .setContentIntent(contentIntentFor(context, notifId))
+                    .setContentIntent(contentIntentFor(context, key.number))
                     .build()
-                nm.notify(notifId, notification)
+                key.post(context, nm, notification)
             }
         } catch (e: Exception) {
             AppLogger.error(TAG, "Scheduled notification delivery failed for $id: ${e.message}")

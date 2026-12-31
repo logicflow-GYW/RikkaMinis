@@ -9,14 +9,49 @@ import java.io.File
  * exactly two impure dependencies — [mediaStore.mediaBaseDir] (a File) and
  * [Uri.fromFile] — both parameterizable, so the whole transform is now a
  * top-level function taking the media base dir.
- *
- * Behavior is byte-for-byte identical to the inline logic it replaces,
- * including the two-pass tool-result merge and the consecutive-assistant
- * message coalescing.
  */
 
-/** First-pass tool-result lookup key (toolUseId → output/success). */
-internal data class ToolResultData(val output: String, val success: Boolean)
+/** A tool id is local to one request. Match each result once, in order,
+ * to an outstanding call in the preceding assistant row. Identity keys keep
+ * two structurally identical calls separate without copying their inputs. */
+private fun matchedToolResults(rows: List<ParsedRow>): Map<ParsedPart.ToolUse, ParsedPart.ToolResult> {
+    val pairs = java.util.IdentityHashMap<ParsedPart.ToolUse, ParsedPart.ToolResult>()
+    val pending = mutableMapOf<String, ArrayDeque<ParsedPart.ToolUse>>()
+    for (row in rows) {
+        when (row.entity.role) {
+            "assistant" -> {
+                pending.clear()
+                for (part in row.parts) if (part is ParsedPart.ToolUse && part.id.isNotBlank()) {
+                    pending.getOrPut(part.id) { ArrayDeque() }.addLast(part)
+                }
+            }
+            "user" -> {
+                for (part in row.parts) if (part is ParsedPart.ToolResult) {
+                    val calls = pending[part.toolUseId] ?: continue
+                    val use = calls.firstOrNull() ?: continue
+                    if (part.name.isNotBlank() && use.name.isNotBlank() && part.name != use.name) continue
+                    pairs[use] = part
+                    calls.removeFirst()
+                }
+                // A user can interject while tools are still running. Only the
+                // next assistant request starts a new id namespace.
+                if (row.malformed) pending.clear()
+            }
+        }
+    }
+    return pairs
+}
+
+internal fun restoredToolStatus(result: ParsedPart.ToolResult?, timedOut: Boolean = false): ToolBlockStatus? = when {
+    result == null -> null
+    result.success && result.output.startsWith("Deduplicated: identical tool call already executed as ") ->
+        ToolBlockStatus.DEDUPLICATED
+    result.success -> ToolBlockStatus.SUCCESS
+    timedOut -> ToolBlockStatus.TIMEOUT
+    result.output.startsWith(CANCELLED_MARKER) || result.output.startsWith(LEGACY_CANCELLED_MARKER) ->
+        ToolBlockStatus.CANCELLED
+    else -> ToolBlockStatus.FAILED
+}
 
 /**
  * [B-05 deep-audit-1037] Single source of truth for "does this user row show
@@ -79,7 +114,7 @@ internal fun userPartsJsonHasVisibleContent(partsJson: String): Boolean {
 /**
  * Rebuild the ordered UI [ChatMessage] list from parsed DB rows.
  *
- * Pass 1: collect toolResult outputs keyed by toolUseId.
+ * Pass 1: match toolResult outputs to individual calls.
  * Pass 2: convert rows, merging tool results into the preceding tool_use
  * block and skipping user rows with no visible content. Then coalesce
  * consecutive assistant messages into one (historical per-row writes from
@@ -93,22 +128,7 @@ internal fun buildChatMessagesTranscript(
     mediaBaseDir: File,
     log: (String) -> Unit = {},
 ): List<ChatMessage> {
-    // First pass: extract all toolResult data keyed by toolUseId.
-    // No JSON parsing — parts are already parsed.
-    val toolResultMap = mutableMapOf<String, ToolResultData>()
-    for (row in parsed) {
-        if (row.entity.role != "user") continue
-        for (part in row.parts) {
-            if (part is ParsedPart.ToolResult) {
-                if (part.toolUseId.isNotEmpty()) {
-                    toolResultMap[part.toolUseId] = ToolResultData(
-                        output = part.output,
-                        success = part.success,
-                    )
-                }
-            }
-        }
-    }
+    val results = matchedToolResults(parsed)
 
     // Second pass: convert messages, merging tool results into blocks.
     // Filter out user messages that only contain toolResult parts (no visible text).
@@ -144,7 +164,7 @@ internal fun buildChatMessagesTranscript(
             body.append("(message could not be parsed: ${row.sourceChars} bytes)")
         } else {
             var textBlockCounter = 0
-            for (part in row.parts) {
+            for ((partIndex, part) in row.parts.withIndex()) {
                 when (part) {
                     is ParsedPart.Text -> {
                         val raw = part.value
@@ -181,31 +201,16 @@ internal fun buildChatMessagesTranscript(
                     is ParsedPart.ToolUse -> {
                         val toolId = part.id
                         if (toolId.startsWith("thinking_")) continue
-                        val result = toolResultMap[toolId]
+                        val result = results[part]
                         blocks.add(AssistantBlock(
                             id = toolId,
+                            toolUiKey = "db:${entity.id}:$partIndex",
                             kind = "tool_use",
                             toolName = part.name,
                             toolTitle = part.description,
                             toolArgs = part.input,
                             content = result?.let { toolOutputTail(it.output) }.orEmpty(),
-                            toolStatus = when {
-                                result == null -> ToolBlockStatus.SUCCESS
-                                !result.success && (
-                                    result.output.startsWith(CANCELLED_MARKER) ||
-                                        result.output.startsWith(LEGACY_CANCELLED_MARKER)
-                                ) -> ToolBlockStatus.CANCELLED
-                                // [T-dedup-neutral-status] Same-turn dedup
-                                // drops carry a success-flagged synthetic
-                                // "Deduplicated: …" result — restore the
-                                // neutral DEDUPLICATED pill (was: SUCCESS,
-                                // which made the block's status visually
-                                // drift FAILED→SUCCESS across a reload).
-                                result.success && result.output.startsWith("Deduplicated:") ->
-                                    ToolBlockStatus.DEDUPLICATED
-                                result.success -> ToolBlockStatus.SUCCESS
-                                else -> ToolBlockStatus.FAILED
-                            },
+                            toolStatus = restoredToolStatus(result, part.timedOut),
                             browserURL = part.pageURL,
                             imageFilePath = part.imageFilePath,
                         ))
@@ -229,7 +234,7 @@ internal fun buildChatMessagesTranscript(
                         restoredAttachmentNames.add(name)
                     }
                     is ParsedPart.ToolResult -> {
-                        // handled in first pass (toolResultMap)
+                        // matched in the first pass
                     }
                 }
             }

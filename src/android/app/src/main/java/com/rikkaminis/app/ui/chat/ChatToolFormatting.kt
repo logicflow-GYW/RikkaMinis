@@ -10,7 +10,16 @@ import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.Cancel
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Error
+import androidx.compose.material.icons.filled.HelpOutline
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.RemoveCircleOutline
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import com.rikkaminis.app.R
+import com.rikkaminis.app.ui.theme.ChatPalette
 import com.rikkaminis.app.ui.theme.ToolAccents
 
 // [T-android-split-chat] Pure tool-label / duration / timestamp formatting
@@ -42,3 +51,34 @@ internal fun toolIconFor(toolName: String) = when (toolName) {
     "web_search" -> Icons.Default.Search               // iOS: magnifyingglass
     else -> Icons.Default.Build
 }
+
+/** The inline tool, floating bar and detail sheet must agree even when
+ * the tool's own accent is green (shell) or pink (memory). */
+internal data class ToolStatusVisual(
+    val tint: Color,
+    val icon: ImageVector?,
+    val label: Int,
+)
+
+internal fun toolStatusVisual(status: ToolBlockStatus?, palette: ChatPalette): ToolStatusVisual =
+    when (status) {
+        ToolBlockStatus.SUCCESS -> ToolStatusVisual(
+            if (palette.isDark) Color(0xFF48DB75) else Color(0xFF008438),
+            Icons.Default.CheckCircle, R.string.overlay_completion_completed,
+        )
+        ToolBlockStatus.FAILED -> ToolStatusVisual(
+            palette.error, Icons.Default.Error, R.string.overlay_completion_failed,
+        )
+        ToolBlockStatus.TIMEOUT -> ToolStatusVisual(
+            palette.error, Icons.Default.Schedule, R.string.overlay_completion_timeout,
+        )
+        ToolBlockStatus.CANCELLED -> ToolStatusVisual(
+            palette.secondaryText, Icons.Default.Cancel, R.string.overlay_completion_cancelled,
+        )
+        ToolBlockStatus.DEDUPLICATED -> ToolStatusVisual(
+            palette.secondaryText, Icons.Default.RemoveCircleOutline, R.string.tool_dedup_skipped,
+        )
+        null -> ToolStatusVisual(palette.secondaryText, Icons.Default.HelpOutline, R.string.tool_result_unknown)
+        ToolBlockStatus.STREAMING, ToolBlockStatus.PENDING, ToolBlockStatus.RUNNING ->
+            ToolStatusVisual(palette.link, null, R.string.tool_in_progress)
+    }

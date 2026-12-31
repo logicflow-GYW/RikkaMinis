@@ -177,6 +177,31 @@ class AgentLoopBudgetStopSpinTest {
     }
 
     @Test
+    fun budgetPauseDuringFallbackKeepsTheSameRoundAcrossResume() = runTest(mainDispatcher) {
+        val h = FakeAgentLoopHost()
+        val trace = observer()
+        h.providerSwitchAction = {
+            val budget = checkNotNull(trace.activeRunBudget)
+            repeat(budget.remaining().providerAttemptsRemaining) { budget.consumeProviderAttempt() }
+        }
+        h.scripts.add(TurnScript(throwBefore = com.rikkaminis.app.data.model.LLMError.RateLimited()))
+        val fallback = ScriptedProvider("fallback", model("second"))
+        engine(h, trace).runAgentLoop(provider(), null, listOf(FallbackCandidate(fallback, "second")))
+        val pause = h.contextPauses.single()
+        assertEquals("run_budget_provider_attempt_limit", pause.reason)
+        assertEquals(h.modelDispatches.single().roundId, pause.logicalRoundId)
+
+        h.pendingContextLogicalRoundId = pause.logicalRoundId
+        h.resumingPausedRun = true
+        h.providerSwitchAction = null
+        h.scripts.add(textScript("done"))
+        assertEquals(AgentLoopRunResult.Completed, engine(h, observer()).runAgentLoop(fallback, null))
+        assertEquals(2, h.modelDispatches.size)
+        assertEquals(1, h.modelDispatches.map { it.roundId }.distinct().size)
+        assertEquals(2, h.modelDispatches.map { it.runId }.distinct().size)
+    }
+
+    @Test
     fun failedResumeDoesNotReportSuccessToTheQueue() = runTest(mainDispatcher) {
         val h = FakeAgentLoopHost()
         h.resumingPausedRun = true
