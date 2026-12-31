@@ -3523,17 +3523,18 @@ class ChatViewModel(
 
     /**
      * [T-android-rerun-from-tool-block-position] Resolve the live UI assistant
-     * bubble id that currently owns the tool block with [blockId] (== its
-     * tool_use id). Returns null when no live bubble holds it. Used by the
+     * bubble id that owns this UI key or unique legacy tool_use id.
+     * Reject ambiguous provider ids. Used by the
      * debug RPC ([com.rikkaminis.app.debug.HeadlessChatRunner.rerunFromToolBlock])
      * because the in-memory bubble id is a volatile `assistant_<ts>` runtime id
      * (not the DB row id a caller would read from `chat.messages.list`), so the
      * harness can't supply it directly.
      */
-    fun assistantMessageIdForToolBlock(blockId: String): String? =
-        _messages.value.firstOrNull { m ->
-            m.role == "assistant" && m.toolBlocks.any { it.id == blockId }
-        }?.id
+    fun assistantMessageIdForToolBlock(blockId: String): String? {
+        val messages = _messages.value
+        val target = findToolRerunTarget(messages, blockId) ?: return null
+        return messages[target.messageIndex].id
+    }
 
     /**
      * [T-android-rerun-from-tool-block-position] Re-run the conversation from
@@ -3543,10 +3544,8 @@ class ChatViewModel(
      * later block in that turn + its tool_result + all later turns, then
      * re-runs so the model re-decides from that point.
      *
-     * Ported from iOS `retryFromToolBlock` (commit 0149457e). Anchor is the
-     * block's tool_use id ([blockId], which for a tool_use [AssistantBlock]
-     * equals its `id`) — stable + unique, NOT a positional count, so streaming
-     * / merged-turn alignment can't drift the cut point.
+     * [blockId] is the selected call's UI key. A provider can reuse its
+     * tool_use id, even in adjacent rows merged into a single UI bubble.
      *
      * Degenerate case: when the target is the FIRST real block of its turn
      * (nothing precedes it), this is equivalent to truncating at the preceding
@@ -3573,15 +3572,12 @@ class ChatViewModel(
     fun rerunFromToolBlock(assistantMessageId: String, blockId: String): Boolean {
         if (_isStreaming.value || _isCompacting.value) return false
         val messages = _messages.value
-        val asstIdx = messages.indexOfFirst { it.id == assistantMessageId }
-        if (asstIdx < 0) return false
+        val target = findToolRerunTarget(messages, blockId) ?: return false
+        val asstIdx = target.messageIndex
         val asstMsg = messages[asstIdx]
-        val blockIdx = asstMsg.toolBlocks.indexOfFirst { it.id == blockId }
-        if (blockIdx < 0) return false
+        if (asstMsg.id != assistantMessageId) return false
+        val blockIdx = target.blockIndex
         val targetBlock = asstMsg.toolBlocks[blockIdx]
-        // Only a real tool_use block anchors a block cut — its id is the
-        // tool_use id we match against in agentHistory / parts_json.
-        if (targetBlock.kind != "tool_use" || targetBlock.id.isBlank()) return false
         // [T-android-tool-autoscroll] Start-of-turn snap — see resume().
         _forceScrollToBottom.tryEmit(Unit)
         val targetToolUseId = targetBlock.id
@@ -3594,27 +3590,17 @@ class ChatViewModel(
         val hasPrecedingContent = asstMsg.toolBlocks.take(blockIdx).any { blk ->
             if (blk.isText) blk.content.isNotEmpty() else true
         }
-        // [T-android-rerun-from-tool-deletes-earlier-turns] The degenerate
-        // shortcut is ONLY equivalent to truncating at the preceding user
-        // message when there is NOTHING between that user message and this
-        // assistant turn. If an EARLIER assistant turn/bubble sits right before
-        // this one (asstIdx-1 is also assistant), retryFromMessage(precedingUser)
-        // would delete that earlier turn's tools too — exactly the "rerun from
-        // the last tool wiped the tools above it / re-ran from the very start"
-        // bug (logged: historySize 29 → 3 on the 2nd consecutive rerun). In
-        // that case fall through to the DB-precise cut below, which keeps every
-        // row before the target row (its cutPartIdx==0 branch deletes only the
-        // target row onward) and preserves the earlier turns.
-        val precededByUserOnly = asstIdx == 0 || messages[asstIdx - 1].role != "assistant"
-        if (!hasPrecedingContent && precededByUserOnly) {
-            val userMsg = (asstIdx - 1 downTo 0).asSequence()
-                .map { messages[it] }
-                .firstOrNull { it.role == "user" && it.content.isNotBlank() }
-                ?: return false
+        val userMsg = precedingToolRerunUser(messages, asstIdx)
+        if (!hasPrecedingContent && userMsg != null) {
             Log.i(TAG, "rerunFromToolBlock degenerate → retryFromMessage(precedingUser) tuId=${targetToolUseId.take(12)}")
             retryFromMessage(userMsg.id)
             return true
         }
+
+        val sourceIds = asstMsg.sourceDbIds.ifEmpty {
+            liveRowIdsSnapshot()[assistantMessageId].orEmpty()
+        }.toSet()
+        if (sourceIds.isEmpty()) return false
 
         val initialProvider = currentProvider
         if (initialProvider == null) {
@@ -3659,29 +3645,13 @@ class ChatViewModel(
                 // Locate the DB assistant row holding the target tool_use, and
                 // the parts-array index of that tool_use within it.
                 val dbMessages = chatRepository.loadMessages(sid)
-                var cutRow: MessageEntity? = null
-                var cutPartIdx = -1
-                outer@ for (entity in dbMessages) {
-                    if (entity.role != "assistant") continue
-                    val arr = try { org.json.JSONArray(entity.partsJson) } catch (_: Exception) { continue }
-                    for (i in 0 until arr.length()) {
-                        val o = arr.optJSONObject(i) ?: continue
-                        if (o.optString("type") != "toolUse") continue
-                        val tuId = o.optJSONObject("value")?.optString("toolUseId") ?: ""
-                        if (tuId == targetToolUseId) {
-                            cutRow = entity
-                            cutPartIdx = i
-                            break@outer
-                        }
-                    }
-                }
-                val row = cutRow
-                if (row == null || cutPartIdx < 0) {
-                    // Anchor not in DB (shouldn't happen for a rendered tool
-                    // block). Abort cleanly without a half-applied truncation.
-                    Log.w(TAG, "rerunFromToolBlock: toolUseId ${targetToolUseId.take(12)} not found in DB — aborting")
+                val cut = findToolRerunCut(dbMessages, sourceIds, asstMsg.toolBlocks, blockIdx)
+                if (cut == null) {
+                    Log.w(TAG, "rerunFromToolBlock: no unambiguous DB anchor for ${targetToolUseId.take(12)}")
                     return@launch
                 }
+                val row = cut.row
+                val cutPartIdx = cut.partIndex
 
                 // Trim the row's parts to those strictly before the target
                 // tool_use, preserving array order (parts_json mirrors block
