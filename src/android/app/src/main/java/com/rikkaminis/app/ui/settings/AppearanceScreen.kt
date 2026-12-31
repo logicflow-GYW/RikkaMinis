@@ -9,7 +9,6 @@ import android.content.SharedPreferences
 import android.app.LocaleManager
 import android.os.Build
 import android.os.LocaleList
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,7 +18,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardReturn
 import androidx.compose.material.icons.automirrored.outlined.Send
@@ -38,7 +36,6 @@ import androidx.compose.material.icons.outlined.ScreenLockPortrait
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
@@ -52,13 +49,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.res.stringResource
 import kotlin.math.roundToInt
-import com.rikkaminis.app.ui.theme.ChatColors
 
 // -- Preference Keys --
 const val PREF_APPEARANCE = "appearance_prefs"
@@ -322,12 +317,6 @@ fun AppearanceScreen(
         onDispose { glassPrefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
 
-    val tilePurple = Color(0xFF5856D6)
-    val tileBlue = ChatColors.link
-    val tileOrange = Color(0xFFFF9500)
-    val tileGreen = ChatColors.success
-    val tileTeal = Color(0xFF5AC8FA)
-
     // top-level page: rely on system back gesture / bottom nav (no back arrow)
     SettingsScaffold(title = stringResource(R.string.appearance_title), onBack = null) {
 
@@ -340,11 +329,11 @@ fun AppearanceScreen(
             header = stringResource(R.string.appearance_section_theme),
             footer = stringResource(R.string.appearance_theme_footer),
         ) {
-            data class ThemeRow(val label: String, val icon: ImageVector, val tint: Color)
+            data class ThemeRow(val label: String, val icon: ImageVector)
             val themeRows = listOf(
-                ThemeRow(stringResource(R.string.appearance_theme_system), Icons.Outlined.BrightnessAuto, tilePurple),
-                ThemeRow(stringResource(R.string.appearance_theme_light), Icons.Outlined.LightMode, tileOrange),
-                ThemeRow(stringResource(R.string.appearance_theme_dark), Icons.Outlined.DarkMode, tilePurple),
+                ThemeRow(stringResource(R.string.appearance_theme_system), Icons.Outlined.BrightnessAuto),
+                ThemeRow(stringResource(R.string.appearance_theme_light), Icons.Outlined.LightMode),
+                ThemeRow(stringResource(R.string.appearance_theme_dark), Icons.Outlined.DarkMode),
             )
             themeRows.forEachIndexed { idx, row ->
                 SettingsChoiceRow(
@@ -356,11 +345,7 @@ fun AppearanceScreen(
                         onThemeChanged(idx)
                     },
                     leading = {
-                        androidx.compose.material3.Icon(
-                            row.icon,
-                            contentDescription = null,
-                            tint = row.tint,
-                        )
+                        SettingsLeadingIcon(row.icon)
                     },
                     showDivider = idx < themeRows.size - 1,
                 )
@@ -378,7 +363,6 @@ fun AppearanceScreen(
         ) {
             SettingsSwitchRow(
                 icon = Icons.Outlined.ChatBubbleOutline,
-                iconColor = tileBlue,
                 title = stringResource(R.string.appearance_glass_title),
                 checked = composerGlassEnabled,
                 onCheckedChange = {
@@ -400,7 +384,6 @@ fun AppearanceScreen(
         ) {
             SettingsRow(
                 icon = Icons.Outlined.MoreVert,
-                iconColor = tileTeal,
                 title = stringResource(R.string.appearance_section_chat_menu),
                 subtitle = stringResource(R.string.appearance_chat_menu_summary),
                 onClick = onChatMenuClick,
@@ -420,11 +403,11 @@ fun AppearanceScreen(
             header = stringResource(R.string.appearance_section_launch),
             footer = stringResource(R.string.appearance_launch_footer),
         ) {
-            data class LaunchRow(val label: String, val icon: ImageVector, val tint: Color)
+            data class LaunchRow(val label: String, val icon: ImageVector)
             val launchRows = listOf(
-                LaunchRow(stringResource(R.string.appearance_launch_auto), Icons.Outlined.Bolt, tileBlue),
-                LaunchRow(stringResource(R.string.appearance_launch_last), Icons.Outlined.History, tileTeal),
-                LaunchRow(stringResource(R.string.appearance_launch_new), Icons.Outlined.ChatBubbleOutline, tileGreen),
+                LaunchRow(stringResource(R.string.appearance_launch_auto), Icons.Outlined.Bolt),
+                LaunchRow(stringResource(R.string.appearance_launch_last), Icons.Outlined.History),
+                LaunchRow(stringResource(R.string.appearance_launch_new), Icons.Outlined.ChatBubbleOutline),
             )
             launchRows.forEachIndexed { idx, row ->
                 SettingsChoiceRow(
@@ -435,11 +418,7 @@ fun AppearanceScreen(
                         prefs.edit().putInt(KEY_LAUNCH_SESSION, idx).apply()
                     },
                     leading = {
-                        androidx.compose.material3.Icon(
-                            row.icon,
-                            contentDescription = null,
-                            tint = row.tint,
-                        )
+                        SettingsLeadingIcon(row.icon)
                     },
                     showDivider = idx < launchRows.size - 1,
                 )
@@ -469,17 +448,9 @@ fun AppearanceScreen(
                     },
                     leading = {
                         if (idx == 0) {
-                            androidx.compose.material3.Icon(
-                                Icons.AutoMirrored.Outlined.KeyboardReturn,
-                                contentDescription = null,
-                                tint = tilePurple,
-                            )
+                            SettingsLeadingIcon(Icons.AutoMirrored.Outlined.KeyboardReturn)
                         } else {
-                            androidx.compose.material3.Icon(
-                                Icons.AutoMirrored.Outlined.Send,
-                                contentDescription = null,
-                                tint = tileGreen,
-                            )
+                            SettingsLeadingIcon(Icons.AutoMirrored.Outlined.Send)
                         }
                     },
                     showDivider = idx < returnRows.size - 1,
@@ -498,7 +469,6 @@ fun AppearanceScreen(
         ) {
             SettingsSwitchRow(
                 icon = Icons.Outlined.ScreenLockPortrait,
-                iconColor = tileGreen,
                 title = stringResource(R.string.appearance_keep_awake_title),
                 checked = keepScreenAwake,
                 onCheckedChange = {
@@ -520,7 +490,6 @@ fun AppearanceScreen(
             // is hidden and reserves no space.
             SettingsSwitchRow(
                 icon = Icons.Outlined.Construction,
-                iconColor = tileTeal,
                 title = stringResource(R.string.appearance_tool_status_bar_title),
                 checked = toolStatusBar,
                 onCheckedChange = {
@@ -531,7 +500,6 @@ fun AppearanceScreen(
             )
             SettingsSwitchRow(
                 icon = Icons.Outlined.Visibility,
-                iconColor = tileTeal,
                 title = stringResource(R.string.appearance_tool_preview_title),
                 checked = toolPreview,
                 onCheckedChange = {
@@ -553,7 +521,6 @@ fun AppearanceScreen(
         ) {
             SettingsSwitchRow(
                 icon = Icons.Outlined.Psychology,
-                iconColor = tilePurple,
                 title = stringResource(R.string.appearance_auto_expand_thinking_title),
                 checked = autoExpandThinking,
                 onCheckedChange = {
@@ -599,7 +566,6 @@ fun AppearanceScreen(
         ) {
             SettingsSwitchRow(
                 icon = Icons.Outlined.Numbers,
-                iconColor = tilePurple,
                 title = stringResource(R.string.appearance_thinking_show_chars_title),
                 checked = thinkingShowCharCount,
                 onCheckedChange = {
@@ -609,7 +575,6 @@ fun AppearanceScreen(
             )
             SettingsSwitchRow(
                 icon = Icons.Outlined.Timer,
-                iconColor = tilePurple,
                 title = stringResource(R.string.appearance_thinking_show_duration_title),
                 checked = thinkingShowDuration,
                 onCheckedChange = {
@@ -630,7 +595,6 @@ fun AppearanceScreen(
         ) {
             SettingsSwitchRow(
                 icon = Icons.Outlined.ChatBubbleOutline,
-                iconColor = tileBlue,
                 title = stringResource(R.string.appearance_show_chat_title),
                 subtitle = stringResource(R.string.appearance_show_chat_title_subtitle),
                 checked = showChatTitle,
@@ -649,7 +613,6 @@ fun AppearanceScreen(
         ) {
             SettingsRow(
                 icon = Icons.Outlined.FormatSize,
-                iconColor = tileOrange,
                 title = stringResource(R.string.appearance_font_scale_title),
                 subtitle = stringResource(R.string.appearance_font_scale_subtitle),
                 onClick = null,
@@ -721,7 +684,9 @@ fun AppearanceScreen(
                         applyLanguageChange(context, prefs, lang.code)
                     },
                     leading = {
-                        Text(lang.flag, fontSize = 22.sp, modifier = Modifier.width(30.dp))
+                        Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+                            Text(lang.flag, fontSize = 22.sp)
+                        }
                     },
                     showDivider = idx < languageOptions.size - 1,
                 )
@@ -776,13 +741,6 @@ private fun FontScaleSliderRow(
         }
     }
     if (showDivider) {
-        val dividerColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-        androidx.compose.foundation.layout.Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 16.dp, end = 14.dp)
-                .height(0.5.dp)
-                .background(dividerColor),
-        )
+        com.rikkaminis.app.ui.components.SectionDivider()
     }
 }

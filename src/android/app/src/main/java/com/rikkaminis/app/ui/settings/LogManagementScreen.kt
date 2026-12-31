@@ -618,7 +618,7 @@ fun LogDetailScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(fileName) },
+                title = { SettingsTopBarTitle(fileName) },
                 actions = {
                     IconButton(onClick = {
                         // [deep-audit-1041 B-07] Both the existence stat and the

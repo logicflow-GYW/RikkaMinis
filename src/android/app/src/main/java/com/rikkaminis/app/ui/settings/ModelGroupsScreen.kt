@@ -201,7 +201,7 @@ fun ModelGroupsScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(stringResource(R.string.model_groups_model_groups)) },
+                title = { SettingsTopBarTitle(stringResource(R.string.model_groups_model_groups)) },
                 actions = {
                     IconButton(onClick = { showNewGroupDialog = true }) {
                         Icon(Icons.Default.Add, contentDescription = stringResource(R.string.model_groups_new_group))
@@ -210,9 +210,6 @@ fun ModelGroupsScreen(
             )
         },
     ) { padding ->
-        // T313: page background uses SectionDesign.screenBackgroundColor()
-        // (= surfaceContainerLow), so the section cards painted in `surface`
-        // visibly stand out as iOS-style inset-grouped panels.
         LazyColumn(
             state = lazyListState,
             modifier = Modifier

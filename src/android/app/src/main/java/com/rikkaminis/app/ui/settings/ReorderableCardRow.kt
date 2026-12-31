@@ -65,10 +65,11 @@ import com.rikkaminis.app.ui.components.SectionDesign
  */
 @Composable
 internal fun Modifier.cardRow(isFirst: Boolean, isLast: Boolean): Modifier {
+    val square = androidx.compose.foundation.shape.CornerSize(0.dp)
     val shape = when {
         isFirst && isLast -> SectionDesign.CardShape
-        isFirst -> RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)
-        isLast -> RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp)
+        isFirst -> SectionDesign.CardShape.copy(bottomStart = square, bottomEnd = square)
+        isLast -> SectionDesign.CardShape.copy(topStart = square, topEnd = square)
         else -> RectangleShape
     }
     return this

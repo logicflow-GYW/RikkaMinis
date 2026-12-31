@@ -1,6 +1,7 @@
 package com.rikkaminis.app.ui.settings
 
 import androidx.activity.compose.BackHandler
+import com.rikkaminis.app.ui.components.SectionDivider
 
 import com.rikkaminis.app.R
 import com.rikkaminis.app.ui.components.MinisButton
@@ -10,7 +11,6 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,8 +26,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Sort
@@ -75,12 +73,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.res.stringResource
 import com.rikkaminis.app.data.repository.SkillRepository
 import com.rikkaminis.app.ui.markdown.MarkdownText
@@ -892,7 +887,7 @@ fun SkillDetailScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(skill.name) },
+                title = { SettingsTopBarTitle(skill.name) },
                 actions = {
                     // [T-android-skill-export] Export the skill as a .zip and
                     // hand it to the system share sheet — the round-trip
@@ -935,7 +930,7 @@ fun SkillDetailScreen(
                 .verticalScroll(rememberScrollState()),
         ) {
             // ── Meta Section ──
-            DetailSection {
+            SettingsSection {
                 // Name (tap pencil → edit dialog, T155)
                 DetailRow {
                     Text(stringResource(R.string.skill_detail_label_name), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.width(120.dp))
@@ -951,7 +946,7 @@ fun SkillDetailScreen(
                         tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
                     )
                 }
-                DetailDivider()
+                SectionDivider()
 
                 // Version
                 DetailRow {
@@ -959,7 +954,7 @@ fun SkillDetailScreen(
                     Spacer(Modifier.weight(1f))
                     Text(skill.version, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                DetailDivider()
+                SectionDivider()
 
                 // Last Modified
                 DetailRow {
@@ -967,7 +962,7 @@ fun SkillDetailScreen(
                     Spacer(Modifier.weight(1f))
                     Text(relativeTime(skill.updatedAt), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                DetailDivider()
+                SectionDivider()
 
                 // Source
                 DetailRow {
@@ -982,7 +977,7 @@ fun SkillDetailScreen(
             // already exist (updateFromURL / update); the
             // previous TODOs and the "always show Done" flag were stubs.
             val isBusy = updateStatus is UpdateStatus.InProgress
-            DetailSection {
+            SettingsSection {
                 if (skill.importSource == SkillRepository.ImportSource.URL) {
                     DetailRow(clickable = !isBusy, onClick = {
                         if (isBusy) return@DetailRow
@@ -999,19 +994,19 @@ fun SkillDetailScreen(
                             }
                         }
                     }) {
-                        SettingsActionIcon(Icons.Default.Refresh, SettingsIconBlue)
+                        SettingsLeadingIcon(Icons.Default.Refresh)
                         Spacer(Modifier.width(14.dp))
                         Text(stringResource(R.string.skill_detail_update_url), color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
                         Text(relativeTime(skill.updatedAt), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    DetailDivider()
+                    SectionDivider()
                 }
 
                 DetailRow(clickable = !isBusy, onClick = {
                     if (isBusy) return@DetailRow
                     fileUpdateLauncher.launch("*/*")
                 }) {
-                    SettingsActionIcon(Icons.Outlined.Description, SettingsIconBlue)
+                    SettingsLeadingIcon(Icons.Outlined.Description)
                     Spacer(Modifier.width(14.dp))
                     Text(stringResource(R.string.skill_detail_update_file), color = MaterialTheme.colorScheme.primary)
                 }
@@ -1021,7 +1016,7 @@ fun SkillDetailScreen(
                 // clears it back to Idle.
                 when (val s = updateStatus) {
                     is UpdateStatus.InProgress -> {
-                        DetailDivider()
+                        SectionDivider()
                         DetailRow {
                             CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
                             Spacer(Modifier.width(10.dp))
@@ -1029,7 +1024,7 @@ fun SkillDetailScreen(
                         }
                     }
                     is UpdateStatus.Done -> {
-                        DetailDivider()
+                        SectionDivider()
                         DetailRow {
                             Icon(Icons.Default.CheckCircle, contentDescription = null, tint = ChatColors.success, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(10.dp))
@@ -1037,7 +1032,7 @@ fun SkillDetailScreen(
                         }
                     }
                     is UpdateStatus.Failed -> {
-                        DetailDivider()
+                        SectionDivider()
                         DetailRow {
                             Icon(Icons.Default.Error, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(10.dp))
@@ -1054,7 +1049,7 @@ fun SkillDetailScreen(
             val preview = previewLines.joinToString("\n") + if (hasMore) "\n…" else ""
 
             if (preview.isNotEmpty()) {
-                DetailSection(header = "Description") {
+                SettingsSection(header = "Description") {
                     Column(modifier = Modifier.padding(14.dp)) {
                         MarkdownText(
                             markdown = preview,
@@ -1086,9 +1081,9 @@ fun SkillDetailScreen(
                 }
             }
             val skillFiles = loadedSkillFiles ?: emptyList()
-            DetailSection(header = "Files") {
+            SettingsSection(header = stringResource(R.string.filebrowser_title)) {
                 skillFiles.forEachIndexed { index, relativePath ->
-                    if (index > 0) DetailDivider()
+                    if (index > 0) SectionDivider()
                     DetailRow(clickable = true, onClick = { onFileClick(skill.id, relativePath) }) {
                         Icon(Icons.Outlined.Description, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(10.dp))
@@ -1212,37 +1207,6 @@ fun SkillDetailScreen(
     }
 }
 
-/** A grouped card section matching iOS List section style. */
-@Composable
-private fun DetailSection(
-    header: String? = null,
-    content: @Composable () -> Unit,
-) {
-    Column(
-        modifier = Modifier.fillMaxWidth().padding(top = 20.dp),
-    ) {
-        if (header != null) {
-            Text(
-                text = header.uppercase(),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
-                letterSpacing = 0.5.sp,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-            )
-        }
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(MaterialTheme.colorScheme.surfaceContainerLow),
-        ) {
-            content()
-        }
-    }
-}
-
 @Composable
 private fun DetailRow(
     clickable: Boolean = false,
@@ -1258,17 +1222,6 @@ private fun DetailRow(
     ) {
         content()
     }
-}
-
-@Composable
-private fun DetailDivider() {
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 14.dp, end = 14.dp)
-            .height(0.5.dp)
-            .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
-    )
 }
 
 /**
@@ -1303,49 +1256,6 @@ private fun shareSkillZip(context: android.content.Context, zip: java.io.File) {
     ).apply { addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK) }
     runCatching { context.startActivity(chooser) }.onFailure {
         Toast.makeText(context, context.getString(R.string.skill_export_failed), Toast.LENGTH_SHORT).show()
-    }
-}
-
-/** [T-android-skill-icon-circular] The same iOS-system-palette values the main
- *  Settings rows use (SettingsScreen): blue for navigational/remote actions,
- *  green for local filesystem operations. Read from the chat palette so they
- *  follow the active theme. */
-private val SettingsIconBlue: Color
-    @Composable
-    @ReadOnlyComposable
-    get() = ChatColors.link
-
-/**
- * [T-android-skill-icon-circular] A colored circular badge with a white glyph
- * centered inside, for the skill detail ACTION rows (Update from URL / Update
- * from file).
- *
- * Spec is copied VERBATIM from the main Settings page rows
- * (SettingsScreen's row icon: a 30dp circle filled with `iconColor`, holding a
- * 16dp white glyph, followed by a 14dp gap) — keep the two surfaces identical;
- * don't retune one without the other. Mirrors iOS `SettingsActionIcon`
- * (d431cfc7), which copied its own Settings spec the same way.
- *
- * Before this, the action rows used a bare 18dp tinted glyph with no container,
- * so they read as a different visual language from every other settings surface.
- */
-@Composable
-private fun SettingsActionIcon(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    iconColor: Color,
-) {
-    Box(
-        modifier = Modifier
-            .size(30.dp)
-            .background(color = iconColor, shape = CircleShape),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = Color.White,
-            modifier = Modifier.size(16.dp),
-        )
     }
 }
 
@@ -1517,7 +1427,7 @@ fun SkillFileViewerScreen(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
-                title = { Text(fileName) },
+                title = { SettingsTopBarTitle(fileName) },
                 actions = {
                     if (isEditing) {
                         MinisTextButton(onClick = {

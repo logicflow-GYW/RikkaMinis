@@ -1,20 +1,22 @@
 package com.rikkaminis.app.ui.settings
 
 import android.content.Context
+import com.rikkaminis.app.ui.components.SectionCard
+import com.rikkaminis.app.ui.components.SectionHeader
+import com.rikkaminis.app.ui.components.SectionFooter
+import com.rikkaminis.app.ui.components.SectionDivider
+import com.rikkaminis.app.ui.components.SectionDesign
+import androidx.compose.material3.HorizontalDivider
 import android.content.SharedPreferences
 import com.rikkaminis.app.R
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
@@ -32,7 +34,6 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
@@ -42,7 +43,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.rikkaminis.app.config.PrefsWriteBus
 import com.rikkaminis.app.data.AgentRuntimeLimitsPrefs
 import com.rikkaminis.app.data.ConcurrencyPrefs
@@ -941,40 +941,15 @@ internal fun LimitsSectionCard(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(top = 20.dp),
-    ) {
-        Text(
-            text = title.uppercase(),
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontWeight = FontWeight.Medium,
-            letterSpacing = 0.5.sp,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp).semantics { heading() },
-        )
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(color = MaterialTheme.colorScheme.surfaceContainerLow),
-        ) {
-            content()
-        }
+    Column(modifier.fillMaxWidth().padding(top = SectionDesign.SectionTopGap)) {
+        SectionHeader(title, modifier = Modifier.semantics { heading() })
+        SectionCard { content() }
     }
 }
 
 @Composable
 internal fun LimitsSectionFooter(text: String) {
-    Text(
-        text = text,
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
-        lineHeight = 16.sp,
-    )
+    SectionFooter(text)
 }
 
 /**
@@ -1017,13 +992,7 @@ internal fun LimitsActionRow(
             }
         }
         if (showDivider) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 16.dp, end = 16.dp)
-                    .height(0.5.dp)
-                    .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
-            )
+            SectionDivider()
         }
     }
 }
@@ -1067,13 +1036,7 @@ internal fun LimitsSwitchRow(
             )
         }
         if (showDivider) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 16.dp, end = 16.dp)
-                    .height(0.5.dp)
-                    .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
-            )
+            SectionDivider()
         }
     }
 }
@@ -1195,7 +1158,6 @@ internal fun LimitsSliderRow(
                         text = subtitle,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        lineHeight = 15.sp,
                     )
                 }
             }
@@ -1220,12 +1182,10 @@ internal fun LimitsSliderRow(
             steps = remember(min, max) { sliderStepsFor(min, max) },
         )
         if (showDivider) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 6.dp)
-                    .height(0.5.dp)
-                    .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+            HorizontalDivider(
+                modifier = Modifier.padding(top = 6.dp),
+                thickness = SectionDesign.DividerThickness,
+                color = SectionDesign.dividerColor(),
             )
         }
     }

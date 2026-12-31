@@ -131,7 +131,7 @@ fun AgentLoopModelsScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(stringResource(R.string.agent_loop_section_title)) },
+                title = { SettingsTopBarTitle(stringResource(R.string.agent_loop_section_title)) },
             )
         },
     ) { padding ->

@@ -1,5 +1,6 @@
 package com.rikkaminis.app.ui.settings
 
+import androidx.compose.material3.MaterialTheme
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
@@ -14,7 +15,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import com.rikkaminis.app.R
@@ -100,7 +100,7 @@ internal fun A11yRevokedRepairSection(revoked: Boolean, shizukuReady: Boolean) {
     ) {
         SettingsRow(
             icon = Icons.Outlined.Build,
-            iconColor = Color(0xFFFF3B30),
+            iconColor = MaterialTheme.colorScheme.error,
             title = stringResource(
                 if (shizukuReady) R.string.a11y_repair_row_shizuku
                 else R.string.a11y_repair_row_manual
@@ -155,7 +155,7 @@ internal fun A11yOemKeepAliveSection(degraded: Boolean) {
     ) {
         SettingsRow(
             icon = Icons.Outlined.RestartAlt,
-            iconColor = Color(0xFFFF9500),
+            iconColor = MaterialTheme.colorScheme.tertiary,
             title = stringResource(R.string.system_permissions_a11y_oem_autostart),
             subtitle = stringResource(R.string.system_permissions_a11y_oem_autostart_sub),
             onClick = {
@@ -166,7 +166,7 @@ internal fun A11yOemKeepAliveSection(degraded: Boolean) {
         )
         SettingsRow(
             icon = Icons.Outlined.BatteryAlert,
-            iconColor = Color(0xFFFF9500),
+            iconColor = MaterialTheme.colorScheme.tertiary,
             title = stringResource(R.string.system_permissions_a11y_oem_battery),
             subtitle = stringResource(R.string.system_permissions_a11y_oem_battery_sub),
             onClick = {

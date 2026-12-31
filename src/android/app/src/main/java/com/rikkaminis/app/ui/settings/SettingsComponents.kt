@@ -78,6 +78,41 @@ import dev.chrisbanes.haze.rememberHazeState
 
 // ─── Scaffold ──────────────────────────────────────────────────────────────────
 
+@Composable
+internal fun SettingsTopBarTitle(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.titleLarge,
+        fontWeight = FontWeight.Medium,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
+/** Default navigation icons share the home-page tint. Status colors remain semantic. */
+@Composable
+internal fun SettingsLeadingIcon(
+    icon: ImageVector,
+    color: Color = MaterialTheme.colorScheme.primary,
+) {
+    val colors = MaterialTheme.colorScheme
+    val standard = color == colors.primary
+    Box(
+        modifier = Modifier.size(40.dp).background(
+            if (standard) colors.secondaryContainer else color.copy(alpha = 0.12f),
+            MaterialTheme.shapes.small,
+        ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (standard) colors.onSecondaryContainer else color,
+            modifier = Modifier.size(24.dp),
+        )
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScaffold(
@@ -105,34 +140,29 @@ fun SettingsScaffold(
         topBar = {
             Box {
                 GlassTopBarLayers(backdrop, scrolledUnder, MaterialTheme.colorScheme.background)
-            val titleSlot: @Composable () -> Unit = {
-                Text(
-                    title,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-            val navigationSlot: @Composable () -> Unit = {
-                navigation?.invoke()
-            }
-            if (centerTitle) {
-                CenterAlignedTopAppBar(
-                    title = titleSlot,
-                    navigationIcon = navigationSlot,
-                    actions = { actions?.invoke() },
-                    colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
-                        containerColor = if (backdrop != null) Color.Transparent else MaterialTheme.colorScheme.background,
-                    ),
-                )
-            } else {
-                TopAppBar(
-                    title = titleSlot,
-                    navigationIcon = navigationSlot,
-                    actions = { actions?.invoke() },
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = if (backdrop != null) Color.Transparent else MaterialTheme.colorScheme.background,
-                    ),
-                )
-            }
+                val titleSlot: @Composable () -> Unit = { SettingsTopBarTitle(title) }
+                val navigationSlot: @Composable () -> Unit = {
+                    navigation?.invoke()
+                }
+                if (centerTitle) {
+                    CenterAlignedTopAppBar(
+                        title = titleSlot,
+                        navigationIcon = navigationSlot,
+                        actions = { actions?.invoke() },
+                        colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
+                            containerColor = if (backdrop != null) Color.Transparent else MaterialTheme.colorScheme.background,
+                        ),
+                    )
+                } else {
+                    TopAppBar(
+                        title = titleSlot,
+                        navigationIcon = navigationSlot,
+                        actions = { actions?.invoke() },
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = if (backdrop != null) Color.Transparent else MaterialTheme.colorScheme.background,
+                        ),
+                    )
+                }
             }
         },
         floatingActionButton = { floatingActionButton?.invoke() },
@@ -220,28 +250,24 @@ fun SettingsRow(
                 // is what made a no-subtitle last row read ~50px shorter.
                 .heightIn(min = minHeight)
                 .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             // #10 keep the trailing control (Switch/value) vertically centered
             // against the title — already centered, kept explicit.
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (icon != null) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = iconColor,
-                    modifier = Modifier.size(24.dp),
-                )
-                Spacer(Modifier.width(14.dp))
+                SettingsLeadingIcon(icon, iconColor)
+                Spacer(Modifier.width(16.dp))
             }
 
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(1.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 Text(
                     text = title,
                     style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
                     color = titleColor,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -249,7 +275,7 @@ fun SettingsRow(
                 if (subtitle != null) {
                     Text(
                         text = subtitle,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 3,
                         overflow = TextOverflow.Ellipsis,
@@ -274,11 +300,11 @@ fun SettingsRow(
         }
 
         if (showDivider) {
-            val insetStart = if (icon != null) 52.dp else 14.dp
+            val insetStart = if (icon != null) 72.dp else 16.dp
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = insetStart, end = 14.dp)
+                    .padding(start = insetStart, end = 16.dp)
                     .height(SectionDesign.DividerThickness)
                     .background(SectionDesign.dividerColor()),
             )
@@ -397,11 +423,12 @@ fun SettingsChoiceRow(
         ) {
             if (leading != null) {
                 leading()
-                Spacer(Modifier.width(12.dp))
+                Spacer(Modifier.width(16.dp))
             }
             Text(
                 title,
                 style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Medium,
                 color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.weight(1f),
             )
@@ -418,7 +445,7 @@ fun SettingsChoiceRow(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 16.dp, end = 14.dp)
+                    .padding(start = if (leading == null) 16.dp else 72.dp, end = 16.dp)
                     .height(SectionDesign.DividerThickness)
                     .background(SectionDesign.dividerColor()),
             )

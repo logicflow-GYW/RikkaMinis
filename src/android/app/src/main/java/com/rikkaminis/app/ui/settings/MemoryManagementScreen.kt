@@ -463,7 +463,7 @@ fun MemoryFileEditScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(fileName) },
+                title = { SettingsTopBarTitle(fileName) },
                 actions = {
                     // [T-android-memory-file-jank] Edit <-> Save swap. In
                     // read-only mode we show the pencil; while editing we show

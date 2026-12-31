@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -427,12 +426,12 @@ private fun ExpandableModelRow(model: ModelStats, showDivider: Boolean) {
         }
 
         if (showDivider) {
-            val divider = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+            val divider = com.rikkaminis.app.ui.components.SectionDesign.dividerColor()
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(start = 16.dp, end = 14.dp)
-                    .height(0.5.dp)
+                    .height(com.rikkaminis.app.ui.components.SectionDesign.DividerThickness)
                     .background(divider),
             )
         }
