@@ -77,6 +77,7 @@ internal class ScheduledNotificationScheduler(
             try {
                 alarms.register(entry)
                 entry.remove("restore_error")
+                entry.remove("delivery_error")
             } catch (e: Exception) {
                 // Keep an explicit failure visible in pending, so a denied
                 // exact-alarm permission cannot masquerade as a queued alarm.
@@ -95,7 +96,15 @@ internal class ScheduledNotificationScheduler(
         if (generation != currentGeneration || entry.optLong("trigger_at_ms", Long.MAX_VALUE) > now()) {
             return@transaction false
         }
-        post(entry) // A denied post retains its row for recovery.
+        try {
+            post(entry)
+        } catch (e: SecurityException) {
+            // The one-shot alarm has fired. Keep the row for recovery and
+            // make it clear that no further delivery is currently queued.
+            entry.put("delivery_error", "notification_denied")
+            store.upsertDurably(entry)
+            throw e
+        }
         val remaining = store.loadAll()
         removeAllById(remaining, id)
         store.replaceDurably(remaining)
@@ -108,6 +117,7 @@ internal class ScheduledNotificationScheduler(
             val entry = all.getJSONObject(i)
             entry.put("status", when {
                 entry.has("restore_error") -> "restore_failed"
+                entry.has("delivery_error") -> "delivery_failed"
                 entry.optLong("trigger_at_ms", Long.MAX_VALUE) <= now() -> "awaiting_delivery"
                 else -> "scheduled"
             })
