@@ -47,7 +47,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AppShortcut
-import androidx.compose.material.icons.filled.PlaylistAdd
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Description
@@ -2538,7 +2538,7 @@ internal fun ChatInputArea(
                             contentColor = MaterialTheme.colorScheme.onPrimary,
                         ) {
                             Icon(
-                                imageVector = if (isStreaming) Icons.Default.PlaylistAdd else Icons.AutoMirrored.Filled.Send,
+                                imageVector = if (isStreaming) Icons.AutoMirrored.Filled.PlaylistAdd else Icons.AutoMirrored.Filled.Send,
                                 contentDescription = stringResource(
                                     if (isStreaming) R.string.composer_queue_message else R.string.composer_send_message,
                                 ),
