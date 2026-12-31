@@ -4662,40 +4662,42 @@ fun ChatScreen(
                     .fillMaxWidth()
                     .onSizeChanged { composerHeightPx = it.height },
             ) {
-            ChatInputArea(
-                viewModel = viewModel,
-                // [composer-glass-1115] Input-bar background effect (haze) +
-                // its two knobs from Settings → Appearance → Chat Tuning.
-                hazeState = hazeState,
-                composerGlassEnabled = composerGlassOn,
-                composerGlassBlurDp = tuning.composerGlassBlurDp,
-                composerGlassTintPct = tuning.composerGlassTintPct,
-                // [da1023-F] Active id, not the route arg: the composer's
-                // downstream consumers (MoveToSessionSheet's self-filter,
-                // attachment add) must follow the promoted session.
-                sessionId = viewModel.currentSessionId,
-                chatRepository = chatRepository,
-                chatActions = chatActions,
-                isStreaming = isStreaming,
-                isNearBottom = isNearBottom,
-                onFollowEvent = { followState = dispatchFollow(sessionId, followState, it, listState, isUserDragging, isStreaming) },
-                onMoveToSession = onMoveToSession,
-                onOpenModelPicker = { showModelPicker = true },
-                onPreviewAttachment = onPreviewAttachment,
-                onPreviewImageGallery = { items, idx -> previewImageGallery = items to idx },
-                onOpenWebAppSheet = { target -> webAppSheetTarget = target },
-                chatInputFontScale = chatInputFontScale,
-                inputMaxLines = tuning.inputMaxLines,
-                sendSwipeThresholdDp = tuning.sendSwipeThresholdDp,
-                onPickMedia = pickMedia,
-                onPickFile = pickFile,
-                onLaunchCamera = launchCamera,
-                onLaunchCameraPermission = { cameraPermissionLauncher.launch(android.Manifest.permission.CAMERA) },
-                keyboardController = keyboardController,
-                focusManager = focusManager,
-                coroutineScope = coroutineScope,
-                inputFocusRequester = inputFocusRequester,
-            )
+                ComposerTheme {
+                    ChatInputArea(
+                        viewModel = viewModel,
+                        // [composer-glass-1115] Input-bar background effect (haze) +
+                        // its two knobs from Settings → Appearance → Chat Tuning.
+                        hazeState = hazeState,
+                        composerGlassEnabled = composerGlassOn,
+                        composerGlassBlurDp = tuning.composerGlassBlurDp,
+                        composerGlassTintPct = tuning.composerGlassTintPct,
+                        // [da1023-F] Active id, not the route arg: the composer's
+                        // downstream consumers (MoveToSessionSheet's self-filter,
+                        // attachment add) must follow the promoted session.
+                        sessionId = viewModel.currentSessionId,
+                        chatRepository = chatRepository,
+                        chatActions = chatActions,
+                        isStreaming = isStreaming,
+                        isNearBottom = isNearBottom,
+                        onFollowEvent = { followState = dispatchFollow(sessionId, followState, it, listState, isUserDragging, isStreaming) },
+                        onMoveToSession = onMoveToSession,
+                        onOpenModelPicker = { showModelPicker = true },
+                        onPreviewAttachment = onPreviewAttachment,
+                        onPreviewImageGallery = { items, idx -> previewImageGallery = items to idx },
+                        onOpenWebAppSheet = { target -> webAppSheetTarget = target },
+                        chatInputFontScale = chatInputFontScale,
+                        inputMaxLines = tuning.inputMaxLines,
+                        sendSwipeThresholdDp = tuning.sendSwipeThresholdDp,
+                        onPickMedia = pickMedia,
+                        onPickFile = pickFile,
+                        onLaunchCamera = launchCamera,
+                        onLaunchCameraPermission = { cameraPermissionLauncher.launch(android.Manifest.permission.CAMERA) },
+                        keyboardController = keyboardController,
+                        focusManager = focusManager,
+                        coroutineScope = coroutineScope,
+                        inputFocusRequester = inputFocusRequester,
+                    )
+                }
             } // end [composer-glass-1115] measuring wrapper
 
             // [T-context-exhausted-dialog] iOS 'Context Full' alert parity:

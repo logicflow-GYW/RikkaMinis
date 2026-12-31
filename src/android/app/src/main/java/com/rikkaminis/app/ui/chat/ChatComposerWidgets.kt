@@ -31,8 +31,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material3.FilledIconButton
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CheckCircle
@@ -170,27 +168,27 @@ internal fun AttachmentChip(
     }
 }
 
-/** A 40 dp visual button in Material's 48 dp interactive slot. */
+// ─── Input Circle Button (iOS: 34×34 circle, secondary bg + border) ─────────
+
 @Composable
 internal fun InputCircleButton(
     onClick: () -> Unit,
-    enabled: Boolean = true,
-    background: Color = ChatColors.inputIconBg,
-    contentColor: Color = ChatColors.secondaryText,
     content: @Composable () -> Unit,
 ) {
-    FilledIconButton(
-        onClick = onClick,
-        enabled = enabled,
-        colors = IconButtonDefaults.filledIconButtonColors(
-            containerColor = background,
-            contentColor = contentColor,
-            disabledContainerColor = ChatColors.sendButtonDisabled,
-            disabledContentColor = ChatColors.tertiaryText,
-        ),
-        content = content,
-    )
+    Box(
+        modifier = Modifier
+            .size(38.dp)
+            .background(ChatColors.inputIconBg, CircleShape)
+            .border(0.5.dp, ChatColors.inputIconBorder, CircleShape)
+            .clip(CircleShape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        content()
+    }
 }
+// MicButton removed with the voice-input feature (had no callers left).
+
 
 // ─── Tool Preview Thumbnail (iOS: ToolPreviewThumbnail — tool-specific preview) ──
 
