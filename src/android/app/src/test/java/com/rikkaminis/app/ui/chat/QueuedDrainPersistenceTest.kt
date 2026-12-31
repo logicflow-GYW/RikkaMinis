@@ -77,6 +77,15 @@ class QueuedDrainPersistenceTest {
     // ── the appended entity is bound ───────────────────────────────────────
 
     @Test
+    fun `mid-loop injection binds persisted answers to the new placeholder before publication`() {
+        val body = injectBody()
+        val placeholder = body.indexOf("val nextAssistantMsg = ChatMessage(")
+        val binding = body.indexOf("persistingBubbleId = newAssistantId")
+        val publish = body.indexOf("_messages.value = _messages.value + queuedUserMsg + nextAssistantMsg")
+        assertTrue(placeholder >= 0 && binding > placeholder && publish > binding)
+    }
+
+    @Test
     fun `the appended user entity is bound to a val`() {
         val body = drainBody()
         assertTrue(

@@ -29,10 +29,11 @@ class MessageSearchSheetTest {
             ChatMessage("user", "user", "two"),
             ChatMessage("runtime", "assistant", "three"),
         )
-        val live = mapOf("runtime" to listOf("db3", "db4"))
+        // Same-VM transcript reload replaced the old bubble with a merged row.
+        val live = mapOf("old-runtime" to listOf("db2"), "runtime" to listOf("db3", "db4"))
         val rows = buildAggregateChatItems(messages)
         for ((id, expected) in listOf("db2" to 0, "user" to 1, "db4" to 2, "missing" to -1)) {
-            val target = focusBubbleId(id, live)
+            val target = focusBubbleId(id, live, messages)
             assertEquals(expected, focusRowIndex(rows, target))
             if (expected >= 0) assertEquals(messages.size - expected, focusTailSize(messages, target))
         }

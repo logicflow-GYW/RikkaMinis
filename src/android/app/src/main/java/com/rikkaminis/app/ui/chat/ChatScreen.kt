@@ -3595,7 +3595,7 @@ fun ChatScreen(
                 LaunchedEffect(pendingFocusId, flatItems, window) {
                     val requestedId = pendingFocusId ?: return@LaunchedEffect
                     if (flatItems.isEmpty() || messages.isEmpty()) return@LaunchedEffect
-                    val target = focusBubbleId(requestedId, viewModel.liveRowIdsSnapshot())
+                    val target = focusBubbleId(requestedId, viewModel.liveRowIdsSnapshot(), viewModel.messages.value)
                     val idx = focusRowIndex(flatItems, target)
                     if (idx < 0 || focusTailSize(messages, target) == null) {
                         if (viewModel.ensureFocusInWindow(target)) return@LaunchedEffect
