@@ -673,7 +673,8 @@ internal class AgentLoopEngine(
         var pendingToolTurn: CompletedToolTurnPersistence? = null
         var contextPause: ContextPauseDescriptor? = null
         var unknownToolOutcome = false
-        var retryLogicalRoundId: String? = null
+        // A budget pause can precede the first attempt of a resumed request.
+        var retryLogicalRoundId = host.pendingContextLogicalRoundId
         var retryRequestPreparer: ContextRequestPreparer? = null
         val correctedWindows = mutableMapOf<String, Int>().apply {
             host.pendingProviderWindow?.let { (scope, limit) -> put(scope, limit) }
@@ -755,8 +756,7 @@ internal class AgentLoopEngine(
 
             // The final request preparer below owns all history recovery.
             // Old usage is pressure evidence, never a send admission verdict.
-            val logicalRoundId = retryLogicalRoundId ?: if (turn == 0) host.pendingContextLogicalRoundId
-                ?: java.util.UUID.randomUUID().toString() else java.util.UUID.randomUUID().toString()
+            val logicalRoundId = retryLogicalRoundId ?: java.util.UUID.randomUUID().toString()
             val requestPreparer = retryRequestPreparer ?: ContextRequestPreparer(host)
             retryLogicalRoundId = null
             retryRequestPreparer = null
@@ -944,6 +944,7 @@ internal class AgentLoopEngine(
                     // path both call `turnTextSb.setLength(0)` before looping),
                     // so the buffer is empty here and the fold would be a no-op.
                     // Pinned by AgentLoopBudgetStopExitTest.
+                    retryLogicalRoundId = logicalRoundId
                     break@turnLoop
                 }
                 var priorCooldown = host.groupRouter.activeCooldown(routeEntryId)
@@ -1000,6 +1001,7 @@ internal class AgentLoopEngine(
                         // condition's state, and the labeled break leaves the
                         // loop either way) — the label is what stops the turn
                         // from running on to the success tail.
+                        retryLogicalRoundId = logicalRoundId
                         break@turnLoop
                     }
                     // T7-D: 旁路验证 —— ProviderAttemptStarted
@@ -4680,7 +4682,9 @@ internal class AgentLoopEngine(
                 contextPause = ContextPauseDescriptor(
                     reason = RUN_BUDGET + reason,
                     runId = runId,
-                    logicalRoundId = java.util.UUID.randomUUID().toString(),
+                    // A retry still owes the same response. After completed
+                    // tool results or visible continuations a new round begins.
+                    logicalRoundId = retryLogicalRoundId ?: java.util.UUID.randomUUID().toString(),
                     providerScope = scope,
                     modelId = loopState.currentProvider.model.id,
                     inputTokens = loopState.lastContextTokens.toLong(),
