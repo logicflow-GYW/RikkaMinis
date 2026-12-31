@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -44,7 +43,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
@@ -54,9 +52,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 
 import com.rikkaminis.app.R
+import com.rikkaminis.app.ui.components.SectionCard
+import com.rikkaminis.app.ui.components.SectionDesign
+import com.rikkaminis.app.ui.components.SectionFooter
+import com.rikkaminis.app.ui.components.SectionHeader
 import com.rikkaminis.app.ui.chat.topBarTail
 import com.rikkaminis.app.ui.components.GlassTopBarLayers
 import com.rikkaminis.app.ui.components.LocalGlassBackdrop
@@ -66,7 +67,7 @@ import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 
 /**
- * Shared primitives for settings pages. Grouped-card layout (iOS/ChatGPT style).
+ * Shared primitives for settings pages.
  *
  * Structure:
  *   SettingsScaffold(title, actions?) {
@@ -76,6 +77,41 @@ import dev.chrisbanes.haze.rememberHazeState
  */
 
 // ─── Scaffold ──────────────────────────────────────────────────────────────────
+
+@Composable
+internal fun SettingsTopBarTitle(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.titleLarge,
+        fontWeight = FontWeight.Medium,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
+/** Default navigation icons share the home-page tint. Status colors remain semantic. */
+@Composable
+internal fun SettingsLeadingIcon(
+    icon: ImageVector,
+    color: Color = MaterialTheme.colorScheme.primary,
+) {
+    val colors = MaterialTheme.colorScheme
+    val standard = color == colors.primary
+    Box(
+        modifier = Modifier.size(40.dp).background(
+            if (standard) colors.secondaryContainer else color.copy(alpha = 0.12f),
+            MaterialTheme.shapes.small,
+        ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (standard) colors.onSecondaryContainer else color,
+            modifier = Modifier.size(24.dp),
+        )
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -104,34 +140,29 @@ fun SettingsScaffold(
         topBar = {
             Box {
                 GlassTopBarLayers(backdrop, scrolledUnder, MaterialTheme.colorScheme.background)
-            val titleSlot: @Composable () -> Unit = {
-                Text(
-                    title,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-            val navigationSlot: @Composable () -> Unit = {
-                navigation?.invoke()
-            }
-            if (centerTitle) {
-                CenterAlignedTopAppBar(
-                    title = titleSlot,
-                    navigationIcon = navigationSlot,
-                    actions = { actions?.invoke() },
-                    colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
-                        containerColor = if (backdrop != null) Color.Transparent else MaterialTheme.colorScheme.background,
-                    ),
-                )
-            } else {
-                TopAppBar(
-                    title = titleSlot,
-                    navigationIcon = navigationSlot,
-                    actions = { actions?.invoke() },
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = if (backdrop != null) Color.Transparent else MaterialTheme.colorScheme.background,
-                    ),
-                )
-            }
+                val titleSlot: @Composable () -> Unit = { SettingsTopBarTitle(title) }
+                val navigationSlot: @Composable () -> Unit = {
+                    navigation?.invoke()
+                }
+                if (centerTitle) {
+                    CenterAlignedTopAppBar(
+                        title = titleSlot,
+                        navigationIcon = navigationSlot,
+                        actions = { actions?.invoke() },
+                        colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
+                            containerColor = if (backdrop != null) Color.Transparent else MaterialTheme.colorScheme.background,
+                        ),
+                    )
+                } else {
+                    TopAppBar(
+                        title = titleSlot,
+                        navigationIcon = navigationSlot,
+                        actions = { actions?.invoke() },
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = if (backdrop != null) Color.Transparent else MaterialTheme.colorScheme.background,
+                        ),
+                    )
+                }
             }
         },
         floatingActionButton = { floatingActionButton?.invoke() },
@@ -167,7 +198,7 @@ fun SettingsScaffold(
 // ─── Section ───────────────────────────────────────────────────────────────────
 
 /**
- * A grouped section — optional small-caps header + rounded card + optional footer caption.
+ * A grouped section — optional header + rounded card + optional footer caption.
  * Children (SettingsRow / SettingsSwitchRow / …) appear inside the card; dividers auto-inset.
  */
 @Composable
@@ -177,61 +208,17 @@ fun SettingsSection(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    // [T-android-settings-ui-md3] Section vertical rhythm normalized to the 4dp
-    // grid (fix_android_settings_ui.md #13): 24dp between sections instead of the
-    // off-grid 20dp. Applied as top padding so the first section under a TopAppBar
-    // keeps a consistent gap too.
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(top = 24.dp),
-    ) {
-        if (header != null) {
-            Text(
-                text = header.uppercase(),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontWeight = FontWeight.Medium,
-                letterSpacing = 0.5.sp,
-                // [T-android-settings-ui-md3] #5 header→card gap = 8dp (was 6dp,
-                // off-grid). Horizontal stays 32dp to align the header text with
-                // the inset card's content.
-                modifier = Modifier.padding(start = 32.dp, end = 32.dp, bottom = 8.dp),
-            )
-        }
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                // [T-android-settings-ui-md3] #2 give the card a bottom breathing
-                // space so the LAST row isn't flush against the rounded edge.
-                // Rows carry their own vertical padding; this adds the missing
-                // tail. Top stays 0 — the first row's own top padding handles it.
-                .padding(bottom = 8.dp),
-            content = content,
-        )
-        if (footer != null) {
-            Text(
-                text = footer,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                // [T-android-settings-ui-md3] #6 explanatory footer: 8dp below the
-                // card, 4dp before the next section (the parent's 24dp top padding
-                // already provides separation, so keep the footer's own bottom
-                // tight at 4dp).
-                modifier = Modifier.padding(start = 32.dp, end = 32.dp, top = 8.dp, bottom = 4.dp),
-                lineHeight = 16.sp,
-            )
-        }
+    Column(modifier.fillMaxWidth().padding(top = SectionDesign.SectionTopGap)) {
+        if (header != null) SectionHeader(header)
+        SectionCard(content = content)
+        if (footer != null) SectionFooter(footer)
     }
 }
 
 // ─── Row primitives ────────────────────────────────────────────────────────────
 
 /**
- * Generic row: left icon (optional colored circle) + title/subtitle + trailing slot + optional chevron.
+ * Generic row: left icon (optional leading icon) + title/subtitle + trailing slot + optional chevron.
  * Pass `showDivider = false` on the last row of a section.
  */
 @Composable
@@ -263,35 +250,24 @@ fun SettingsRow(
                 // is what made a no-subtitle last row read ~50px shorter.
                 .heightIn(min = minHeight)
                 .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             // #10 keep the trailing control (Switch/value) vertically centered
             // against the title — already centered, kept explicit.
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (icon != null) {
-                Box(
-                    modifier = Modifier
-                        .size(30.dp)
-                        .background(iconColor, RoundedCornerShape(8.dp)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-                Spacer(Modifier.width(14.dp))
+                SettingsLeadingIcon(icon, iconColor)
+                Spacer(Modifier.width(16.dp))
             }
 
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(1.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 Text(
                     text = title,
                     style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
                     color = titleColor,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -299,7 +275,7 @@ fun SettingsRow(
                 if (subtitle != null) {
                     Text(
                         text = subtitle,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 3,
                         overflow = TextOverflow.Ellipsis,
@@ -324,13 +300,13 @@ fun SettingsRow(
         }
 
         if (showDivider) {
-            val insetStart = if (icon != null) 58.dp else 14.dp
+            val insetStart = if (icon != null) 72.dp else 16.dp
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = insetStart, end = 14.dp)
-                    .height(0.5.dp)
-                    .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                    .padding(start = insetStart, end = 16.dp)
+                    .height(SectionDesign.DividerThickness)
+                    .background(SectionDesign.dividerColor()),
             )
         }
     }
@@ -447,11 +423,12 @@ fun SettingsChoiceRow(
         ) {
             if (leading != null) {
                 leading()
-                Spacer(Modifier.width(12.dp))
+                Spacer(Modifier.width(16.dp))
             }
             Text(
                 title,
                 style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Medium,
                 color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.weight(1f),
             )
@@ -468,9 +445,9 @@ fun SettingsChoiceRow(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 16.dp, end = 14.dp)
-                    .height(0.5.dp)
-                    .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                    .padding(start = if (leading == null) 16.dp else 72.dp, end = 16.dp)
+                    .height(SectionDesign.DividerThickness)
+                    .background(SectionDesign.dividerColor()),
             )
         }
     }

@@ -123,7 +123,7 @@ class UiSimplificationIntegrationTest {
     @Test fun `agent loop screen shows only its app bar title and one compact top gap`() {
         val screen = source("ui/settings/AgentLoopModelsScreen.kt")
         assertEquals(1, Regex("\\bR\\.string\\.agent_loop_section_title\\b").findAll(screen).count())
-        assertTrue(screen.contains("title = { Text(stringResource(R.string.agent_loop_section_title)) }"))
+        assertTrue(screen.contains("title = { SettingsTopBarTitle(stringResource(R.string.agent_loop_section_title)) }"))
         val top = screen.substringAfter("LazyColumn(", "").substringBefore("agentLoopModelsSectionItems(", "")
         assertEquals(1, top.split("Spacer(").size - 1)
         assertTrue(top.contains("Spacer(modifier = Modifier.height(SectionDesign.FirstSectionTopGap))"))

@@ -243,7 +243,8 @@ class ComposerClearResidueWiringTest {
         )
         assertTrue(
             "the guard must be given the ViewModel copy as well (arm B needs both)",
-            args.contains("vmText = inputText"),
+            code.contains("val committedText = viewModel.inputText.value") &&
+                args.contains("vmText = committedText"),
         )
     }
 

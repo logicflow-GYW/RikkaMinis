@@ -13,116 +13,72 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 
-// Teal accent — fork brand color (kept after the iOS tree was removed)
-private val TealPrimary = Color(0xFF2E8B8B)
-private val TealOnPrimary = Color(0xFFFFFFFF)
-private val TealPrimaryContainer = Color(0xFFB2DFDB)
-private val TealOnPrimaryContainer = Color(0xFF00332F)
-private val TealSecondary = Color(0xFF4A6360)
-private val TealOnSecondary = Color(0xFFFFFFFF)
-private val TealSecondaryContainer = Color(0xFFCCE8E4)
-private val TealOnSecondaryContainer = Color(0xFF05201D)
-private val TealTertiary = Color(0xFF46617A)
-private val TealOnTertiary = Color(0xFFFFFFFF)
-private val TealTertiaryContainer = Color(0xFFCDE5FF)
-private val TealOnTertiaryContainer = Color(0xFF001D32)
-private val TealBackground = Color(0xFFF5FAFA)
-private val TealOnBackground = Color(0xFF171D1C)
-private val TealSurface = Color(0xFFF5FAFA)
-private val TealOnSurface = Color(0xFF171D1C)
-private val TealSurfaceVariant = Color(0xFFDAE5E2)
-private val TealOnSurfaceVariant = Color(0xFF3F4947)
-private val TealOutline = Color(0xFF6F7977)
-
-private val TealDarkPrimary = Color(0xFF4DD9D9)
-private val TealDarkOnPrimary = Color(0xFF003737)
-private val TealDarkPrimaryContainer = Color(0xFF1A6B6B)
-private val TealDarkOnPrimaryContainer = Color(0xFFB2DFDB)
-private val TealDarkSecondary = Color(0xFFB1CCC8)
-private val TealDarkOnSecondary = Color(0xFF1C3532)
-private val TealDarkSecondaryContainer = Color(0xFF334B48)
-private val TealDarkOnSecondaryContainer = Color(0xFFCCE8E4)
-private val TealDarkBackground = Color(0xFF0E1514)
-// Dark text is neutral (not the teal-tinted #DEE4E2). The teal tint reads
-// "cold" and strains CJK glyphs when the page underneath is pure black
-// (NeutralDarkGroupedBg = #000). Neutral near-white keeps the same contrast
-// but reads warmer/sharper — mirrors RikkaHub's dark theme which uses a
-// pure neutral #FCFCFC for onSurface/onBackground.
-private val TealDarkOnBackground = Color(0xFFF4F5F4)
-private val TealDarkSurface = Color(0xFF0E1514)
-private val TealDarkOnSurface = Color(0xFFF4F5F4)
-private val TealDarkSurfaceVariant = Color(0xFF3F4947)
-private val TealDarkOnSurfaceVariant = Color(0xFFC2C6C4)
-private val TealDarkOutline = Color(0xFF899390)
-
-// Neutral grouped-card surfaces (system-grouped background, the fork's grouped-card look).
-// Override Material3's tonal `surfaceContainer*` so cards don't pick up the
-// teal primary tint.
-// Light: page = #F2F2F7 gray, card = white
-// Dark:  page = #000, card = #1C1C1E
-private val NeutralGroupedBg = Color(0xFFF2F2F7)
-private val NeutralGroupedCard = Color(0xFFFFFFFF)
-private val NeutralGroupedCardElevated = Color(0xFFF7F7FA)
-private val NeutralOutline = Color(0xFFD1D1D6)
-
-private val NeutralDarkGroupedBg = Color(0xFF000000)
-private val NeutralDarkGroupedCard = Color(0xFF1C1C1E)
-private val NeutralDarkGroupedCardElevated = Color(0xFF2C2C2E)
-private val NeutralDarkOutline = Color(0xFF38383A)
-
-private val LightColorScheme = lightColorScheme(
-    primary = TealPrimary,
-    onPrimary = TealOnPrimary,
-    primaryContainer = TealPrimaryContainer,
-    onPrimaryContainer = TealOnPrimaryContainer,
-    secondary = TealSecondary,
-    onSecondary = TealOnSecondary,
-    secondaryContainer = TealSecondaryContainer,
-    onSecondaryContainer = TealOnSecondaryContainer,
-    tertiary = TealTertiary,
-    onTertiary = TealOnTertiary,
-    tertiaryContainer = TealTertiaryContainer,
-    onTertiaryContainer = TealOnTertiaryContainer,
-    background = NeutralGroupedBg,
-    onBackground = TealOnBackground,
-    surface = NeutralGroupedBg,
-    onSurface = TealOnSurface,
-    surfaceVariant = NeutralGroupedCard,
-    onSurfaceVariant = TealOnSurfaceVariant,
-    surfaceContainerLowest = NeutralGroupedBg,
-    surfaceContainerLow = NeutralGroupedCard,
-    surfaceContainer = NeutralGroupedCard,
-    surfaceContainerHigh = NeutralGroupedCardElevated,
-    surfaceContainerHighest = NeutralGroupedCardElevated,
-    outline = NeutralOutline,
-    outlineVariant = NeutralOutline,
+// Use the same brand accent for Material controls, composer actions and links.
+// Page < card < modal < detail are deliberately distinct in the dark scheme.
+// Chat itself keeps the black/white canvas used by the activity startup theme.
+internal val LightColorScheme = lightColorScheme(
+    primary = LightChatPalette.sendButton,
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFFBCECF3),
+    onPrimaryContainer = Color(0xFF003841),
+    secondary = Color(0xFF415F6A),
+    onSecondary = Color.White,
+    secondaryContainer = LightChatPalette.userBubble,
+    onSecondaryContainer = Color(0xFF123942),
+    tertiary = Color(0xFF805408),
+    onTertiary = Color.White,
+    tertiaryContainer = Color(0xFFFFDEA6),
+    onTertiaryContainer = Color(0xFF472A00),
+    background = Color(0xFFF1F5F8),
+    onBackground = LightChatPalette.primaryText,
+    surface = Color(0xFFF1F5F8),
+    onSurface = LightChatPalette.primaryText,
+    surfaceVariant = Color.White,
+    onSurfaceVariant = LightChatPalette.secondaryText,
+    surfaceContainerLowest = Color(0xFFF1F5F8),
+    surfaceContainerLow = Color.White,
+    surfaceContainer = Color.White,
+    surfaceContainerHigh = Color(0xFFEAF1F5),
+    surfaceContainerHighest = Color(0xFFDFE9EE),
+    outline = Color(0xFF697B83),
+    outlineVariant = Color(0xFFCBD7DE),
+    inverseSurface = Color(0xFF273339),
+    inverseOnSurface = Color(0xFFEBF2F5),
+    inversePrimary = DarkChatPalette.sendButton,
 )
 
-private val DarkColorScheme = darkColorScheme(
-    primary = TealDarkPrimary,
-    onPrimary = TealDarkOnPrimary,
-    primaryContainer = TealDarkPrimaryContainer,
-    onPrimaryContainer = TealDarkOnPrimaryContainer,
-    secondary = TealDarkSecondary,
-    onSecondary = TealDarkOnSecondary,
-    secondaryContainer = TealDarkSecondaryContainer,
-    onSecondaryContainer = TealDarkOnSecondaryContainer,
-    background = NeutralDarkGroupedBg,
-    onBackground = TealDarkOnBackground,
-    surface = NeutralDarkGroupedBg,
-    onSurface = TealDarkOnSurface,
-    surfaceVariant = NeutralDarkGroupedCard,
-    onSurfaceVariant = TealDarkOnSurfaceVariant,
-    surfaceContainerLowest = NeutralDarkGroupedBg,
-    surfaceContainerLow = NeutralDarkGroupedCard,
-    surfaceContainer = NeutralDarkGroupedCard,
-    surfaceContainerHigh = NeutralDarkGroupedCardElevated,
-    surfaceContainerHighest = NeutralDarkGroupedCardElevated,
-    outline = NeutralDarkOutline,
-    outlineVariant = NeutralDarkOutline,
+internal val DarkColorScheme = darkColorScheme(
+    primary = DarkChatPalette.sendButton,
+    onPrimary = Color(0xFF003640),
+    primaryContainer = Color(0xFF124F5A),
+    onPrimaryContainer = Color(0xFFBCECF3),
+    secondary = Color(0xFFB3D1DC),
+    onSecondary = Color(0xFF183440),
+    secondaryContainer = DarkChatPalette.userBubble,
+    onSecondaryContainer = Color(0xFFD2F2FA),
+    tertiary = Color(0xFFF7C16A),
+    onTertiary = Color(0xFF452B00),
+    tertiaryContainer = Color(0xFF60400B),
+    onTertiaryContainer = Color(0xFFFFDEA6),
+    background = Color(0xFF0E1419),
+    onBackground = DarkChatPalette.primaryText,
+    surface = Color(0xFF0E1419),
+    onSurface = DarkChatPalette.primaryText,
+    surfaceVariant = Color(0xFF1B232A),
+    onSurfaceVariant = DarkChatPalette.secondaryText,
+    surfaceContainerLowest = DarkChatPalette.background,
+    surfaceContainerLow = Color(0xFF1B232A),
+    surfaceContainer = Color(0xFF232D35),
+    surfaceContainerHigh = Color(0xFF303C46),
+    surfaceContainerHighest = Color(0xFF3B4954),
+    outline = Color(0xFF92A4AF),
+    outlineVariant = Color(0xFF485963),
+    inverseSurface = Color(0xFFE0E9EE),
+    inverseOnSurface = Color(0xFF202B31),
+    inversePrimary = LightChatPalette.sendButton,
 )
 
-// App-wide FAB accent color (warm beige — the fork's New Chat button accent).
+// App-wide FAB accent color.
 // Reads from ChatPalette so it follows the in-app theme override (theme_mode pref),
 // not android.isSystemInDarkTheme(), which only tracks the system setting.
 @Composable

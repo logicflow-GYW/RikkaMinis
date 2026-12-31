@@ -1,5 +1,6 @@
 package com.rikkaminis.app.ui.settings
 
+import com.rikkaminis.app.ui.components.SectionDesign
 import androidx.activity.compose.BackHandler
 
 import android.content.Intent
@@ -158,7 +159,7 @@ fun MountedFoldersScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(stringResource(R.string.settings_mount_external_folders)) },
+                title = { SettingsTopBarTitle(stringResource(R.string.settings_mount_external_folders)) },
                 actions = {
                     IconButton(
                         onClick = {
@@ -253,7 +254,7 @@ fun MountedFoldersScreen(
                                 Box(
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .clip(RoundedCornerShape(12.dp))
+                                        .clip(SectionDesign.CardShape)
                                         .background(MaterialTheme.colorScheme.errorContainer)
                                         .padding(horizontal = 16.dp),
                                     contentAlignment = Alignment.CenterEnd,
@@ -268,8 +269,8 @@ fun MountedFoldersScreen(
                             enableDismissFromStartToEnd = false,
                         ) {
                             Surface(
-                                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                shape = RoundedCornerShape(12.dp),
+                                color = SectionDesign.cardColor(),
+                                shape = SectionDesign.CardShape,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 MountRow(entry = entry, onClick = { onMountClick(entry.id) })
@@ -325,11 +326,11 @@ fun MountedFoldersScreen(
 @Composable
 private fun InfoBanner() {
     Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        color = SectionDesign.cardColor(),
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 12.dp)
-            .clip(RoundedCornerShape(12.dp)),
+            .clip(SectionDesign.CardShape),
     ) {
         Text(
             text = stringResource(R.string.mount_folders_info_banner),
@@ -348,7 +349,7 @@ private fun AllFilesAccessBanner(onClick: () -> Unit) {
             .fillMaxWidth()
             .padding(horizontal = 16.dp)
             .padding(bottom = 12.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(SectionDesign.CardShape)
             .clickable(onClick = onClick),
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
@@ -457,13 +458,8 @@ private fun MountRow(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(
-            imageVector = Icons.Outlined.Folder,
-            contentDescription = null,
-            tint = ChatColors.link,
-            modifier = Modifier.size(28.dp),
-        )
-        Spacer(Modifier.width(12.dp))
+        SettingsLeadingIcon(Icons.Outlined.Folder)
+        Spacer(Modifier.width(16.dp))
         Column(modifier = Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(

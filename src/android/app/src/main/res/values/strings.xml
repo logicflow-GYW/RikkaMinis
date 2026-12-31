@@ -1366,6 +1366,9 @@
     <!-- T-request-imgsize: request-level image-budget Snackbar message -->
     <string name="image_budget_request_elided">Older images exceeding the configured request-size limit were omitted: %1$d.</string>
     <string name="composer_swipe_release_to_send">Release to send</string>
+    <string name="composer_add_attachment">Add an attachment</string>
+    <string name="composer_queue_message">Queue message</string>
+    <string name="composer_send_message">Send message</string>
     <string name="composer_swipe_release_to_queue">Release to queue</string>
 
     <!-- T-android-gc-storm-issue17: render-side safe mode for large messages -->

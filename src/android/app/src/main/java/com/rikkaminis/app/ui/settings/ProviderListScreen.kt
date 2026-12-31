@@ -294,8 +294,8 @@ fun ProviderListScreen(
                             .fillMaxWidth()
                             .padding(top = 20.dp)
                             .padding(horizontal = 16.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                            .clip(SectionDesign.CardShape)
+                            .background(SectionDesign.cardColor())
                             .padding(vertical = 32.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -314,7 +314,7 @@ fun ProviderListScreen(
                         Text(
                             text = stringResource(R.string.provider_list_add_a_provider_to_get_started),
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
@@ -511,7 +511,7 @@ private fun ProviderInstanceRow(
                 Text(
                     text = stringResource(R.string.provider_list_models_count, modelCount),
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }

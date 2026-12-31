@@ -19,7 +19,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import com.rikkaminis.app.R
@@ -96,7 +95,7 @@ fun AddModelsToGroupScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(stringResource(R.string.model_group_detail_add_models), fontWeight = FontWeight.SemiBold) },
+                title = { SettingsTopBarTitle(stringResource(R.string.model_group_detail_add_models)) },
                 actions = {
                     MinisTextButton(onClick = onBack) { Text(stringResource(R.string.common_cancel)) }
                     MinisButton(

@@ -1,10 +1,8 @@
 package com.rikkaminis.app.ui.settings
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -12,11 +10,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
@@ -38,25 +34,19 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.res.stringResource
 import com.rikkaminis.app.R
-import com.rikkaminis.app.ui.theme.ChatColors
+import com.rikkaminis.app.ui.components.SectionDesign
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -98,11 +88,10 @@ fun SettingsScreen(
     // don't need to be retrofitted.
     onBackgroundClick: () -> Unit = {},
 ) {
-    val context = LocalContext.current
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(stringResource(R.string.settings_title)) },
+                title = { SettingsTopBarTitle(stringResource(R.string.settings_title)) },
                 // No back arrow: Settings is a top-level surface reached from
                 // the chat-history drawer / bottom nav, so system back gesture
                 // and the bottom navigation bar are the natural return paths.
@@ -119,26 +108,23 @@ fun SettingsScreen(
         ) {
             // -- LLM Providers --
             SettingsSection(
-                title = stringResource(R.string.settings_section_llm_providers),
+                header = stringResource(R.string.settings_section_llm_providers),
                 footer = stringResource(R.string.settings_section_llm_providers_footer),
             ) {
                 SettingsItem(
                     icon = Icons.Outlined.Lock,
-                    iconColor = ChatColors.link,
                     title = stringResource(R.string.settings_manage_providers),
                     subtitle = stringResource(R.string.settings_manage_providers_subtitle),
                     onClick = onProvidersClick,
                 )
                 SettingsItem(
                     icon = Icons.Outlined.Settings,
-                    iconColor = ChatColors.link,
                     title = stringResource(R.string.settings_model_groups),
                     subtitle = stringResource(R.string.settings_model_groups_subtitle),
                     onClick = onModelGroupsClick,
                 )
                 SettingsItem(
                     icon = Icons.Outlined.BarChart,
-                    iconColor = ChatColors.link,
                     title = stringResource(R.string.settings_token_usage),
                     subtitle = stringResource(R.string.settings_token_usage_subtitle),
                     onClick = onUsageClick,
@@ -147,10 +133,9 @@ fun SettingsScreen(
             }
 
             // -- Appearance --
-            SettingsSection(title = stringResource(R.string.settings_section_appearance)) {
+            SettingsSection(header = stringResource(R.string.settings_section_appearance)) {
                 SettingsItem(
                     icon = Icons.Outlined.Palette,
-                    iconColor = Color(0xFF5856D6),
                     title = stringResource(R.string.settings_section_appearance),
                     subtitle = stringResource(R.string.settings_appearance_subtitle),
                     onClick = onAppearanceClick,
@@ -159,7 +144,6 @@ fun SettingsScreen(
                 // that were previously hard-coded.
                 SettingsItem(
                     icon = Icons.Outlined.Tune,
-                    iconColor = Color(0xFF34C759),
                     title = stringResource(R.string.chat_tuning_entry),
                     subtitle = stringResource(R.string.chat_tuning_entry_subtitle),
                     onClick = onChatTuningClick,
@@ -168,10 +152,9 @@ fun SettingsScreen(
             }
 
             // -- Agent Runtime --
-            SettingsSection(title = stringResource(R.string.settings_section_agent_runtime)) {
+            SettingsSection(header = stringResource(R.string.settings_section_agent_runtime)) {
                 SettingsItem(
                     icon = Icons.Outlined.Extension,
-                    iconColor = ChatColors.link,
                     title = stringResource(R.string.settings_skills),
                     subtitle = stringResource(R.string.settings_skills_subtitle),
                     onClick = onSkillsClick,
@@ -179,14 +162,12 @@ fun SettingsScreen(
                 // [T-soul-md] insertion between Skills and Memory per spec.
                 SettingsItem(
                     icon = Icons.Outlined.AutoAwesome,
-                    iconColor = Color(0xFFFF9500),
                     title = stringResource(R.string.settings_soul),
                     subtitle = stringResource(R.string.settings_soul_subtitle),
                     onClick = onSoulClick,
                 )
                 SettingsItem(
                     icon = Icons.Outlined.Psychology,
-                    iconColor = Color(0xFF5856D6),
                     title = stringResource(R.string.settings_memory),
                     subtitle = stringResource(R.string.settings_memory_subtitle),
                     onClick = onMemoryClick,
@@ -197,7 +178,6 @@ fun SettingsScreen(
                 // the grid reads as "multiple composed blocks/servers". teal unchanged.
                 SettingsItem(
                     icon = Icons.Outlined.Dashboard,
-                    iconColor = Color(0xFF30B0C7),
                     title = stringResource(R.string.settings_mcp),
                     subtitle = stringResource(R.string.settings_mcp_subtitle),
                     onClick = onMcpClick,
@@ -213,7 +193,6 @@ fun SettingsScreen(
                 // minis://open_terminal deep link are unaffected.
                 SettingsItem(
                     icon = Icons.Outlined.Code,
-                    iconColor = ChatColors.success,
                     title = stringResource(R.string.settings_env_vars),
                     subtitle = stringResource(R.string.settings_env_vars_subtitle),
                     onClick = onEnvVarsClick,
@@ -226,7 +205,6 @@ fun SettingsScreen(
                 // (was: after Runtime Limits).
                 SettingsItem(
                     icon = Icons.Outlined.Schedule,
-                    iconColor = Color(0xFF30B0C7),
                     title = stringResource(R.string.scheduled_tasks_entry),
                     subtitle = stringResource(R.string.scheduled_tasks_entry_subtitle),
                     onClick = onScheduledTasksClick,
@@ -241,7 +219,6 @@ fun SettingsScreen(
                 // matching Skills/Soul/Memory/MCP/EnvVars navigation style.
                 SettingsItem(
                     icon = Icons.Outlined.Tune,
-                    iconColor = Color(0xFF30B0C7),
                     title = stringResource(R.string.runtime_limits_entry),
                     subtitle = stringResource(R.string.runtime_limits_entry_subtitle),
                     onClick = onRuntimeLimitsClick,
@@ -250,24 +227,21 @@ fun SettingsScreen(
             }
 
             // -- Storage --
-            SettingsSection(title = stringResource(R.string.settings_section_storage)) {
+            SettingsSection(header = stringResource(R.string.settings_section_storage)) {
                 SettingsItem(
                     icon = Icons.Outlined.Inventory2,
-                    iconColor = ChatColors.link,
                     title = stringResource(R.string.settings_section_storage),
                     subtitle = stringResource(R.string.settings_storage_subtitle),
                     onClick = onRootfsClick,
                 )
                 SettingsItem(
                     icon = Icons.Outlined.Folder,
-                    iconColor = ChatColors.success,
                     title = stringResource(R.string.settings_shared_folders),
                     subtitle = stringResource(R.string.settings_shared_folders_subtitle),
                     onClick = onSharedFoldersClick,
                 )
                 SettingsItem(
                     icon = Icons.Outlined.FolderShared,
-                    iconColor = Color(0xFFFF9500),
                     title = stringResource(R.string.settings_mount_external_folders),
                     subtitle = stringResource(R.string.settings_mount_external_folders_subtitle),
                     onClick = onMountedFoldersClick,
@@ -278,7 +252,6 @@ fun SettingsScreen(
                 // would just add vertical noise to the settings list.
                 SettingsItem(
                     icon = Icons.Outlined.Backup,
-                    iconColor = Color(0xFF5AC8FA),
                     title = stringResource(R.string.settings_backup),
                     subtitle = stringResource(R.string.settings_backup_subtitle),
                     onClick = onBackupClick,
@@ -287,10 +260,9 @@ fun SettingsScreen(
             }
 
             // -- Permissions --
-            SettingsSection(title = stringResource(R.string.settings_section_permissions)) {
+            SettingsSection(header = stringResource(R.string.settings_section_permissions)) {
                 SettingsItem(
                     icon = Icons.Outlined.Shield,
-                    iconColor = ChatColors.link,
                     title = stringResource(R.string.settings_section_permissions),
                     subtitle = stringResource(R.string.settings_permissions_subtitle),
                     onClick = onPermissionsClick,
@@ -300,12 +272,11 @@ fun SettingsScreen(
 
             // -- Background & Notifications (T50) --
             SettingsSection(
-                title = stringResource(R.string.bg_section_header),
+                header = stringResource(R.string.bg_section_header),
                 footer = stringResource(R.string.bg_section_footer),
             ) {
                 SettingsItem(
                     icon = Icons.Outlined.BatteryFull,
-                    iconColor = Color(0xFFFF9500),
                     title = stringResource(R.string.bg_section_header),
                     subtitle = stringResource(R.string.bg_section_subtitle),
                     onClick = onBackgroundClick,
@@ -314,10 +285,9 @@ fun SettingsScreen(
             }
 
             // -- Logs --
-            SettingsSection(title = stringResource(R.string.settings_section_logs)) {
+            SettingsSection(header = stringResource(R.string.settings_section_logs)) {
                 SettingsItem(
                     icon = Icons.Outlined.Description,
-                    iconColor = ChatColors.link,
                     title = stringResource(R.string.settings_section_logs),
                     subtitle = stringResource(R.string.settings_logs_subtitle),
                     onClick = onLogsClick,
@@ -330,62 +300,10 @@ fun SettingsScreen(
     }
 }
 
-/**
- * A grouped settings section with header and optional footer, matching iOS grouped List sections.
- */
-@Composable
-private fun SettingsSection(
-    title: String,
-    footer: String? = null,
-    content: @Composable () -> Unit,
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 20.dp),
-    ) {
-        // Section header
-        Text(
-            text = title.uppercase(),
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontWeight = FontWeight.Medium,
-            letterSpacing = 0.5.sp,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-        )
-
-        // Section card
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(color = MaterialTheme.colorScheme.surfaceContainerLow),
-        ) {
-            content()
-        }
-
-        // Section footer
-        if (footer != null) {
-            Text(
-                text = footer,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
-                lineHeight = 16.sp,
-            )
-        }
-    }
-}
-
-/**
- * A single settings row item with colored icon, title, optional subtitle, and chevron.
- * Styled to match iOS settings rows with SF Symbol-like colored circle icons.
- */
+/** Leading symbols share a tonal container, with text owning the row hierarchy. */
 @Composable
 private fun SettingsItem(
     icon: ImageVector,
-    iconColor: Color,
     title: String,
     subtitle: String?,
     onClick: () -> Unit,
@@ -393,61 +311,37 @@ private fun SettingsItem(
 ) {
     Column {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
+            modifier = Modifier.fillMaxWidth()
                 .clickable(onClick = onClick)
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                .heightIn(min = 64.dp)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // Colored circle icon (matching iOS settings style)
-            Box(
-                modifier = Modifier
-                    .size(30.dp)
-                    .background(
-                        color = iconColor,
-                        shape = CircleShape,
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(16.dp),
-                )
-            }
-
-            Spacer(Modifier.width(14.dp))
-
-            // Title + subtitle
+            SettingsLeadingIcon(icon)
+            Spacer(Modifier.width(16.dp))
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(1.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 Text(
                     text = title,
                     style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 if (subtitle != null) {
                     Text(
                         text = subtitle,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
-
         }
-
-        // Divider between items (inset to match icon alignment)
         if (showDivider) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 58.dp, end = 14.dp)
-                    .height(0.5.dp)
-                    .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+            HorizontalDivider(
+                modifier = Modifier.padding(start = 72.dp, end = 16.dp),
+                color = SectionDesign.dividerColor(),
             )
         }
     }

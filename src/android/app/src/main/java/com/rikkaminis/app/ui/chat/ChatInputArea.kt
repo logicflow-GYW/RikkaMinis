@@ -44,7 +44,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AppShortcut
 import androidx.compose.material.icons.filled.ArrowUpward
@@ -66,6 +65,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -234,7 +234,7 @@ internal fun ChatInputArea(
     // mid-string position. This never contains the corruption: onValueChange
     // is the single writer of the true caret, and LaunchedEffect merely reads
     // this stable value back when no external pendingCaret intent exists.
-    var lastTrueCaretEnd by remember { mutableStateOf(0) }
+    var lastTrueCaretEnd by remember { mutableStateOf(inputText.length) }
     // T217-2: suppress IME commits arriving briefly after send. clearFocus
     // triggers finishComposingText, which makes voice/Pinyin IMEs commit
     // their pending candidate back through onValueChange even after we
@@ -524,18 +524,48 @@ internal fun ChatInputArea(
     // the flush sees the caret that belonged to that exact burst, not a
     // later-arrived one.
     var imeBurstCaret by remember { mutableStateOf(0) }
+    // Navigation / recreation cancels the composition scope, including the
+    // timer. Flush here as well, but only while this field owns the snapshot.
+    // A successful handoff to New Chat has already claimed its pending text.
+    val flushPendingImeBurst: () -> Unit = {
+        val flushed = imeBurstBuffer
+        imeBurstJob = null
+        imeBurstBuffer = null
+        if (flushed != null && viewModel._pendingComposerText.compareAndSet(flushed, null) &&
+            shouldCommitImeBurst(flushed, viewModel.inputText.value, inputFieldValue.text)
+        ) {
+            selfWrite.text = flushed
+            viewModel.setInputText(flushed)
+            viewModel.updateSlashMenuState(flushed)
+            viewModel.updateMentionMenuState(
+                text = flushed,
+                caret = imeBurstCaret.coerceIn(0, flushed.length),
+            )
+        }
+    }
+    DisposableEffect(viewModel) {
+        onDispose {
+            imeBurstJob?.cancel()
+            flushPendingImeBurst()
+        }
+    }
+
     // Commit the composer input-mode pref on send. Voice input was removed, so
     // every composition is now "text"; the old voiceUsedSinceClear tracker and
     // the VoiceCorrection vocabulary miner went with it.
     val noteSendForInputModePref: () -> Unit = {
         ComposerInputModePrefs.save(context, voice = false)
     }
+    var inputFocused by remember { mutableStateOf(false) }
     androidx.compose.runtime.LaunchedEffect(inputText) {
+        // Two IME callbacks can arrive before collectAsState catches up.
+        // An older emission must never replace the newest candidate.
+        if (inputText != viewModel.inputText.value) return@LaunchedEffect
         if (shouldMirrorComposerText(
                 vmText = inputText,
                 selfWrittenText = selfWrite.text,
                 fieldText = inputFieldValue.text,
-                imeDictating = { ImeDictation.recordingActive(context) },
+                imeDictating = { inputFocused && ImeDictation.recordingActive(context) },
             )
         ) {
             // [Txxx-android-composer-caret-jump] Honor a one-shot caret
@@ -566,7 +596,7 @@ internal fun ChatInputArea(
                 // updateUIView L5638).
                 composition = null,
             )
-        } else if (!dictationSkipLogged && inputFieldValue.text != inputText &&
+        } else if (!dictationSkipLogged && inputFocused && inputFieldValue.text != inputText &&
             ImeDictation.recordingActive(context)
         ) {
             dictationSkipLogged = true
@@ -577,9 +607,6 @@ internal fun ChatInputArea(
             )
         }
     }
-    // Mirror of iOS `inputFocused` — needed so the swipe-up-on-empty-input
-    // gesture only pops the keyboard when it's actually collapsed.
-    var inputFocused by remember { mutableStateOf(false) }
 
     // --- Swipe-up-to-send (parity with iOS AIChatView.swift) ---------------
     // Drag progress 0..1 as fraction of the trigger distance. Drives the
@@ -1482,26 +1509,17 @@ internal fun ChatInputArea(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    // [composer-glass-1115] OFF → the pre-glass card, byte for
-                    // byte: the sibling layer above supplies the fill.
-                    //
-                    // ON → the card carves its shape first, so the haze is cut
-                    // by the SAME arc the message list is clipped to (the blur
-                    // can never spill into the corners), then draws the blurred
-                    // recording of the list as its own background; children draw
-                    // on top unchanged. The hairline border is part of the glass
-                    // look — an edge is what tells the eye the blur is a surface
-                    // rather than a haze fading into the page.
+                    // Focus remains visible on both the solid and glass surfaces.
+                    .border(
+                        if (inputFocused) 1.5.dp else 1.dp,
+                        if (inputFocused) MaterialTheme.colorScheme.primary else ChatColors.inputBorder,
+                        RoundedCornerShape(ComposerCardCornerRadius),
+                    )
                     .then(
                         if (composerGlassEnabled) {
                             Modifier
                                 .clip(RoundedCornerShape(ComposerCardCornerRadius))
                                 .hazeEffect(state = hazeState, style = composerGlassStyle)
-                                .border(
-                                    0.5.dp,
-                                    ChatColors.inputBorder,
-                                    RoundedCornerShape(ComposerCardCornerRadius),
-                                )
                         } else {
                             Modifier
                         },
@@ -1885,24 +1903,15 @@ internal fun ChatInputArea(
                     BasicTextField(
                         value = inputFieldValue,
                         onValueChange = { tfv ->
-                            // T217-2: drop IME residue commits after send.
-                            // clearFocus triggers finishComposingText, which makes
-                            // voice/Pinyin IMEs replay their composing candidate
-                            // through onValueChange after we cleared inputText.
-                            // Residue always carries a non-null composition region;
-                            // normal user typing arrives with composition==null,
-                            // so we only gate the post-send window when the IME
-                            // is mid-composition — fast typing right after a send
-                            // is never dropped.
+                            // Read directly on each callback. collectAsState may still
+                            // hold the text from before a same-frame correction.
+                            val committedText = viewModel.inputText.value
                             val now = SystemClock.elapsedRealtime()
-                            // [W1118-COMPOSER C-A F-02] The predicate is a pure
-                            // function: whether this window is even ARMED is a
-                            // decision `commitComposerBody` makes, so it must be
-                            // pinned on the JVM rather than inferred here.
                             if (isPostSendImeResidue(
                                     hasComposingRegion = tfv.composition != null,
                                     msSinceSend = now - lastSendTimeMs,
-                                    incomingEmpty = tfv.text.isEmpty(),
+                                    incoming = tfv.text,
+                                    clearedText = lastClearedText,
                                 )
                             ) {
                                 return@BasicTextField
@@ -1919,7 +1928,7 @@ internal fun ChatInputArea(
                             val verdict = composerResidueVerdict(
                                 incoming = tfv.text,
                                 fieldText = inputFieldValue.text,
-                                vmText = inputText,
+                                vmText = committedText,
                                 clearedText = lastClearedText,
                                 msSinceClear = now - lastClearedAtMs,
                             )
@@ -2046,36 +2055,11 @@ internal fun ChatInputArea(
                                     stash = { pasted, inlineMarker ->
                                         viewModel.stashPastedText(pasted, inlineMarker)
                                     },
+                                    imeDictating = { ImeDictation.recordingActive(context) },
                                 )
-                                // [T-android-enter-to-send-multiline] Root cause:
-                                // the composer is a multi-line BasicTextField
-                                // (maxLines=6 ⇒ EditorInfo carries
-                                // TYPE_TEXT_FLAG_MULTI_LINE, confirmed inputType
-                                // 0x28001 in dumpsys input_method). In multi-line
-                                // mode soft IMEs (Gboard/LatinIME, Sogou, MIUI)
-                                // render Enter as a newline and IGNORE
-                                // IME_ACTION_SEND — so KeyboardActions.onSend
-                                // never fires and the "Return key sends" pref
-                                // looked inert. The IME commits the Enter as a
-                                // plain '\n' through onValueChange (not through
-                                // onKeyEvent / a KEYCODE_ENTER), so the only
-                                // place to catch it for soft keyboards is here.
-                                //
-                                // Detect a single '\n' freshly inserted into the
-                                // text (one Enter keypress) and convert it to a
-                                // send. Guarded to a single added newline so a
-                                // paste containing newlines is NOT swallowed —
-                                // those increase the count by >1 and fall through
-                                // to the normal multi-line edit. Hardware
-                                // Shift+Enter is the exception: `onKeyEvent` below
-                                // deliberately lets it through so Compose inserts a
-                                // newline, and that insertion is byte-identical to
-                                // the soft-IME shape caught here — so the key
-                                // handler flags it and this block stands down
-                                // ([meta-audit-1028 C3/F-03]; before, Shift+Enter
-                                // sent the message instead of breaking the line).
-                                // A single pasted '\n' is still indistinguishable
-                                // from a soft Enter and still sends (see report §6).
+                                // Multiline keyboards may insert a newline instead of
+                                // emitting ImeAction.Send. A dictation result containing a
+                                // newline must still be accepted as an edit.
                                 val previousFieldText = inputFieldValue.text
                                 val hardwareShiftEnterNewline = shiftEnterNewlinePending
                                 // Consume unconditionally: one key event, at most
@@ -2087,6 +2071,8 @@ internal fun ChatInputArea(
                                         oldText = previousFieldText,
                                         newText = tfv.text,
                                         caretEnd = tfv.selection.end,
+                                        composing = inputFieldValue.composition != null || tfv.composition != null,
+                                        imeDictating = { ImeDictation.recordingActive(context) },
                                     )
                                 ) {
                                     performEnterSend()
@@ -2106,7 +2092,15 @@ internal fun ChatInputArea(
                                 // paste back to that very string, and this branch is
                                 // the only place that drops the buffered snapshot
                                 // (and the ViewModel's pending copy) on the way out.
-                                if (inputText != tfv.text || imeBurstBuffer != null) {
+                                if (committedText != tfv.text || imeBurstBuffer != null) {
+                                    // On blur Compose closes the composing range without
+                                    // changing the words. New Chat may already have saved
+                                    // and cleared them. Keep selection local in that case.
+                                    // An owned burst still scans / and @ at flush time.
+                                    if (previousFieldText == tfv.text) {
+                                        if (imeBurstBuffer != null) imeBurstCaret = tfv.selection.end
+                                        return@BasicTextField
+                                    }
                                     // [fix/voice-crash-observability tail] IME
                                     // voice dictation drives onValueChange with
                                     // high-frequency, large text bursts. Each
@@ -2144,46 +2138,7 @@ internal fun ChatInputArea(
                                         imeBurstJob?.cancel()
                                         imeBurstJob = coroutineScope.launch {
                                             delay(150)
-                                            val flushed = imeBurstBuffer
-                                            // [fix/ttfb-thinktag-composer] Always
-                                            // clear the buffer so a stale snapshot
-                                            // can never outlive its flush (the old
-                                            // code left it set, and the send path
-                                            // then preferred the stale snapshot
-                                            // over newer edits). Commit only while
-                                            // the snapshot still matches the
-                                            // field's live text — if newer edits
-                                            // landed during the window (they
-                                            // commit immediately), committing the
-                                            // snapshot would overwrite them.
-                                            imeBurstJob = null
-                                            imeBurstBuffer = null
-                                            // [dv25-B08] The pending snapshot is spent:
-                                            // whatever the field commits next is the
-                                            // authoritative text, so the ViewModel's
-                                            // pending copy must not outlive its flush
-                                            // (the `fix/ttfb-thinktag-composer` lesson).
-                                            viewModel.publishPendingComposerText(null)
-                                            if (flushed != null &&
-                                                shouldCommitImeBurst(flushed, inputText, inputFieldValue.text)
-                                            ) {
-                                                selfWrite.text = flushed
-                                                viewModel.setInputText(flushed)
-                                                viewModel.updateSlashMenuState(flushed)
-                                                // [fix/voice-ime-mention-scan] Sweep the
-                                                // @-mention scan into the same flush as the
-                                                // slash state. A voice/Pinyin burst arrives as
-                                                // dozens of large, space-less CJK edits; the old
-                                                // unconditional mention scan below was walking back
-                                                // from the caret to the text head (O(n)) on EVERY
-                                                // one of them, re-typing unchanged menu state.
-                                                // Folding it into the 150 ms flush keeps the scan
-                                                // semantics identical while collapsing N scans to 1.
-                                                viewModel.updateMentionMenuState(
-                                                    text = flushed,
-                                                    caret = imeBurstCaret.coerceIn(0, flushed.length),
-                                                )
-                                            }
+                                            flushPendingImeBurst()
                                         }
                                     } else {
                                         // [meta-audit-1028 C3/F-05] A concrete edit
@@ -2219,8 +2174,8 @@ internal fun ChatInputArea(
                                         caret = tfv.selection.end,
                                     )
                                 }
-                                                    }
-},
+                            }
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 25.dp)
@@ -2373,22 +2328,10 @@ internal fun ChatInputArea(
                     )
                 }
 
-                // Button row below text field (iOS layout: + / ... mic send)
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        // T185: 12dp horizontal lines the +/slash and
-                        // mic/send icon-button column up with the
-                        // attachment row + textfield + Move-to popup.
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    // Circular model-picker button — matches the + and send
-                    // button style for a unified look. The model name and
-                    // resolved-status dot live in the nav-bar subtitle;
-                    // this is just a compact trigger that can't be
-                    // mistaken for the text field (no long text label).
-                    //
                     // [T-composer-model-picker-hide] Hideable via Settings
                     // → Appearance → Chat Menu → "Model picker button": the
                     // nav-bar subtitle (model name + status dot) remains
@@ -2398,9 +2341,8 @@ internal fun ChatInputArea(
                         InputCircleButton(onClick = { onOpenModelPicker() }) {
                             Icon(
                                 Icons.Default.KeyboardArrowUp,
-                                contentDescription = stringResource(R.string.model_picker_default_badge),
-                                tint = ChatColors.secondaryText,
-                                modifier = Modifier.size(18.dp),
+                                contentDescription = stringResource(R.string.model_picker_title),
+                                modifier = Modifier.size(22.dp),
                             )
                         }
                     }
@@ -2417,42 +2359,44 @@ internal fun ChatInputArea(
                     val editingId by viewModel.editingMessageId.collectAsState()
                     if (editingId != null) {
                         Spacer(modifier = Modifier.width(8.dp))
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = ChatColors.inputBg,
-                            modifier = Modifier.clickable {
-                                // [incr1118 D1-F02] Leaving edit mode used to
-                                // run `cancelEdit()` (hands the draft's folded
-                                // pastes back) and THEN the composer's clear
-                                // funnel, which drops the paste buffer on
-                                // purpose (audit P1-C) — the chips died one
-                                // statement after they came back, while the
-                                // attachments survived.
-                                //
-                                // The funnel still has to run LAST on this path
-                                // (pinned by chat_ui_interaction_check's F4:
-                                // every composer exit routes through it, and it
-                                // is the one place that resets the field), so the
-                                // fix takes the chips first and puts them back
-                                // AFTER it — as detached rows, because the field
-                                // no longer holds their `[Pasted#N]` literals
-                                // (see [pastesAfterCancelEdit]).
-                                val draftPastes = viewModel.peekPreEditPastes()
-                                viewModel.cancelEdit()
-                                clearComposerInput()
-                                viewModel.restoreDraftPastesAfterClear(draftPastes)
-                            },
-                        ) {
-                            Text(
-                                text = stringResource(R.string.chat_edit_exit_button),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = ChatColors.secondaryText,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            )
+                        Box(Modifier.weight(1f)) {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                modifier = Modifier.heightIn(min = 48.dp).clickable {
+                                    // [incr1118 D1-F02] Leaving edit mode used to
+                                    // run `cancelEdit()` (hands the draft's folded
+                                    // pastes back) and THEN the composer's clear
+                                    // funnel, which drops the paste buffer on
+                                    // purpose (audit P1-C) — the chips died one
+                                    // statement after they came back, while the
+                                    // attachments survived.
+                                    //
+                                    // The funnel still has to run LAST on this path
+                                    // (pinned by chat_ui_interaction_check's F4:
+                                    // every composer exit routes through it, and it
+                                    // is the one place that resets the field), so the
+                                    // fix takes the chips first and puts them back
+                                    // AFTER it — as detached rows, because the field
+                                    // no longer holds their `[Pasted#N]` literals
+                                    // (see [pastesAfterCancelEdit]).
+                                    val draftPastes = viewModel.peekPreEditPastes()
+                                    viewModel.cancelEdit()
+                                    clearComposerInput()
+                                    viewModel.restoreDraftPastesAfterClear(draftPastes)
+                                },
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.chat_edit_exit_button),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                                )
+                            }
                         }
+                    } else {
+                        Spacer(modifier = Modifier.weight(1f))
                     }
-
-                    Spacer(modifier = Modifier.weight(1f))
 
                     // Attach (+): moved from the left edge to sit
                     // directly beside mic/send. The three actions
@@ -2517,14 +2461,14 @@ internal fun ChatInputArea(
                                         soloSpec?.icon ?: Icons.Default.Add,
                                         contentDescription = soloSpec?.let {
                                             stringResource(it.titleRes)
-                                        } ?: "Attach",
+                                        } ?: stringResource(R.string.composer_add_attachment),
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.size(20.dp),
                                     )
                                 } else {
                                     Icon(
                                         Icons.Default.Add,
-                                        contentDescription = "Attach",
+                                        contentDescription = stringResource(R.string.composer_add_attachment),
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.size(20.dp),
                                     )
@@ -2566,24 +2510,7 @@ internal fun ChatInputArea(
                         }
                     }
 
-                    Spacer(modifier = Modifier.width(8.dp))
-
-                    // Voice input (mic button, language pill, inline
-                    // voice panel, read-replies TTS) removed here.
-
-                    // Right: 3-state Send / Enqueue / Stop button (mirrors iOS sendButton).
-                    //   • streaming + content → SEND (routes through viewModel.sendMessage,
-                    //     which dispatches to enqueuePrompt since _isStreaming is true).
-                    //     Visual feedback for the queued prompt comes from the dashed
-                    //     bubble that ChatViewModel.enqueuePrompt appends to the message
-                    //     list — no extra button badge needed (matches iOS).
-                    //   • streaming + !content → STOP (cancel current run).
-                    //   • !streaming           → SEND (full color when content, dimmed
-                    //     when empty; same as before).
-                    // T180: an attachments-only send (no caption) is a
-                    // valid message — mirrors iOS where !attachments.isEmpty
-                    // satisfies the composer's send guard. Without this an
-                    // image-only "look at this" send is impossible.
+                    // Send and queue share the original upward arrow and have distinct spoken labels.
                     // [fix/dv19-b1] Content comes from the shared eligibility
                     // predicate (the field's own TextFieldValue + attachments), the
                     // same read the swipe gesture uses. The old
@@ -2603,36 +2530,18 @@ internal fun ChatInputArea(
                         // composer still holds a marker this session cannot
                         // expand (the notice above the field explains it).
                         val canActivate = hasContent && !pasteSendBlockedNow()
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .background(
-                                    if (canActivate) ChatColors.sendButton
-                                    else ChatColors.sendButtonDisabled,
-                                    CircleShape,
-                                )
-                                .clip(CircleShape)
-                                .clickable(enabled = canActivate) {
-                                    // T-drag-send-queue: route through the
-                                    // shared send-or-enqueue handler. Same
-                                    // semantics as before: slash short-
-                                    // circuit, snapshot text, clear input
-                                    // + focus, then sendMessage (which
-                                    // routes to enqueuePrompt when
-                                    // _isStreaming is true), then re-pin
-                                    // the list to index 0 with a 100ms
-                                    // re-pin to catch the late-mounting
-                                    // "thinking" indicator.
-                                    performSendOrEnqueue()
-                                },
-                            contentAlignment = Alignment.Center,
+                        InputCircleButton(
+                            onClick = { performSendOrEnqueue() },
+                            enabled = canActivate,
+                            background = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
                         ) {
                             Icon(
-                                Icons.Default.ArrowUpward,
-                                contentDescription = "Send",
-                                tint = if (canActivate) ChatColors.background
-                                else ChatColors.primaryText.copy(alpha = 0.5f),
-                                modifier = Modifier.size(20.dp),
+                                imageVector = Icons.Default.ArrowUpward,
+                                contentDescription = stringResource(
+                                    if (isStreaming) R.string.composer_queue_message else R.string.composer_send_message,
+                                ),
+                                modifier = Modifier.size(22.dp),
                             )
                         }
                     }
@@ -2729,21 +2638,17 @@ private data class SlashMenuPayload(
     val loaded: Boolean = false,
 )
 
-/** Same 38dp footprint as the adjacent send button; never adds a composer row. */
 @Composable
 private fun ComposerStopButton(onStop: () -> Unit) {
-    Box(
-        modifier = Modifier.size(38.dp)
-            .background(ChatColors.error, CircleShape)
-            .clip(CircleShape)
-            .clickable(onClick = onStop),
-        contentAlignment = Alignment.Center,
+    InputCircleButton(
+        onClick = onStop,
+        background = MaterialTheme.colorScheme.error,
+        contentColor = MaterialTheme.colorScheme.onError,
     ) {
         Icon(
             Icons.Default.Stop,
             contentDescription = stringResource(R.string.stop_tool),
-            tint = Color.White,
-            modifier = Modifier.size(20.dp),
+            modifier = Modifier.size(24.dp),
         )
     }
 }
@@ -2815,23 +2720,21 @@ internal fun composerFunnelCaret(
 ): Int = composerCommitCaret(caret ?: pendingCaret, lastTrueCaretEnd, length)
 
 /**
- * [meta-audit-1028 C3/F-03] Does this `onValueChange` look like a soft-keyboard
- * Enter (→ send) rather than an ordinary edit?
- *
- * Multi-line composers report Enter as a single inserted `'\n'` (the IME never
- * fires `KeyboardActions.onSend`), so that is the whole signal: exactly one
- * character added, exactly one newline more, and the newline sitting before the
- * caret. A paste with line breaks adds more than one newline and falls through
- * to the normal multi-line edit.
- *
- * The shape cannot separate "IME Enter" from "hardware Shift+Enter" — Compose
- * inserts the same `'\n'` for both — so that discrimination lives one level up
- * (the `shiftEnterNewlinePending` flag the key handler raises). A clipboard
- * paste of a lone newline is likewise indistinguishable from a soft Enter and
- * still sends; see the fix report's residual section.
+ * Only an isolated newline may invoke the soft Enter fallback. An IME can
+ * revise a same-length phrase and append a line break in a single update.
+ * Sending there would submit the old words and discard the corrected ones.
  */
-internal fun isEnterSendEdit(oldText: String, newText: String, caretEnd: Int): Boolean {
-    if (newText.length != oldText.length + 1) return false
-    if (newText.count { it == '\n' } != oldText.count { it == '\n' } + 1) return false
-    return caretEnd in 1..newText.length && newText[caretEnd - 1] == '\n'
+internal fun isEnterSendEdit(
+    oldText: String,
+    newText: String,
+    caretEnd: Int,
+    composing: Boolean = false,
+    imeDictating: () -> Boolean = { false },
+): Boolean {
+    if (composing || newText.length != oldText.length + 1) return false
+    if (caretEnd !in 1..newText.length || newText[caretEnd - 1] != '\n') return false
+    val at = caretEnd - 1
+    return newText.regionMatches(0, oldText, 0, at) &&
+        newText.regionMatches(caretEnd, oldText, at, oldText.length - at) &&
+        !imeDictating()
 }

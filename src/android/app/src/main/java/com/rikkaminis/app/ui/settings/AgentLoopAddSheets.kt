@@ -1,8 +1,9 @@
 package com.rikkaminis.app.ui.settings
 
 import androidx.activity.compose.BackHandler
+import com.rikkaminis.app.ui.components.SectionCard
+import com.rikkaminis.app.ui.components.SectionDesign
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,7 +15,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
@@ -35,7 +35,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -47,7 +46,6 @@ import com.rikkaminis.app.ui.components.modelEntryPickerItems
 import com.rikkaminis.app.ui.components.rememberCollapsedInstanceIds
 import com.rikkaminis.app.ui.components.MinisButton
 import com.rikkaminis.app.ui.components.MinisTextButton
-import com.rikkaminis.app.ui.theme.ChatColors
 
 /**
  * T185 — full-screen picker for adding model entries to the agent-loop
@@ -97,10 +95,7 @@ fun AddAgentLoopModelsScreen(
         topBar = {
             TopAppBar(
                 title = {
-                    Text(
-                        stringResource(R.string.agent_loop_section_add_models_title),
-                        fontWeight = FontWeight.SemiBold,
-                    )
+                    SettingsTopBarTitle(stringResource(R.string.agent_loop_section_add_models_title))
                 },
                 actions = {
                     MinisTextButton(onClick = onBack) { Text(stringResource(R.string.common_cancel)) }
@@ -175,7 +170,7 @@ fun AddAgentLoopModelsScreen(
  * usable set. Groups don't have a per-provider grouping dimension, so
  * this screen is structurally simpler than the entries picker: a flat
  * card-style multi-select list of all groups not already pinned.
- * Visuals (selection circle, surfaceContainer card, divider treatment)
+ * Visuals (selection circle, section card, divider treatment)
  * mirror the entries picker so both feel like one family.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -196,10 +191,7 @@ fun AddAgentLoopGroupsScreen(
         topBar = {
             TopAppBar(
                 title = {
-                    Text(
-                        stringResource(R.string.agent_loop_section_add_groups_title),
-                        fontWeight = FontWeight.SemiBold,
-                    )
+                    SettingsTopBarTitle(stringResource(R.string.agent_loop_section_add_groups_title))
                 },
                 actions = {
                     MinisTextButton(onClick = onBack) { Text(stringResource(R.string.common_cancel)) }
@@ -250,22 +242,9 @@ fun AddAgentLoopGroupsScreen(
                     .padding(padding),
             ) {
                 item {
-                    Column(
-                        modifier = Modifier
-                            .padding(horizontal = 16.dp, vertical = 16.dp)
-                            .background(
-                                MaterialTheme.colorScheme.surfaceContainer,
-                                RoundedCornerShape(12.dp),
-                            ),
-                    ) {
+                    SectionCard(modifier = Modifier.padding(vertical = SectionDesign.FirstSectionTopGap)) {
                         available.forEachIndexed { index, group ->
                             val isSelected = group.id in selectedIds
-                            val rowShape = when {
-                                available.size == 1 -> RoundedCornerShape(12.dp)
-                                index == 0 -> RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)
-                                index == available.size - 1 -> RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp)
-                                else -> RoundedCornerShape(0.dp)
-                            }
                             // Compose a short member-name preview so the
                             // user remembers what the group contains
                             // without tapping into detail. Mirrors iOS
@@ -287,7 +266,6 @@ fun AddAgentLoopGroupsScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(rowShape)
                                     .clickable {
                                         selectedIds = if (isSelected) selectedIds - group.id else selectedIds + group.id
                                     }
@@ -297,28 +275,28 @@ fun AddAgentLoopGroupsScreen(
                                 Icon(
                                     if (isSelected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
                                     contentDescription = null,
-                                    tint = if (isSelected) ChatColors.link
-                                    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f),
+                                    tint = if (isSelected) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(20.dp),
                                 )
                                 Spacer(Modifier.width(10.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         group.name,
-                                        style = MaterialTheme.typography.bodyMedium,
+                                        style = MaterialTheme.typography.bodyLarge,
                                         fontWeight = FontWeight.Medium,
                                     )
                                     Text(
                                         preview,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
                             }
                             if (index < available.size - 1) {
                                 HorizontalDivider(
                                     modifier = Modifier.padding(start = 46.dp, end = 16.dp),
-                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
+                                    color = SectionDesign.dividerColor(),
                                 )
                             }
                         }

@@ -98,8 +98,10 @@ class ComposerGlassWiringTest {
             clip < effect,
         )
         assertTrue(
-            "without an edge the blur reads as a haze fading into the page, not as a surface",
-            composerFlat.contains("border( 0.5.dp, ChatColors.inputBorder,"),
+            "focused and idle composer edges must remain visible over blur and solid fill",
+            composerFlat.contains("border( if (inputFocused) 1.5.dp else 1.dp, " +
+                "if (inputFocused) MaterialTheme.colorScheme.primary else ChatColors.inputBorder,") &&
+                composerSrc.indexOf("if (inputFocused) 1.5.dp") < effect,
         )
     }
 

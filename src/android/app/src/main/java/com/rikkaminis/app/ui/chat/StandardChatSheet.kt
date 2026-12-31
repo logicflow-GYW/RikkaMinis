@@ -25,6 +25,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.Text
+import androidx.compose.material3.contentColorFor
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -32,7 +33,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -65,14 +66,13 @@ import com.rikkaminis.app.ui.theme.ChatColors
  * drag handle, body and native dismissal still belong to the sheet.
  *
  * [showClose] toggles the header's close button. Sheets that rely on
- * swipe-down / scrim-tap dismissal alone (e.g. [TokenUsageSheet]) pass false;
+ * swipe-down / scrim-tap dismissal alone pass false;
  * the reserved 48dp slot stays on both sides so the title remains centered.
  *
  * [onBackPress] optionally handles system back inside this Dialog window, without
  * hiding the sheet first. Null preserves native dismissal for all existing callers.
  * Scrim taps, drag dismissal and the close action always keep using [onDismiss].
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun StandardChatSheet(
     title: String?,
@@ -82,6 +82,40 @@ fun StandardChatSheet(
     showClose: Boolean = true,
     onBackPress: (() -> Unit)? = null,
     containerColor: Color = ChatColors.background,
+    content: @Composable () -> Unit,
+) {
+    ChatSheetFrame(
+        onDismiss = onDismiss,
+        onBackPress = onBackPress,
+        heightFraction = heightFraction,
+        containerColor = containerColor,
+        dragHandle = { CompactDragHandle() },
+        header = {
+            if (title != null) {
+                StandardChatSheetHeader(
+                    title = title,
+                    onDismiss = onDismiss,
+                    leadingAction = leadingAction,
+                    showClose = showClose,
+                )
+                HorizontalDivider(thickness = 0.5.dp, color = ChatColors.separator)
+            }
+        },
+        content = content,
+    )
+}
+
+/** Share dialog navigation and sizing while letting each sheet supply its own header and handle. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun ChatSheetFrame(
+    onDismiss: () -> Unit,
+    heightFraction: Float?,
+    containerColor: Color,
+    dragHandle: @Composable () -> Unit,
+    onBackPress: (() -> Unit)? = null,
+    contentColor: Color = contentColorFor(containerColor),
+    header: @Composable () -> Unit = {},
     content: @Composable () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -95,7 +129,8 @@ fun StandardChatSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = containerColor,
-        dragHandle = { CompactDragHandle() },
+        contentColor = contentColor,
+        dragHandle = dragHandle,
         // Material3 1.3.2 installs a window-level predictive-back callback before
         // it reaches onDismissRequest. Disable ONLY that path for custom back;
         // otherwise an inner navigation pop would hide the entire sheet first.
@@ -126,15 +161,7 @@ fun StandardChatSheet(
                     }
                 ),
         ) {
-            if (title != null) {
-                StandardChatSheetHeader(
-                    title = title,
-                    onDismiss = onDismiss,
-                    leadingAction = leadingAction,
-                    showClose = showClose,
-                )
-                HorizontalDivider(thickness = 0.5.dp, color = ChatColors.separator)
-            }
+            header()
             Box(modifier = if (heightFraction == null) Modifier.fillMaxWidth() else Modifier.fillMaxSize()) {
                 content()
             }

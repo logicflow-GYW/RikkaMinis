@@ -36,6 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import com.rikkaminis.app.R
 import androidx.compose.ui.unit.dp
 import androidx.annotation.StringRes
@@ -240,7 +241,7 @@ fun LazyListScope.modelEntryPickerItems(
             shape = RoundedCornerShape(50),
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .padding(horizontal = SectionDesign.ScreenHorizontalPadding, vertical = 8.dp),
             leadingIcon = {
                 Icon(
                     Icons.Default.Search,
@@ -271,13 +272,19 @@ fun LazyListScope.modelEntryPickerItems(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 20.dp, end = 16.dp, top = 16.dp, bottom = 4.dp),
+                    .padding(
+                        start = SectionDesign.ScreenHorizontalPadding + 8.dp,
+                        end = SectionDesign.ScreenHorizontalPadding,
+                        top = SectionDesign.FirstSectionTopGap,
+                        bottom = SectionDesign.HeaderToCardGap,
+                    ),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
                     instance.label.ifEmpty { instance.providerType.displayName },
                     style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.weight(1f),
                 )
                 Box(
@@ -310,65 +317,48 @@ fun LazyListScope.modelEntryPickerItems(
             item(key = "collapsed_${instance.id}") {
                 val firstEntry = entries.firstOrNull() ?: return@item
                 val isSelected = firstEntry.id in selectedIds
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp)
-                        .background(
-                            MaterialTheme.colorScheme.surfaceContainer,
-                            RoundedCornerShape(12.dp),
+                SectionCard {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            // [fix/audit-0917-b9] The collapsed row is what the
+                            // user taps to see the group ("first model + N
+                            // models"); it used to toggle the FIRST entry's
+                            // selection instead, so a tap to look around silently
+                            // (de)selected a model that wasn't even shown. Now it
+                            // expands, exactly like the header chevron.
+                            .clickable {
+                                collapsedInstanceIds.value = collapsedInstanceIds.value - instance.id
+                            }
+                            .padding(horizontal = 16.dp, vertical = 13.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SelectionDot(isSelected)
+                        Spacer(Modifier.width(10.dp))
+                        Box(modifier = Modifier.size(6.dp).background(dotColor, CircleShape))
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            firstEntry.model.displayName,
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f),
                         )
-                        .clip(RoundedCornerShape(12.dp))
-                        // [fix/audit-0917-b9] The collapsed row is what the
-                        // user taps to see the group ("first model + N
-                        // models"); it used to toggle the FIRST entry's
-                        // selection instead, so a tap to look around silently
-                        // (de)selected a model that wasn't even shown. Now it
-                        // expands, exactly like the header chevron.
-                        .clickable {
-                            collapsedInstanceIds.value = collapsedInstanceIds.value - instance.id
-                        }
-                        .padding(horizontal = 16.dp, vertical = 13.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    SelectionDot(isSelected)
-                    Spacer(Modifier.width(10.dp))
-                    Box(modifier = Modifier.size(6.dp).background(dotColor, CircleShape))
-                    Spacer(Modifier.width(10.dp))
-                    Text(
-                        firstEntry.model.displayName,
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text(
-                        "${entries.size} models",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                    )
+                        Text(
+                            "${entries.size} models",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
         } else {
             item(key = "entries_${instance.id}") {
-                Column(
-                    modifier = Modifier
-                        .padding(horizontal = 16.dp)
-                        .background(
-                            MaterialTheme.colorScheme.surfaceContainer,
-                            RoundedCornerShape(12.dp),
-                        ),
-                ) {
+                SectionCard {
                     entries.forEachIndexed { index, entry ->
                         val isSelected = entry.id in selectedIds
-                        val rowShape = when {
-                            entries.size == 1 -> RoundedCornerShape(12.dp)
-                            index == 0 -> RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)
-                            index == entries.size - 1 -> RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp)
-                            else -> RoundedCornerShape(0.dp)
-                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(rowShape)
                                 .clickable { onToggleSelection(entry.id) }
                                 .padding(horizontal = 16.dp, vertical = 13.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -380,13 +370,14 @@ fun LazyListScope.modelEntryPickerItems(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     entry.model.displayName,
-                                    style = MaterialTheme.typography.bodyMedium,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.Medium,
                                 )
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
                                         entry.model.id,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                     // [T-android-provider-voice] Modality chips
                                     // (iOS entryRow modalityBadges: img / audio /
@@ -425,8 +416,9 @@ fun LazyListScope.modelEntryPickerItems(
                         }
                         if (index < entries.size - 1) {
                             HorizontalDivider(
-                                modifier = Modifier.padding(start = 52.dp, end = 16.dp),
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
+                                modifier = Modifier.padding(start = 62.dp, end = 16.dp),
+                                thickness = SectionDesign.DividerThickness,
+                                color = SectionDesign.dividerColor(),
                             )
                         }
                     }
@@ -453,7 +445,7 @@ private fun SelectionDot(isSelected: Boolean) {
         if (isSelected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
         contentDescription = null,
         tint = if (isSelected) MaterialTheme.colorScheme.primary
-        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f),
+        else MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.size(20.dp),
     )
 }

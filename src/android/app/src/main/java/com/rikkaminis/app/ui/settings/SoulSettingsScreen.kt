@@ -142,14 +142,14 @@ fun SoulSettingsScreen(onBack: () -> Unit) {
                 Column(modifier = Modifier.padding(start = 4.dp)) {
                     Text(
                         text = name.ifBlank { SoulMetadata.DEFAULT.name },
-                        fontSize = 17.sp,
+                        style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     if (style.isNotBlank()) {
                         Text(
                             text = style,
-                            fontSize = 13.sp,
+                            style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
@@ -160,7 +160,7 @@ fun SoulSettingsScreen(onBack: () -> Unit) {
         SettingsSection(
             header = stringResource(R.string.soul_section_identity),
         ) {
-            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = sanitizeSingleLineInput(it) },
@@ -187,7 +187,7 @@ fun SoulSettingsScreen(onBack: () -> Unit) {
             header = stringResource(R.string.soul_section_personality),
             footer = stringResource(R.string.soul_personality_footer),
         ) {
-            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                 OutlinedTextField(
                     value = body,
                     onValueChange = { body = it },
@@ -220,7 +220,7 @@ fun SoulSettingsScreen(onBack: () -> Unit) {
                 }
                 Text(
                     text = indicatorText,
-                    fontSize = 12.sp,
+                    style = MaterialTheme.typography.bodySmall,
                     color = warnColor,
                 )
             }
@@ -230,7 +230,7 @@ fun SoulSettingsScreen(onBack: () -> Unit) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 OutlinedButton(
@@ -373,7 +373,7 @@ private fun LangPicker(lang: String, onLangChange: (String) -> Unit) {
     Column(modifier = Modifier.fillMaxWidth()) {
         Text(
             text = stringResource(R.string.soul_field_lang),
-            fontSize = 13.sp,
+            style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(start = 4.dp, bottom = 4.dp),
         )

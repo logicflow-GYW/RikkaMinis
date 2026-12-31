@@ -78,7 +78,7 @@ class RenderUnitWiringTest {
         }
         assertTrue(bubble.contains("color = textColor, fontSize = 16.5.sp * LocalMarkdownFontScale.current"))
         assertTrue(bubble.contains("Modifier.background(bubbleBg, shape).clip(shape)"))
-        assertTrue(bubble.contains(".then(dashedStroke).padding(horizontal = 14.dp, vertical = 8.dp)"))
+        assertTrue(bubble.contains(".then(dashedStroke).padding(horizontal = 16.dp, vertical = 10.dp)"))
     }
 
     @Test fun expandedAndBadgeBodiesNeverReenterWholeRenderer() {

@@ -981,6 +981,9 @@
     <string name="image_budget_total_exceeded">Достигнут заданный предел размера изображений; последующие изображения удалены.</string>
     <string name="image_budget_request_elided">Старые изображения сверх заданного лимита размера запроса пропущены: %1$d.</string>
     <string name="composer_swipe_release_to_send">Отпустите, чтобы отправить</string>
+    <string name="composer_add_attachment">Добавить вложение</string>
+    <string name="composer_queue_message">Добавить сообщение в очередь</string>
+    <string name="composer_send_message">Отправить сообщение</string>
     <string name="composer_swipe_release_to_queue">Отпустите, чтобы поставить в очередь</string>
     <string name="chat_message_large_collapsed_title">Большое содержимое (%1$s)</string>
     <string name="chat_message_large_collapse">Свернуть</string>

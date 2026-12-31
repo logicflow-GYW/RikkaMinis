@@ -1,8 +1,7 @@
 package com.rikkaminis.app.ui.settings
 
-import androidx.compose.foundation.background
+import com.rikkaminis.app.ui.components.SectionDivider
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -101,13 +100,7 @@ fun SkillRowItem(
         }
 
         if (showDivider) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 14.dp, end = 14.dp)
-                    .height(0.5.dp)
-                    .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
-            )
+            SectionDivider()
         }
     }
 }
@@ -117,9 +110,10 @@ fun SkillRowItem(
  * Kept here (rather than duplicated in each screen) so badge colors and icons
  * stay consistent between Settings and the in-chat sheet.
  */
+@Composable
 fun sourceIconAndColor(source: SkillRepository.ImportSource): Pair<ImageVector, Color> = when (source) {
-    SkillRepository.ImportSource.URL -> Icons.Default.Link to Color(0xFF007AFF)
-    SkillRepository.ImportSource.FILE -> Icons.Outlined.Description to Color(0xFFFF9500)
-    SkillRepository.ImportSource.BUNDLED -> Icons.Default.Inventory2 to Color(0xFF34C759)
-    SkillRepository.ImportSource.SESSION -> Icons.Outlined.ChatBubble to Color(0xFFAF52DE)
+    SkillRepository.ImportSource.URL -> Icons.Default.Link to MaterialTheme.colorScheme.primary
+    SkillRepository.ImportSource.FILE -> Icons.Outlined.Description to MaterialTheme.colorScheme.primary
+    SkillRepository.ImportSource.BUNDLED -> Icons.Default.Inventory2 to MaterialTheme.colorScheme.primary
+    SkillRepository.ImportSource.SESSION -> Icons.Outlined.ChatBubble to MaterialTheme.colorScheme.primary
 }

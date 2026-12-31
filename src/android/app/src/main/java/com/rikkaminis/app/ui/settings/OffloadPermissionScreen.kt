@@ -372,7 +372,7 @@ fun OffloadPermissionScreen(
                 }
                 SettingsRow(
                     icon = Icons.Outlined.Info,
-                    iconColor = Color(0xFFFF9500),
+                    iconColor = MaterialTheme.colorScheme.tertiary,
                     title = stringResource(R.string.system_permissions_a11y_restricted_manual),
                     subtitle = stringResource(R.string.system_permissions_a11y_restricted_manual_sub),
                     // Lands on RikkaMinis' own App info page, where "Allow
@@ -395,7 +395,7 @@ fun OffloadPermissionScreen(
 
         IntegrationSection(
             iconVector = Icons.Outlined.Shield,
-            iconTint = Color(0xFFAF52DE),
+            iconTint = MaterialTheme.colorScheme.primary,
             // [T-android-privileged-backend] One section covers both Shizuku
             // and AXManager (they share the same binder slot + protocol);
             // toolName stays "shizuku_cli" so user authz is preserved.

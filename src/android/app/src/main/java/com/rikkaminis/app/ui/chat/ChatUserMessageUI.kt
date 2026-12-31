@@ -180,7 +180,9 @@ internal fun UserMessageBubble(
                         if (message.content.isNotBlank()) {
                         val textColor = if (isQueued) secondaryTextColor else MaterialTheme.colorScheme.onSurface
                         val bubbleBg = if (isQueued) Color.Transparent else userBubbleColor
-                        val shape = RoundedCornerShape(18.dp)
+                        val shape = if (isQueued) RoundedCornerShape(18.dp) else RoundedCornerShape(
+                            topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp,
+                        )
                         val dashedStroke = if (isQueued) {
                             Modifier.drawBehind {
                                 val stroke = androidx.compose.ui.graphics.drawscope.Stroke(
@@ -235,7 +237,7 @@ internal fun UserMessageBubble(
                                 color = textColor, fontSize = 16.5.sp * LocalMarkdownFontScale.current,
                             )
                             val bodyModifier = Modifier.background(bubbleBg, shape).clip(shape)
-                                .then(dashedStroke).padding(horizontal = 14.dp, vertical = 8.dp)
+                                .then(dashedStroke).padding(horizontal = 16.dp, vertical = 10.dp)
                             // [incr1116-B F-04] `bubbleModifier` (the queued
                             // row's `weight`) belongs on whatever is the ROW's
                             // direct child — the guard's root or this column —

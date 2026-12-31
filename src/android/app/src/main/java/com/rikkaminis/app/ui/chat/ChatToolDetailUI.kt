@@ -339,7 +339,7 @@ internal fun ToolDetailSheetContent(
                                             // output). Same shape as the generic branch below.
                                             LazyRevealToolText(
                                                 bodyText = block.content,
-                                                color = ChatColors.success,  // iOS .green
+                                                color = ChatColors.codeBlockText,
                                                 scrollState = outputScrollState,
                                                 linkify = true,
                                                 // Terminal card is black; keep the lighter link tint
@@ -370,7 +370,7 @@ internal fun ToolDetailSheetContent(
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.Medium,
                                             fontFamily = FontFamily.Monospace,
-                                            color = ChatColors.success,  // iOS .green
+                                            color = ChatColors.codeBlockText,
                                         )
                                         Text(
                                             // compact: shows only this process's PSS (e.g. "MEM 0.2G").
@@ -382,7 +382,7 @@ internal fun ToolDetailSheetContent(
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.Medium,
                                             fontFamily = FontFamily.Monospace,
-                                            color = ChatColors.success,
+                                            color = ChatColors.codeBlockText,
                                         )
                                     }
                                 }

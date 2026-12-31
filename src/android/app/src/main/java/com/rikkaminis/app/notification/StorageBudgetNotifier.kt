@@ -65,7 +65,7 @@ object StorageBudgetNotifier {
         val pendingIntent = storagePendingIntent(context, LOW_SPACE_NOTIFICATION_ID)
         val body = context.getString(R.string.notif_storage_low_space_body, StorageBudget.fmt(freeBytes))
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_rikka)
             .setColor(ContextCompat.getColor(context, R.color.notification_brand_color))
             .setContentTitle(context.getString(R.string.notif_storage_low_space_title))
             .setContentText(body)
@@ -109,7 +109,7 @@ object StorageBudgetNotifier {
             StorageBudget.fmt(usage.thresholdBytes),
         )
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_rikka)
             .setColor(ContextCompat.getColor(context, R.color.notification_brand_color))
             .setContentTitle(context.getString(R.string.notif_storage_budget_title))
             .setContentText(body)

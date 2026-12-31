@@ -48,7 +48,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.res.stringResource
@@ -104,7 +103,7 @@ fun MinisSkillsBrowserScreen(
             // bar styling (background colour + SemiBold title) so the visual
             // signature stays consistent with the rest of the settings stack.
             TopAppBar(
-                title = { Text(stringResource(R.string.skills_browser_title), fontWeight = FontWeight.SemiBold) },
+                title = { SettingsTopBarTitle(stringResource(R.string.skills_browser_title)) },
                 actions = {
                     MinisTextButton(
                         onClick = {

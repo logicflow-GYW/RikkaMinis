@@ -1,5 +1,6 @@
 package com.rikkaminis.app.ui.settings
 
+import com.rikkaminis.app.ui.components.SectionDesign
 import androidx.activity.compose.BackHandler
 
 import androidx.compose.foundation.clickable
@@ -10,7 +11,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -20,7 +20,6 @@ import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -59,7 +58,7 @@ fun SharedFoldersScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(stringResource(R.string.shared_folders_title)) },
+                title = { SettingsTopBarTitle(stringResource(R.string.shared_folders_title)) },
             )
         },
     ) { padding ->
@@ -75,8 +74,8 @@ fun SharedFoldersScreen(
             ) {
                 items(SharedFolderRegistry.entries, key = { it.id }) { folder ->
                     Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        shape = RoundedCornerShape(12.dp),
+                        color = SectionDesign.cardColor(),
+                        shape = SectionDesign.CardShape,
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp),
@@ -92,11 +91,11 @@ fun SharedFoldersScreen(
 @Composable
 private fun InfoBanner() {
     Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        color = SectionDesign.cardColor(),
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 12.dp)
-            .clip(RoundedCornerShape(12.dp)),
+            .clip(SectionDesign.CardShape),
     ) {
         Text(
             text = stringResource(R.string.shared_folders_info_banner),
@@ -119,13 +118,8 @@ private fun SharedFolderRow(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(
-            imageVector = folder.icon,
-            contentDescription = null,
-            tint = folder.iconColor,
-            modifier = Modifier.size(28.dp),
-        )
-        Spacer(Modifier.width(12.dp))
+        SettingsLeadingIcon(folder.icon)
+        Spacer(Modifier.width(16.dp))
         Column(modifier = Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(

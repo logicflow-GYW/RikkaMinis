@@ -56,7 +56,6 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.graphics.Color
 import com.rikkaminis.app.data.model.ModelGroup
 import com.rikkaminis.app.data.model.DEFAULT_GROUP_CONTEXT_LIMIT_TOKENS
 import com.rikkaminis.app.data.model.FallbackStrategy
@@ -169,7 +168,7 @@ fun ModelGroupDetailScreen(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
-                title = { Text(group.name, fontWeight = FontWeight.SemiBold) },
+                title = { SettingsTopBarTitle(group.name) },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.background,
                 ),
@@ -500,7 +499,6 @@ fun ModelGroupDetailScreen(
                             )
                         },
                         icon = Icons.Default.Psychology,
-                        iconColor = Color(0xFFAF52DE),
                         showDivider = reasoningEnabled,
                     )
                     if (reasoningEnabled) {
@@ -656,7 +654,6 @@ fun ModelGroupDetailScreen(
                             }
                         },
                         icon = Icons.Default.Memory,
-                        iconColor = Color(0xFF5856D6),
                         showDivider = contextEnabled,
                     )
                     if (contextEnabled) {

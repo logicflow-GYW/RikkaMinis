@@ -1,5 +1,8 @@
 package com.rikkaminis.app.ui.settings
 
+import com.rikkaminis.app.ui.components.SectionCard
+import com.rikkaminis.app.ui.components.SectionFooter
+import com.rikkaminis.app.ui.components.SectionHeader
 import androidx.activity.compose.BackHandler
 
 import android.app.Activity
@@ -8,18 +11,12 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BatteryFull
@@ -27,12 +24,8 @@ import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
-import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Composable
@@ -41,17 +34,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.rikkaminis.app.MinisApp
@@ -70,11 +57,6 @@ import com.rikkaminis.app.ui.theme.ChatColors
  * has no privileged way to flip these directly. The state for (1) is
  * polled on resume — when the user comes back from the system settings
  * dialog, the row updates to "already allowed".
- *
- * Renders without depending on the file-private SettingsSection /
- * SettingsItem helpers in [SettingsScreen]; those don't need to grow
- * a public surface for one consumer. Visual feel is intentionally
- * close to the existing settings rows but the components are local.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -126,7 +108,7 @@ fun BackgroundSettingsScreen(onBack: () -> Unit) {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(stringResource(R.string.bg_section_header)) },
+                title = { SettingsTopBarTitle(stringResource(R.string.bg_section_header)) },
             )
         },
     ) { padding ->
@@ -134,60 +116,63 @@ fun BackgroundSettingsScreen(onBack: () -> Unit) {
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .padding(horizontal = 16.dp)
                 .verticalScroll(rememberScrollState()),
         ) {
-            Spacer(Modifier.size(8.dp))
+            Spacer(Modifier.size(com.rikkaminis.app.ui.components.SectionDesign.SectionTopGap))
             // T180-bg-notif: Task Notifications toggle. Mirrors iOS
             // EnhancedBackgroundSettingsView's first section (the toggle
             // ships ON to match iOS default — see
             // BackgroundSettingsRepository.DEFAULT_TASK_NOTIFICATIONS).
-            BgSectionTitle(stringResource(R.string.settings_section_notifications))
-            BgToggleRow(
-                icon = Icons.Outlined.NotificationsActive,
-                iconColor = ChatColors.link,
-                title = stringResource(R.string.settings_task_notifications),
-                checked = taskNotificationsEnabled,
-                onCheckedChange = { backgroundRepo.setTaskNotificationsEnabled(it) },
-            )
-            BgFooter(stringResource(R.string.settings_task_notifications_footer))
+            SectionHeader(stringResource(R.string.settings_section_notifications))
+            SectionCard {
+                SettingsSwitchRow(
+                    icon = Icons.Outlined.NotificationsActive,
+                    title = stringResource(R.string.settings_task_notifications),
+                    checked = taskNotificationsEnabled,
+                    onCheckedChange = { backgroundRepo.setTaskNotificationsEnabled(it) },
+                    showDivider = false,
+                )
+            }
+            SectionFooter(stringResource(R.string.settings_task_notifications_footer))
 
             // T-bg-overlay phase 2: floating tool-status overlay toggle.
             // Tapping ON without SYSTEM_ALERT_WINDOW deep-links the user to
             // the system "Display over other apps" screen; canDrawOverlays
             // is re-polled on ON_RESUME so flipping the system grant
             // immediately makes the UI reflect ready-to-use state.
-            Spacer(Modifier.size(8.dp))
-            BgToggleRow(
-                icon = Icons.Outlined.Layers,
-                iconColor = Color(0xFF5856D6),
-                title = stringResource(R.string.settings_bg_overlay),
-                checked = backgroundOverlayEnabled && canDrawOverlays,
-                onCheckedChange = { wanted ->
-                    if (wanted && !canDrawOverlays) {
-                        try {
-                            val intent = Intent(
-                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                Uri.parse("package:" + context.packageName),
-                            ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-                            context.startActivity(intent)
-                        } catch (_: Throwable) {
-                            // Fallback: open generic overlay settings screen.
-                            val intent = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION)
-                                .apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-                            try { context.startActivity(intent) } catch (_: Throwable) {}
+            Spacer(Modifier.size(com.rikkaminis.app.ui.components.SectionDesign.SectionTopGap))
+            SectionCard {
+                SettingsSwitchRow(
+                    icon = Icons.Outlined.Layers,
+                    title = stringResource(R.string.settings_bg_overlay),
+                    checked = backgroundOverlayEnabled && canDrawOverlays,
+                    onCheckedChange = { wanted ->
+                        if (wanted && !canDrawOverlays) {
+                            try {
+                                val intent = Intent(
+                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                    Uri.parse("package:" + context.packageName),
+                                ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                                context.startActivity(intent)
+                            } catch (_: Throwable) {
+                                // Fallback: open generic overlay settings screen.
+                                val intent = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION)
+                                    .apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                                try { context.startActivity(intent) } catch (_: Throwable) {}
+                            }
+                            // Persist the user's intent so when they return
+                            // with the grant in place, the overlay turns on
+                            // immediately (canDrawOverlays re-polls on
+                            // ON_RESUME — see LaunchedEffect above).
+                            backgroundRepo.setBackgroundOverlayEnabled(true)
+                        } else {
+                            backgroundRepo.setBackgroundOverlayEnabled(wanted)
                         }
-                        // Persist the user's intent so when they return
-                        // with the grant in place, the overlay turns on
-                        // immediately (canDrawOverlays re-polls on
-                        // ON_RESUME — see LaunchedEffect above).
-                        backgroundRepo.setBackgroundOverlayEnabled(true)
-                    } else {
-                        backgroundRepo.setBackgroundOverlayEnabled(wanted)
-                    }
-                },
-            )
-            BgFooter(
+                    },
+                    showDivider = false,
+                )
+            }
+            SectionFooter(
                 if (!canDrawOverlays && backgroundOverlayEnabled) {
                     stringResource(R.string.settings_bg_overlay_permission_needed)
                 } else {
@@ -195,166 +180,55 @@ fun BackgroundSettingsScreen(onBack: () -> Unit) {
                 },
             )
 
-            Spacer(Modifier.size(16.dp))
-            BgSectionTitle(stringResource(R.string.battery_opt_section_title))
-            BgRow(
-                icon = Icons.Outlined.BatteryFull,
-                iconColor = if (ignoringOptimizations) ChatColors.success else Color(0xFFFF9500),
-                title = stringResource(R.string.battery_opt_row_title),
-                subtitle = if (ignoringOptimizations) {
-                    stringResource(R.string.battery_opt_already_exempt)
-                } else {
-                    stringResource(R.string.battery_opt_request_subtitle)
-                },
-                onClick = {
-                    if (!ignoringOptimizations && activity != null) {
-                        PowerOptimizationManager.requestBatteryOptimizationExemption(activity)
-                    }
-                },
-            )
-            BgFooter(stringResource(R.string.battery_opt_section_footer))
-
-            if (needsOemGuidance) {
-                Spacer(Modifier.size(16.dp))
-                BgSectionTitle(stringResource(R.string.rom_autostart_section_title))
-                BgRow(
-                    icon = Icons.Outlined.PhoneAndroid,
-                    iconColor = Color(0xFFFF9500),
-                    title = stringResource(R.string.rom_autostart_row_title),
-                    subtitle = stringResource(
-                        R.string.rom_autostart_row_subtitle,
-                        vendor.displayName,
-                    ),
+            Spacer(Modifier.size(com.rikkaminis.app.ui.components.SectionDesign.SectionTopGap))
+            SectionHeader(stringResource(R.string.battery_opt_section_title))
+            SectionCard {
+                SettingsRow(
+                    icon = Icons.Outlined.BatteryFull,
+                    iconColor = if (ignoringOptimizations) ChatColors.success else MaterialTheme.colorScheme.tertiary,
+                    title = stringResource(R.string.battery_opt_row_title),
+                    subtitle = if (ignoringOptimizations) {
+                        stringResource(R.string.battery_opt_already_exempt)
+                    } else {
+                        stringResource(R.string.battery_opt_request_subtitle)
+                    },
                     onClick = {
-                        if (activity != null) {
-                            val ok = PowerOptimizationManager.openOemAutostartSettings(activity)
-                            if (!ok) PowerOptimizationManager.openAppDetailsSettings(activity)
+                        if (!ignoringOptimizations && activity != null) {
+                            PowerOptimizationManager.requestBatteryOptimizationExemption(activity)
                         }
                     },
+                    showDivider = false,
                 )
-                BgFooter(
+            }
+            SectionFooter(stringResource(R.string.battery_opt_section_footer))
+
+            if (needsOemGuidance) {
+                Spacer(Modifier.size(com.rikkaminis.app.ui.components.SectionDesign.SectionTopGap))
+                SectionHeader(stringResource(R.string.rom_autostart_section_title))
+                SectionCard {
+                    SettingsRow(
+                        icon = Icons.Outlined.PhoneAndroid,
+                        iconColor = MaterialTheme.colorScheme.tertiary,
+                        title = stringResource(R.string.rom_autostart_row_title),
+                        subtitle = stringResource(
+                            R.string.rom_autostart_row_subtitle,
+                            vendor.displayName,
+                        ),
+                        onClick = {
+                            if (activity != null) {
+                                val ok = PowerOptimizationManager.openOemAutostartSettings(activity)
+                                if (!ok) PowerOptimizationManager.openAppDetailsSettings(activity)
+                            }
+                        },
+                        showDivider = false,
+                    )
+                }
+                SectionFooter(
                     stringResource(R.string.rom_autostart_section_footer, vendor.displayName),
                 )
             }
 
-            Spacer(Modifier.size(16.dp))
-        }
-    }
-}
-
-@Composable
-private fun BgSectionTitle(text: String) {
-    Text(
-        text = text.uppercase(),
-        fontSize = 12.sp,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(start = 4.dp, top = 4.dp, bottom = 6.dp),
-    )
-}
-
-@Composable
-private fun BgFooter(text: String) {
-    Text(
-        text = text,
-        fontSize = 12.sp,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 6.dp),
-    )
-}
-
-@Composable
-private fun BgToggleRow(
-    icon: ImageVector,
-    iconColor: Color,
-    title: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(12.dp))
-            .clickable { onCheckedChange(!checked) }
-            .padding(horizontal = 12.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(28.dp)
-                .clip(RoundedCornerShape(6.dp))
-                .background(iconColor.copy(alpha = 0.15f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = iconColor,
-                modifier = Modifier.size(18.dp),
-            )
-        }
-        Spacer(Modifier.width(12.dp))
-        Text(
-            text = title,
-            fontSize = 15.sp,
-            fontWeight = FontWeight.Medium,
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.weight(1f),
-        )
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(),
-        )
-    }
-}
-
-@Composable
-private fun BgRow(
-    icon: ImageVector,
-    iconColor: Color,
-    title: String,
-    subtitle: String?,
-    onClick: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(28.dp)
-                .clip(RoundedCornerShape(6.dp))
-                .background(iconColor.copy(alpha = 0.15f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = iconColor,
-                modifier = Modifier.size(18.dp),
-            )
-        }
-        Spacer(Modifier.width(12.dp))
-        Column(modifier = Modifier.padding(end = 6.dp)) {
-            Text(
-                text = title,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            if (!subtitle.isNullOrEmpty()) {
-                Text(
-                    text = subtitle,
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+            Spacer(Modifier.size(com.rikkaminis.app.ui.components.SectionDesign.SectionTopGap))
         }
     }
 }

@@ -321,9 +321,8 @@ fun isLongPastedText(inserted: String): Boolean {
  * ([com.rikkaminis.app.util.Utf16Sanitizer]) once the text reaches the ViewModel.
  *
  * Deliberate non-goals:
- *  - It cannot distinguish a clipboard paste from an IME committing a large
- *    block (some voice keyboards do this). That is fine: a wall of text is
- *    worth folding whichever way it arrived.
+ *  - A final commit with no composing range or active recording can be
+ *    indistinguishable from a clipboard paste. Use the ordinary paste rule then.
  *  - A multi-run edit (rare: some autocorrect implementations) falls back to
  *    treating the whole middle as one span, which is still correct — the user
  *    sees one marker (or one chip) for one large change.
@@ -331,8 +330,12 @@ fun isLongPastedText(inserted: String): Boolean {
 fun foldLongPasteIfNeeded(
     old: TextFieldValue,
     new: TextFieldValue,
+    imeDictating: () -> Boolean = { false },
     stash: (text: String, inlineMarker: Boolean) -> String?,
 ): TextFieldValue {
+    // Replacing a live composing range with a marker restarts the input
+    // connection. An IME may then submit its final hypothesis a second time.
+    if (new.composition != null) return new
     val oldText = old.text
     val newText = new.text
     val delta = newText.length - oldText.length
@@ -401,6 +404,11 @@ fun foldLongPasteIfNeeded(
     if (insertEnd <= insertAt) return new
     val inserted = newText.substring(insertAt, insertEnd)
     if (!isLongPastedText(inserted)) return new
+    // Some keyboards clear composition on the final correction. Check the
+    // microphone only for an actual fold candidate, never per keystroke.
+    if (old.composition?.let { it.min < insertEnd && it.max > insertAt } == true ||
+        imeDictating()
+    ) return new
 
     // An empty field is the "paste the material, then say what to do with it"
     // case: there is no position worth remembering, so the block stays out of

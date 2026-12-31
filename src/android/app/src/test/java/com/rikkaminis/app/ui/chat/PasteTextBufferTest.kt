@@ -103,6 +103,37 @@ class PasteTextBufferTest {
     // ── isLongPastedText: the two thresholds ─────────────────────────────────
 
     @Test
+    fun `live and final dictation candidates stay in the editable field`() {
+        val body = cjkChars(1201)
+        val live = TextFieldValue(body, TextRange(body.length), TextRange(0, body.length))
+        val final = TextFieldValue(body, TextRange(body.length))
+        val partial = TextFieldValue("试", TextRange(1), TextRange(0, 1))
+        val (stash, stored) = sequentialStash()
+        assertEquals(live, foldLongPasteIfNeeded(TextFieldValue(), live, stash = stash))
+        assertEquals(final, foldLongPasteIfNeeded(partial, final, stash = stash))
+        assertEquals(final, foldLongPasteIfNeeded(TextFieldValue(), final, imeDictating = { true }, stash = stash))
+        assertTrue(stored.isEmpty())
+
+        // An ordinary clipboard paste of the exact same length still folds.
+        assertEquals("", foldLongPasteIfNeeded(TextFieldValue(), final, stash = stash).text)
+        assertEquals(listOf(body), stored)
+    }
+
+    @Test
+    fun `small changes and active composition skip the microphone probe`() {
+        val composing = TextFieldValue(cjkChars(1201), composition = TextRange(0, 1201))
+        for (value in listOf(TextFieldValue("听写"), composing)) {
+            val actual = foldLongPasteIfNeeded(
+                old = TextFieldValue(),
+                new = value,
+                imeDictating = { error("unexpected probe") },
+                stash = { _, _ -> error("unexpected fold") },
+            )
+            assertEquals(value, actual)
+        }
+    }
+
+    @Test
     fun `english threshold is more than 1000 words`() {
         val rows = listOf(
             Triple(999, false, "999 words"),

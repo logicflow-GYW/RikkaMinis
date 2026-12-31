@@ -374,6 +374,22 @@ class ComposerCommandHandoffTest {
     }
 
     @Test
+    fun `voice corrections with a newline do not send the old words`() {
+        assertFalse(isEnterSendEdit("请去工园", "请去公园\n", 5))
+        assertFalse(isEnterSendEdit("明天见", "明\n年见", 2))
+        assertFalse(isEnterSendEdit("今天", "今天\n", 3, composing = true))
+        assertFalse(isEnterSendEdit("今天", "今天\n", 3, imeDictating = { true }))
+        assertTrue(isEnterSendEdit("今天", "今天\n", 3, imeDictating = { false }))
+        assertTrue(isEnterSendEdit("🙋明天", "🙋\n明天", 3))
+    }
+
+    @Test
+    fun `ordinary edits never probe the recording service`() {
+        assertFalse(isEnterSendEdit("明天", "明天见", 3) { error("unexpected probe") })
+        assertFalse(isEnterSendEdit("明天", "明天\n", 3, composing = true) { error("unexpected probe") })
+    }
+
+    @Test
     fun `a pasted block of newlines is not the enter shape`() {
         assertFalse(isEnterSendEdit("hello", "hello\nworld\n", 12))
         assertFalse(isEnterSendEdit("", "one\ntwo", 7))
@@ -508,13 +524,52 @@ class ComposerCommandHandoffTest {
     }
 
     @Test
+    fun `navigation and the timer share a flush and promotion consumes the snapshot`() {
+        val code = codeOnly(read(inputAreaRel))
+        val flush = between(code, "val flushPendingImeBurst:", "DisposableEffect(viewModel)")
+        assertTrue(flush.contains("compareAndSet(flushed, null)"))
+        assertTrue(flush.contains("shouldCommitImeBurst(flushed, viewModel.inputText.value, inputFieldValue.text)"))
+        assertTrue(flush.contains("viewModel.setInputText(flushed)"))
+        val dispose = windowOf(code, "onDispose {", 250)
+        assertTrue(dispose.contains("imeBurstJob?.cancel()"))
+        assertTrue(dispose.contains("flushPendingImeBurst()"))
+        val timer = windowOf(code, "imeBurstJob = coroutineScope.launch", 250)
+        assertTrue(timer.contains("flushPendingImeBurst()"))
+        val promotion = codeOnly(read(inputAreaRel.replace("ChatInputArea.kt", "ChatSessionEntryExt.kt")))
+        val claim = between(promotion, "promoteInFlight = true", "ComposerDraftStore.clearDraft(")
+        assertTrue(claim.contains("_inputText.value = text"))
+        assertTrue(claim.contains("publishPendingComposerText(null)"))
+    }
+
+    @Test
+    fun `closing a composing region cannot republish an already promoted draft`() {
+        val code = codeOnly(read(inputAreaRel))
+        val edit = between(code, "onValueChange = { tfv ->", "modifier = Modifier")
+        val local = between(edit, "inputFieldValue = tfv", "if (committedText != tfv.text || imeBurstBuffer != null)")
+        assertTrue(local.contains("lastTrueCaretEnd = tfv.selection.end"))
+        val metadata = between(edit, "if (previousFieldText == tfv.text)", "if (shouldDebounceImeBurst(")
+        assertTrue(metadata.contains("imeBurstCaret = tfv.selection.end"))
+        assertTrue(metadata.contains("return@BasicTextField"))
+        assertFalse(metadata.contains("setInputText("))
+        assertFalse(metadata.contains("cancelPendingImeBurst("))
+        assertFalse(metadata.contains("publishPendingComposerText("))
+        // The timer scans the latest caret. An ordinary selection outside
+        // the debounce window must still update the mention menu at once.
+        val flush = between(code, "val flushPendingImeBurst:", "DisposableEffect(viewModel)")
+        assertTrue(flush.contains("updateSlashMenuState(flushed)"))
+        assertTrue(flush.contains("caret = imeBurstCaret.coerceIn"))
+        assertTrue(edit.substringAfterLast("cancelPendingImeBurst()").contains("updateMentionMenuState("))
+    }
+
+    @Test
     fun `a buffered burst cannot outlive an edit back to the debounced copy`() {
         val code = codeOnly(read(inputAreaRel))
         val onValueChange = between(code, "onValueChange = { tfv ->", "modifier = Modifier")
         assertTrue(
             "`text == the debounced copy` is NOT `nothing changed` while a burst is " +
                 "buffered — cutting the paste back to it used to skip every cleanup",
-            onValueChange.contains("if (inputText != tfv.text || imeBurstBuffer != null)"),
+            onValueChange.contains("val committedText = viewModel.inputText.value") &&
+                onValueChange.contains("if (committedText != tfv.text || imeBurstBuffer != null)"),
         )
         assertTrue(
             "both non-debounce exits must drop the buffered snapshot (nothing else " +
