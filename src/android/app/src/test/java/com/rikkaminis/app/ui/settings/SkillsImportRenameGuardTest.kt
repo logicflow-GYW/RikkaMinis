@@ -60,7 +60,9 @@ class SkillsImportRenameGuardTest {
         region("private fun SkillImportSheet(", "// ─── Skill Detail Screen")
     }
     private val renameDialog: String by lazy {
-        region("if (showEditNameDialog) {", "/** A grouped card section")
+        // The dialog is the final block of SkillDetailScreen. Stop at the function's
+        // closing brace so replacing a neighboring UI helper cannot change this slice.
+        region("if (showEditNameDialog) {", "\n}")
     }
 
     // ── ① the local-file import is single-flight ────────────────────────
