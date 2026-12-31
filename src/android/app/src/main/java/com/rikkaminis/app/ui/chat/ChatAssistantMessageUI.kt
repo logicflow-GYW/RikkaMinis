@@ -661,6 +661,10 @@ internal fun ToolCallPill(
 
     val status = toolStatusVisual(block.toolStatus, ChatColors)
     val isRunning = status.icon == null
+    val trailingIcon = when (block.toolStatus) {
+        ToolBlockStatus.SUCCESS, ToolBlockStatus.FAILED -> null
+        else -> status.icon
+    }
 
     // Duration text (iOS: "0.4s" format)
     val durationText = if (block.durationMs > 0 && !isRunning) {
@@ -701,10 +705,10 @@ internal fun ToolCallPill(
                 .height(36.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // Keep the tool identity and add a separate shape for the outcome.
+            // Announce the status on the tool icon when there is no trailing icon.
             Icon(
                 toolIconFor(block.toolName),
-                contentDescription = if (isRunning) stringResource(status.label) else null,
+                contentDescription = if (trailingIcon == null) stringResource(status.label) else null,
                 tint = status.tint,
                 modifier = Modifier.size(16.dp),
             )
@@ -745,7 +749,7 @@ internal fun ToolCallPill(
                 }
             }
 
-            status.icon?.let { icon ->
+            trailingIcon?.let { icon ->
                 Spacer(modifier = Modifier.width(6.dp))
                 Icon(icon, contentDescription = stringResource(status.label), tint = status.tint, modifier = Modifier.size(15.dp))
             }
