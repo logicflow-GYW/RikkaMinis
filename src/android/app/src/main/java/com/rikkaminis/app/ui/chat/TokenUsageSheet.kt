@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -22,11 +23,15 @@ import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.BottomSheetDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -41,14 +46,23 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -118,16 +132,21 @@ internal fun SessionUsagePanel(
             onSettingsReturn()
             settings = false
         }
-        StandardChatSheet(
-            title = null, onDismiss = back, onBackPress = back,
-            heightFraction = 0.95f, showClose = false,
+        ChatSheetFrame(
+            onDismiss = back, onBackPress = back, heightFraction = 0.95f,
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            dragHandle = { UsageDragHandle() },
         ) {
             RuntimeLimitsScreen(onBack = back, focusContext = true)
         }
     } else {
-        StandardChatSheet(
-            title = stringResource(R.string.token_usage_sheet_title),
+        ChatSheetFrame(
             onDismiss = onDismiss, heightFraction = null,
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            dragHandle = { UsageDragHandle() },
+            header = { UsageSheetHeader(onDismiss) },
         ) {
             Column(
                 Modifier.fillMaxWidth().verticalScroll(scroll)
@@ -142,6 +161,67 @@ internal fun SessionUsagePanel(
             }
         }
     }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun UsageDragHandle() {
+    val shape = BottomSheetDefaults.ExpandedShape
+    val edge = MaterialTheme.colorScheme.outline
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            // ModalBottomSheet offsets the surface *inside* its modifier. Draw
+            // the rim on the moving handle so it stays attached during drags.
+            .drawWithCache {
+                val depth = 32.dp.toPx()
+                val outline = shape.createOutline(Size(size.width, depth * 2), layoutDirection, this)
+                val rim = Brush.verticalGradient(listOf(edge, Color.Transparent), endY = depth)
+                val stroke = Stroke(width = 2.dp.toPx()) // outer half clipped by the sheet
+                onDrawBehind { drawOutline(outline, rim, style = stroke) }
+            }
+            .padding(top = 10.dp, bottom = 2.dp),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        Box(
+            modifier = Modifier
+                .width(36.dp)
+                .height(4.dp)
+                .background(
+                    color = MaterialTheme.colorScheme.outline,
+                    shape = RoundedCornerShape(2.dp),
+                ),
+        )
+    }
+}
+
+@Composable
+private fun UsageSheetHeader(onDismiss: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth()
+            .padding(start = 20.dp, end = 8.dp)
+            .heightIn(min = 56.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        val type = MaterialTheme.typography
+        val titleStyle = if (LocalConfiguration.current.screenWidthDp < 360) type.titleMedium else type.titleLarge
+        Text(
+            text = stringResource(R.string.token_usage_sheet_title),
+            modifier = Modifier.weight(1f).padding(end = 8.dp, top = 8.dp, bottom = 8.dp),
+            style = titleStyle.copy(lineBreak = LineBreak.Heading),
+            fontWeight = FontWeight.Medium,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        IconButton(onClick = onDismiss) {
+            Icon(
+                imageVector = Icons.Default.Close,
+                contentDescription = stringResource(R.string.standard_sheet_close),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 }
 
 internal data class UsageModel(
