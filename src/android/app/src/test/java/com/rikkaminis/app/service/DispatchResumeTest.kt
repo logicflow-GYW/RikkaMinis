@@ -41,6 +41,23 @@ class DispatchResumeTest {
         assertEquals("Cancelled", resumed.settle("Cancelled", 70, expectedGeneration = resumed.generation).status)
     }
 
+    @Test fun restartWhileWaitingForASlotKeepsOnlyTheExactRoomPauseReopenable() {
+        val queued = checkNotNull(paused.resumed("child", "old", 30))
+        assertTrue(queued.json().isNull("run_id"))
+        assertFalse(queued.json().has("resume_from_run_id"))
+        val restored = DispatchIndex.restored(JSONArray().put(queued.storageJson()).toString()).single()
+        assertEquals("Unknown", restored.status)
+        assertFalse(restored.outstanding)
+        assertNull(restored.resumed("child", "unrelated", 40))
+        val retry = checkNotNull(restored.resumed("child", "old", 40))
+        assertEquals(queued.id, retry.id)
+        assertEquals(2L, retry.generation)
+        assertTrue(DispatchIndex.isActiveChild(listOf(retry), "child"))
+        val done = retry.settle("Completed", 50, "user", "new", "answer", retry.generation)
+        assertEquals("new", done.runId)
+        assertFalse(done.storageJson().has("resume_from_run_id"))
+    }
+
     @Test fun queueDrainCannotReceiveCancellationOrOverwriteAnAnswer() = runBlocking {
         val job = Job()
         val updates = mutableListOf<String>()

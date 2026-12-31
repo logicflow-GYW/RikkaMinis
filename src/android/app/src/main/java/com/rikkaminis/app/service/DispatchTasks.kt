@@ -20,6 +20,7 @@ internal data class DispatchTask(
     val assistantMessageId: String? = null,
     // A waiter for the original run may still time out after a resume.
     val generation: Long = 0,
+    private val resumeFromRunId: String? = null,
 ) {
     val outstanding: Boolean get() = status == "Running" || status == "Timeout"
 
@@ -34,12 +35,18 @@ internal data class DispatchTask(
         .put("assistant_message_id", assistantMessageId ?: JSONObject.NULL)
         .put("generation", generation)
 
+    // A resumed job can die in the slot queue before Room consumes its pause.
+    // Keep the old run solely for restart matching, out of the live status API.
+    fun storageJson(): JSONObject = json().apply {
+        if (resumeFromRunId != null) put("resume_from_run_id", resumeFromRunId)
+    }
+
     /** Only the exact saved pause may reopen a receipt. No prompt is resent. */
     fun resumed(sid: String, pausedRun: String, now: Long): DispatchTask? {
         if (status !in setOf("Paused", "Unknown") || userMessageId.isNullOrBlank() ||
             sessionId != sid || pausedRun.isBlank() || runId != pausedRun) return null
         return copy(status = "Running", updatedAt = now, generation = generation + 1,
-            runId = null, assistantMessageId = null)
+            runId = null, assistantMessageId = null, resumeFromRunId = pausedRun)
     }
 
     /** A waiter timing out is not a terminal event. Stale waiters cannot replace a final result. */
@@ -56,6 +63,7 @@ internal data class DispatchTask(
             userMessageId = userMessageId ?: userId,
             runId = runId ?: run,
             assistantMessageId = if (next == "Completed") answerId else null,
+            resumeFromRunId = if (next == "Timeout") resumeFromRunId else null,
         )
     }
 }
@@ -112,7 +120,8 @@ internal object DispatchIndex {
                 }
                 add(DispatchTask(
                     id, field("parent_session_id"), session, status, item.optLong("updated_at"),
-                    field("user_message_id"), field("run_id"),
+                    field("user_message_id"),
+                    field("run_id") ?: if (status == "Unknown") field("resume_from_run_id") else null,
                     if (status == "Completed") field("assistant_message_id") else null,
                     item.optLong("generation"),
                 ))
@@ -140,7 +149,7 @@ internal object DispatchTasks {
         val snapshot = DispatchIndex.trim(fresh)
         if (snapshot == rows.value) return
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putString(KEY, JSONArray(snapshot.map { it.json() }).toString()).apply()
+            .edit().putString(KEY, JSONArray(snapshot.map { it.storageJson() }).toString()).apply()
         rows.value = snapshot
     }
 
