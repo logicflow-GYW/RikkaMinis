@@ -197,7 +197,7 @@ object SubagentSkill {
                 "Error: sub-agent did not finish within ${timeoutSeconds}s. " +
                     "It may still be running. Do not redispatch. $check" +
                     "Read it with `minis-sessions-cli messages --id $sessionId`.$where",
-                false, toolTitle = title,
+                false, toolTitle = title, timedOut = true,
             )
             else -> ToolExecutionResult(
                 "Error: sub-agent task did not return an answer (status=$status): " +
