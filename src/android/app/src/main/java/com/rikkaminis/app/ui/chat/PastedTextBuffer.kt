@@ -404,11 +404,19 @@ fun foldLongPasteIfNeeded(
     if (insertEnd <= insertAt) return new
     val inserted = newText.substring(insertAt, insertEnd)
     if (!isLongPastedText(inserted)) return new
-    // Some keyboards clear composition on the final correction. Check the
-    // microphone only for an actual fold candidate, never per keystroke.
-    if (old.composition?.let { it.min < insertEnd && it.max > insertAt } == true ||
-        imeDictating()
-    ) return new
+    // A final IME commit can clear composition and extend the candidate
+    // without changing its prefix. Compare both ranges in the OLD text:
+    // a long paste before the candidate must not look like an overlap.
+    old.composition?.let { candidate ->
+        val replacedEnd = insertEnd - delta
+        val editsCandidate = if (replacedEnd == insertAt) {
+            insertAt in candidate.min..candidate.max
+        } else {
+            insertAt < candidate.max && replacedEnd > candidate.min
+        }
+        if (editsCandidate) return new
+    }
+    if (imeDictating()) return new
 
     // An empty field is the "paste the material, then say what to do with it"
     // case: there is no position worth remembering, so the block stays out of
