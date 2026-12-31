@@ -1,22 +1,20 @@
 package com.rikkaminis.app.ui.sandbox
 
-import androidx.activity.compose.BackHandler
-
 import com.rikkaminis.app.R
+import com.rikkaminis.app.ui.components.SectionDivider
+import com.rikkaminis.app.ui.settings.SettingsLeadingIcon
+import com.rikkaminis.app.ui.settings.SettingsScaffold
+import com.rikkaminis.app.ui.settings.SettingsSection
 import com.rikkaminis.app.ui.components.MinisTextButton
 
 import android.text.format.Formatter
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CheckCircle
@@ -26,16 +24,12 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -49,10 +43,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.rikkaminis.app.ui.components.SettingsRowDivider
-import com.rikkaminis.app.ui.components.SettingsSection
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RootfsManagementScreen(
     onBack: () -> Unit,
@@ -60,7 +51,6 @@ fun RootfsManagementScreen(
     onMirrorCategoryClick: (MirrorCategory) -> Unit = {},
     viewModel: RootfsManagementViewModel = viewModel(),
 ) {
-    BackHandler(onBack = onBack)
     val state by viewModel.uiState.collectAsState()
     val context = LocalContext.current
 
@@ -70,206 +60,183 @@ fun RootfsManagementScreen(
         viewModel.refresh(context)
     }
 
-    val groupedBg = MaterialTheme.colorScheme.background
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.rootfs_management_title), style = MaterialTheme.typography.titleLarge, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold) },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = groupedBg),
+    SettingsScaffold(title = stringResource(R.string.rootfs_management_title), onBack = onBack) {
+        // --- Status section ---
+        SettingsSection(header = stringResource(R.string.rootfs_status_section)) {
+            ListItem(
+                headlineContent = { Text(stringResource(R.string.rootfs_installed_label)) },
+                trailingContent = {
+                    Icon(
+                        if (state.isInstalled) Icons.Filled.CheckCircle else Icons.Filled.Cancel,
+                        contentDescription = null,
+                        tint = if (state.isInstalled)
+                            MaterialTheme.colorScheme.primary
+                        else
+                            MaterialTheme.colorScheme.error,
+                    )
+                },
+                colors = transparentListItemColors(),
             )
-        },
-        containerColor = groupedBg,
-    ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .background(groupedBg)
-                .verticalScroll(rememberScrollState()),
-        ) {
-            Spacer(modifier = Modifier.height(8.dp))
-
-            // --- Status section ---
-            SettingsSection(title = stringResource(R.string.rootfs_status_section)) {
+            if (state.isInstalled) {
+                SectionDivider()
                 ListItem(
-                    headlineContent = { Text(stringResource(R.string.rootfs_installed_label)) },
+                    headlineContent = { Text(stringResource(R.string.rootfs_size_label)) },
                     trailingContent = {
-                        Icon(
-                            if (state.isInstalled) Icons.Filled.CheckCircle else Icons.Filled.Cancel,
-                            contentDescription = null,
-                            tint = if (state.isInstalled)
-                                MaterialTheme.colorScheme.primary
-                            else
-                                MaterialTheme.colorScheme.error,
+                        if (state.rootfsSize > 0) {
+                            Text(
+                                Formatter.formatFileSize(context, state.rootfsSize),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        } else {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        }
+                    },
+                    colors = transparentListItemColors(),
+                )
+                SectionDivider()
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.rootfs_path_label)) },
+                    supportingContent = {
+                        Text(
+                            state.rootfsPath,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
                         )
                     },
                     colors = transparentListItemColors(),
                 )
-                if (state.isInstalled) {
-                    SettingsRowDivider()
-                    ListItem(
-                        headlineContent = { Text(stringResource(R.string.rootfs_size_label)) },
-                        trailingContent = {
-                            if (state.rootfsSize > 0) {
-                                Text(
-                                    Formatter.formatFileSize(context, state.rootfsSize),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            } else {
-                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                            }
-                        },
-                        colors = transparentListItemColors(),
-                    )
-                    SettingsRowDivider()
-                    ListItem(
-                        headlineContent = { Text(stringResource(R.string.rootfs_path_label)) },
-                        supportingContent = {
-                            Text(
-                                state.rootfsPath,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                            )
-                        },
-                        colors = transparentListItemColors(),
-                    )
-                }
             }
-
-            if (state.isInstalled) {
-                // --- Browse section ---
-                SettingsSection(title = stringResource(R.string.rootfs_browse_section)) {
-                    ListItem(
-                        headlineContent = { Text(stringResource(R.string.rootfs_browse_files_label)) },
-                        leadingContent = {
-                            Icon(
-                                Icons.Filled.Folder,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                            )
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickableListItem(onClick = onBrowseFiles),
-                        colors = transparentListItemColors(),
-                    )
-                }
-
-                // --- Mirrors section ---
-                SettingsSection(title = stringResource(R.string.rootfs_mirrors_section)) {
-                    MirrorsSectionView(onNavigate = onMirrorCategoryClick)
-                }
-            }
-
-            // --- Actions section ---
-            SettingsSection(title = stringResource(R.string.rootfs_actions_section)) {
-                if (!state.isInstalled) {
-                    ListItem(
-                        headlineContent = { Text(stringResource(R.string.rootfs_install_label)) },
-                        leadingContent = {
-                            Icon(Icons.Filled.Download, contentDescription = null)
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickableListItem(
-                                enabled = !state.isProcessing,
-                                onClick = { viewModel.install(context) },
-                            ),
-                        colors = transparentListItemColors(),
-                    )
-                } else {
-                    ListItem(
-                        headlineContent = { Text(stringResource(R.string.rootfs_repair_label)) },
-                        supportingContent = { Text(stringResource(R.string.rootfs_repair_description)) },
-                        leadingContent = {
-                            Icon(Icons.Filled.Build, contentDescription = null)
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickableListItem(
-                                enabled = !state.isProcessing,
-                                onClick = { viewModel.repairRootfs(context) },
-                            ),
-                        colors = transparentListItemColors(),
-                    )
-                    SettingsRowDivider()
-                    ListItem(
-                        headlineContent = { Text(stringResource(R.string.rootfs_reset_label)) },
-                        supportingContent = { Text(stringResource(R.string.rootfs_reset_description)) },
-                        leadingContent = {
-                            Icon(Icons.Filled.Refresh, contentDescription = null)
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickableListItem(
-                                enabled = !state.isProcessing,
-                                onClick = { showResetDialog = true },
-                            ),
-                        colors = transparentListItemColors(),
-                    )
-                }
-            }
-
-            // --- Progress / Result ---
-            if (state.isProcessing) {
-                SettingsSection(title = stringResource(R.string.rootfs_progress_section)) {
-                    ListItem(
-                        headlineContent = { Text(state.statusMessage) },
-                        supportingContent = state.installProgress?.let { p ->
-                            {
-                                LinearProgressIndicator(
-                                    progress = { p },
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                            }
-                        },
-                        leadingContent = {
-                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                        },
-                        colors = transparentListItemColors(),
-                    )
-                }
-            }
-
-            state.resultMessage?.let { msg ->
-                SettingsSection(title = stringResource(R.string.rootfs_result_section)) {
-                    Text(
-                        text = msg,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (state.lastOperationSuccess)
-                            MaterialTheme.colorScheme.primary
-                        else
-                            MaterialTheme.colorScheme.error,
-                        modifier = Modifier.padding(16.dp),
-                    )
-                }
-            }
-
-            // --- Info section ---
-            SettingsSection(title = stringResource(R.string.rootfs_info_section)) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = stringResource(R.string.rootfs_about_title),
-                        style = MaterialTheme.typography.titleSmall,
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = stringResource(R.string.rootfs_explain_body),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = stringResource(R.string.rootfs_reset_body),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(16.dp))
         }
+
+        if (state.isInstalled) {
+            // --- Browse section ---
+            SettingsSection(header = stringResource(R.string.rootfs_browse_section)) {
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.rootfs_browse_files_label)) },
+                    leadingContent = {
+                        SettingsLeadingIcon(Icons.Filled.Folder)
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickableListItem(onClick = onBrowseFiles),
+                    colors = transparentListItemColors(),
+                )
+            }
+
+            // --- Mirrors section ---
+            SettingsSection(header = stringResource(R.string.rootfs_mirrors_section)) {
+                MirrorsSectionView(onNavigate = onMirrorCategoryClick)
+            }
+        }
+
+        // --- Actions section ---
+        SettingsSection(header = stringResource(R.string.rootfs_actions_section)) {
+            if (!state.isInstalled) {
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.rootfs_install_label)) },
+                    leadingContent = {
+                        SettingsLeadingIcon(Icons.Filled.Download)
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickableListItem(
+                            enabled = !state.isProcessing,
+                            onClick = { viewModel.install(context) },
+                        ),
+                    colors = transparentListItemColors(),
+                )
+            } else {
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.rootfs_repair_label)) },
+                    supportingContent = { Text(stringResource(R.string.rootfs_repair_description)) },
+                    leadingContent = {
+                        SettingsLeadingIcon(Icons.Filled.Build)
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickableListItem(
+                            enabled = !state.isProcessing,
+                            onClick = { viewModel.repairRootfs(context) },
+                        ),
+                    colors = transparentListItemColors(),
+                )
+                SectionDivider()
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.rootfs_reset_label)) },
+                    supportingContent = { Text(stringResource(R.string.rootfs_reset_description)) },
+                    leadingContent = {
+                        SettingsLeadingIcon(Icons.Filled.Refresh)
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickableListItem(
+                            enabled = !state.isProcessing,
+                            onClick = { showResetDialog = true },
+                        ),
+                    colors = transparentListItemColors(),
+                )
+            }
+        }
+
+        // --- Progress / Result ---
+        if (state.isProcessing) {
+            SettingsSection(header = stringResource(R.string.rootfs_progress_section)) {
+                ListItem(
+                    headlineContent = { Text(state.statusMessage) },
+                    supportingContent = state.installProgress?.let { p ->
+                        {
+                            LinearProgressIndicator(
+                                progress = { p },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    },
+                    leadingContent = {
+                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                    },
+                    colors = transparentListItemColors(),
+                )
+            }
+        }
+
+        state.resultMessage?.let { msg ->
+            SettingsSection(header = stringResource(R.string.rootfs_result_section)) {
+                Text(
+                    text = msg,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (state.lastOperationSuccess)
+                        MaterialTheme.colorScheme.primary
+                    else
+                        MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(16.dp),
+                )
+            }
+        }
+
+        // --- Info section ---
+        SettingsSection(header = stringResource(R.string.rootfs_info_section)) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Text(
+                    text = stringResource(R.string.rootfs_about_title),
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = stringResource(R.string.rootfs_explain_body),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = stringResource(R.string.rootfs_reset_body),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
     }
 
     // --- Dialogs ---
@@ -295,13 +262,7 @@ fun RootfsManagementScreen(
     }
 }
 
-/**
- * ListItem default `containerColor` is `colorScheme.surface`. Inside a
- * SettingsSection card we already supply `surface` as the section's
- * Surface bg, so the per-row default doubles up and breaks the rounded
- * card edges where ListItem extends past the curve. Force the ListItem
- * container transparent so the section card alone owns the visible bg.
- */
+/** The section card owns the background, including its corners. */
 @Composable
 private fun transparentListItemColors() =
     ListItemDefaults.colors(containerColor = Color.Transparent)

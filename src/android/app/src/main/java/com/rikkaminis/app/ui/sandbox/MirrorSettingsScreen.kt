@@ -1,8 +1,10 @@
 package com.rikkaminis.app.ui.sandbox
 
-import androidx.activity.compose.BackHandler
-
 import com.rikkaminis.app.R
+import com.rikkaminis.app.ui.components.SectionDivider
+import com.rikkaminis.app.ui.settings.SettingsLeadingIcon
+import com.rikkaminis.app.ui.settings.SettingsScaffold
+import com.rikkaminis.app.ui.settings.SettingsSection
 
 import android.content.Context
 import android.content.SharedPreferences
@@ -13,16 +15,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import com.rikkaminis.app.ui.components.SettingsSection
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
@@ -30,18 +28,14 @@ import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Terrain
 import androidx.compose.material.icons.outlined.Javascript
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -80,20 +74,13 @@ import com.rikkaminis.app.ui.theme.ChatColors
 
 // [da1021-C] The enum itself moved to MirrorCategory.kt (dependency-free, so
 // the fromKey route parsing is unit-testable from the JVM test source set).
-// Icon/color presentation stays here — it needs Compose + material-icons —
+// Icon presentation stays here — it needs Compose + material-icons —
 // re-declared as extension properties; call sites are unchanged.
 val MirrorCategory.icon: ImageVector
     get() = when (this) {
         MirrorCategory.ALPINE -> Icons.Filled.Terrain
         MirrorCategory.PIP -> Icons.Filled.Inventory2
         MirrorCategory.NPM -> Icons.Outlined.Javascript
-    }
-
-val MirrorCategory.iconColor: Color
-    get() = when (this) {
-        MirrorCategory.ALPINE -> Color(0xFF007AFF)
-        MirrorCategory.PIP -> Color(0xFF34C759)
-        MirrorCategory.NPM -> Color(0xFFFF3B30)
     }
 
 data class MirrorEntry(
@@ -825,12 +812,7 @@ internal fun decideAutoApply(
     autoSelectFastest(results) { it in alreadySelected }
         .filterNot { (_, fastest) -> fastest.mirror.isOfficial }
 
-/**
- * Body-only rows (no section header) for embedding inside an outer
- * `SettingsSection(stringResource(R.string.mirror_mirrors_section)) { ... }` in RootfsManagementScreen.
- * T168 moved the stringResource(R.string.mirror_mirrors_section) title up to the SettingsSection wrapper so
- * the iOS-style inset-grouped card frames *just* the rows.
- */
+/** Rows inside the mirror section of the system settings. */
 @Composable
 fun MirrorsSectionView(onNavigate: (MirrorCategory) -> Unit) {
     val context = LocalContext.current
@@ -842,7 +824,7 @@ fun MirrorsSectionView(onNavigate: (MirrorCategory) -> Unit) {
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         headlineContent = { Text(if (vm.isTesting) stringResource(R.string.mirror_test_speed_testing) else stringResource(R.string.mirror_detect_fast_label)) },
         leadingContent = {
-            Icon(Icons.Filled.Bolt, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            SettingsLeadingIcon(Icons.Filled.Bolt)
         },
         modifier = Modifier
             .fillMaxWidth()
@@ -859,7 +841,7 @@ fun MirrorsSectionView(onNavigate: (MirrorCategory) -> Unit) {
     }
 
     for (category in MirrorCategory.entries) {
-        HorizontalDivider(modifier = Modifier.padding(start = 56.dp))
+        SectionDivider(Modifier.padding(start = 56.dp))
         MirrorCategoryRow(category = category, onClick = { onNavigate(category) })
     }
 }
@@ -883,58 +865,44 @@ private fun MirrorCategoryRow(category: MirrorCategory, onClick: () -> Unit) {
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         headlineContent = { Text(category.displayName) },
         leadingContent = {
-            Icon(category.icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            SettingsLeadingIcon(category.icon)
         },
-        trailingContent = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (active && selected != null) {
-                    Text(
-                        text = selected.name,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIfShort(),
-                    )
-                    if (selectedLatency != null) {
-                        Spacer(Modifier.width(6.dp))
-                        LatencyBadge(selectedLatency)
+        supportingContent = if ((active && selected != null) || suggestion != null) {
+            {
+                Column {
+                    if (active && selected != null) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = selected.name,
+                                modifier = Modifier.weight(1f, fill = false),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (selectedLatency != null) {
+                                Spacer(Modifier.width(6.dp))
+                                LatencyBadge(selectedLatency)
+                            }
+                        }
                     }
-                }
-                // The fastest mirror is advertised only when it is NOT the
-                // current selection, and it is named — plus an explicit switch,
-                // because the speed test deliberately does not re-point a
-                // hand-picked mirror on its own.
-                if (suggestion != null && suggestionLatency != null) {
-                    if (active && selected != null) Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = stringResource(
-                            R.string.mirror_fastest_hint,
-                            suggestion.mirror.name,
-                            suggestionLatency,
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    TextButton(onClick = { vm.selectMirror(context, suggestion.mirror) }) {
-                        Text(stringResource(R.string.mirror_switch_to_fastest))
+                    // Keep the suggested source distinct from the active source on narrow screens.
+                    if (suggestion != null && suggestionLatency != null) {
+                        Text(stringResource(R.string.mirror_fastest_hint, suggestion.mirror.name, suggestionLatency))
+                        TextButton(onClick = { vm.selectMirror(context, suggestion.mirror) }) {
+                            Text(stringResource(R.string.mirror_switch_to_fastest))
+                        }
                     }
                 }
             }
-        },
+        } else null,
         modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
     )
 }
-
-private fun Modifier.widthIfShort(): Modifier = this
 
 @Composable
 private fun LatencyBadge(ms: Int) {
     val color = when {
         ms < 200 -> ChatColors.success
-        ms < 500 -> Color(0xFFFF9500)
+        ms < 500 -> ChatColors.warningText
         else -> ChatColors.error
     }
     Box(
@@ -951,13 +919,11 @@ private fun LatencyBadge(ms: Int) {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MirrorCategoryDetailScreen(
     category: MirrorCategory,
     onBack: () -> Unit,
 ) {
-    BackHandler(onBack = onBack)
     val context = LocalContext.current
     MirrorSpeedTestViewModel.ensureLoaded(context)
     val vm = MirrorSpeedTestViewModel
@@ -966,135 +932,122 @@ fun MirrorCategoryDetailScreen(
     val sortedResults = vm.results[category] ?: emptyList()
     val allForCategory = MirrorCatalog.mirrors(category)
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(category.displayName, style = MaterialTheme.typography.titleLarge, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold) },
+    SettingsScaffold(title = category.displayName, onBack = onBack) {
+        SettingsSection(header = stringResource(R.string.mirror_current_section)) {
+            val selected = vm.selectedMirror(category)
+            ListItem(
+                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                headlineContent = { Text(stringResource(R.string.mirror_use_mirror_toggle)) },
+                trailingContent = {
+                    Switch(
+                        checked = vm.useCustomMirror[category] == true,
+                        onCheckedChange = { checked ->
+                            vm.setUseCustom(context, category, checked)
+                        },
+                        // [dv15-B2 / B-02] Always enabled. The previous
+                        // `enabled = selected != null` required picking a mirror
+                        // before the switch could be touched, which forced one
+                        // order of operations and left the switch looking dead.
+                        // Both directions are safe with no selection —
+                        // setUseCustom persists the flag and its IO branch
+                        // no-ops (applyMirror returns early without a selection,
+                        // restoreOfficial returns early without a .bak), and
+                        // selectMirror re-applies once the flag is already on.
+                        enabled = true,
+                    )
+                },
             )
-        },
-    ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .verticalScroll(rememberScrollState()),
-        ) {
-            SettingsSection(title = stringResource(R.string.mirror_current_section)) {
-                val selected = vm.selectedMirror(category)
+
+            SectionDivider()
+            if (vm.isActive(category) && selected != null) {
                 ListItem(
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    headlineContent = { Text(stringResource(R.string.mirror_use_mirror_toggle)) },
-                    trailingContent = {
-                        Switch(
-                            checked = vm.useCustomMirror[category] == true,
-                            onCheckedChange = { checked ->
-                                vm.setUseCustom(context, category, checked)
-                            },
-                            // [dv15-B2 / B-02] Always enabled. The previous
-                            // `enabled = selected != null` required picking a mirror
-                            // before the switch could be touched, which forced one
-                            // order of operations and left the switch looking dead.
-                            // Both directions are safe with no selection —
-                            // setUseCustom persists the flag and its IO branch
-                            // no-ops (applyMirror returns early without a selection,
-                            // restoreOfficial returns early without a .bak), and
-                            // selectMirror re-applies once the flag is already on.
-                            enabled = true,
+                    headlineContent = {
+                        Text(
+                            selected.name,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    },
+                    supportingContent = {
+                        Text(
+                            selected.baseURL,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     },
                 )
+            } else {
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.mirror_official_default)) },
+                    colors = ListItemDefaults.colors(
+                        containerColor = Color.Transparent,
+                        headlineColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    ),
+                )
+            }
+        }
 
-                HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
-                if (vm.isActive(category) && selected != null) {
-                    ListItem(
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                        headlineContent = {
-                            Text(
-                                selected.name,
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
-                        },
-                        supportingContent = {
-                            Text(
-                                selected.baseURL,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        },
+        SettingsSection(
+            header = stringResource(
+                if (sortedResults.isEmpty()) R.string.mirror_mirrors_section
+                else R.string.mirror_speed_test_results_section,
+            ),
+        ) {
+            if (sortedResults.isEmpty()) {
+                allForCategory.forEachIndexed { index, mirror ->
+                    MirrorRow(
+                        mirror = mirror,
+                        latencyMs = null,
+                        failed = false,
+                        isSelected = vm.selectedMirrorId[category] == mirror.id,
+                        onClick = { vm.selectMirror(context, mirror) },
                     )
-                } else {
-                    ListItem(
-                        headlineContent = { Text(stringResource(R.string.mirror_official_default)) },
-                        colors = ListItemDefaults.colors(
-                            containerColor = Color.Transparent,
-                            headlineColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        ),
+                    if (index < allForCategory.size - 1) {
+                        SectionDivider(Modifier.padding(start = 32.dp))
+                    }
+                }
+            } else {
+                sortedResults.forEachIndexed { index, result ->
+                    MirrorRow(
+                        mirror = result.mirror,
+                        latencyMs = result.latencyMs,
+                        failed = result.latencyMs == null,
+                        isSelected = vm.selectedMirrorId[category] == result.mirror.id,
+                        onClick = { vm.selectMirror(context, result.mirror) },
                     )
+                    if (index < sortedResults.size - 1) {
+                        SectionDivider(Modifier.padding(start = 32.dp))
+                    }
                 }
             }
 
-            SettingsSection(
-                title = stringResource(
-                    if (sortedResults.isEmpty()) R.string.mirror_mirrors_section
-                    else R.string.mirror_speed_test_results_section,
-                ),
-            ) {
-                if (sortedResults.isEmpty()) {
-                    allForCategory.forEachIndexed { index, mirror ->
-                        MirrorRow(
-                            mirror = mirror,
-                            latencyMs = null,
-                            failed = false,
-                            isSelected = vm.selectedMirrorId[category] == mirror.id,
-                            onClick = { vm.selectMirror(context, mirror) },
-                        )
-                        if (index < allForCategory.size - 1) {
-                            HorizontalDivider(modifier = Modifier.padding(start = 48.dp))
-                        }
-                    }
-                } else {
-                    sortedResults.forEachIndexed { index, result ->
-                        MirrorRow(
-                            mirror = result.mirror,
-                            latencyMs = result.latencyMs,
-                            failed = result.latencyMs == null,
-                            isSelected = vm.selectedMirrorId[category] == result.mirror.id,
-                            onClick = { vm.selectMirror(context, result.mirror) },
-                        )
-                        if (index < sortedResults.size - 1) {
-                            HorizontalDivider(modifier = Modifier.padding(start = 48.dp))
-                        }
-                    }
-                }
-
-                // --- Test button ---
-                HorizontalDivider()
-                ListItem(
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    headlineContent = { Text(if (vm.isTesting) stringResource(R.string.mirror_test_speed_testing) else stringResource(R.string.mirror_test_speed_label)) },
-                    leadingContent = {
-                        Icon(Icons.Filled.Bolt, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            // --- Test button ---
+            SectionDivider()
+            ListItem(
+                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                headlineContent = { Text(if (vm.isTesting) stringResource(R.string.mirror_test_speed_testing) else stringResource(R.string.mirror_test_speed_label)) },
+                leadingContent = {
+                    SettingsLeadingIcon(Icons.Filled.Bolt)
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = !vm.isTesting) {
+                        scope.launch { vm.runTest(context, category) }
                     },
+            )
+            if (vm.isTesting) {
+                LinearProgressIndicator(
+                    progress = { vm.testProgress },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable(enabled = !vm.isTesting) {
-                            scope.launch { vm.runTest(context, category) }
-                        },
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
                 )
-                if (vm.isTesting) {
-                    LinearProgressIndicator(
-                        progress = { vm.testProgress },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 4.dp),
-                    )
-                }
             }
-
-            Spacer(Modifier.height(24.dp))
         }
+
+        Spacer(Modifier.height(24.dp))
     }
 }
 
@@ -1117,7 +1070,7 @@ private fun MirrorRow(
             if (isSelected) Icons.Filled.CheckCircle else Icons.Filled.RadioButtonUnchecked,
             contentDescription = null,
             tint = if (isSelected) MaterialTheme.colorScheme.primary
-                   else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                   else MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.size(22.dp),
         )
         Spacer(Modifier.width(10.dp))
@@ -1143,7 +1096,7 @@ private fun MirrorRow(
                 Text(
                     mirror.region,
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             Text(

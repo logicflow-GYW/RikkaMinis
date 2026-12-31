@@ -116,9 +116,9 @@ fun SectionCard(
 
 /** Divider between rows inside a [SectionCard]. */
 @Composable
-fun SectionDivider() {
+fun SectionDivider(modifier: Modifier = Modifier) {
     HorizontalDivider(
-        modifier = Modifier.padding(start = SectionDesign.DividerStartInset),
+        modifier = modifier.padding(start = SectionDesign.DividerStartInset),
         thickness = SectionDesign.DividerThickness,
         color = SectionDesign.dividerColor(),
     )

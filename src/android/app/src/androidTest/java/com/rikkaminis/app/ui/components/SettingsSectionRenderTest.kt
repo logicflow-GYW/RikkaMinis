@@ -9,17 +9,13 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import com.rikkaminis.app.ui.settings.SettingsSection
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import androidx.test.ext.junit.runners.AndroidJUnit4
 
-/**
- * On-device render tests for [SettingsSection] and [SettingsRowDivider]:
- * the iOS-style inset grouped settings card. Asserts the uppercase header
- * transform, content rendering, and the divider's presence with a
- * multiline row group.
- */
+/** Deep settings use the same title, grouped rows and divider as the main settings pages. */
 @RunWith(AndroidJUnit4::class)
 class SettingsSectionRenderTest {
 
@@ -27,31 +23,29 @@ class SettingsSectionRenderTest {
     val composeRule = createComposeRule()
 
     @Test
-    fun section_rendersUppercaseTitle() {
+    fun section_preservesLocalizedTitleCase() {
         composeRule.setContent {
             MaterialTheme {
-                SettingsSection(title = "General") {
+                SettingsSection(header = "General") {
                     Text("Row one")
                 }
             }
         }
-        // SettingsSection uppercases the header — the rendered text must be
-        // the uppercase form, not the raw input.
-        composeRule.onNodeWithText("GENERAL").assertIsDisplayed()
-        composeRule.onNodeWithText("General").assertDoesNotExist()
+        composeRule.onNodeWithText("General").assertIsDisplayed()
+        composeRule.onNodeWithText("GENERAL").assertDoesNotExist()
     }
 
     @Test
     fun section_rendersContentRows() {
         composeRule.setContent {
             MaterialTheme {
-                SettingsSection(title = "Network") {
+                SettingsSection(header = "Network") {
                     Text("Wi-Fi")
                     Text("Bluetooth")
                 }
             }
         }
-        composeRule.onNodeWithText("NETWORK").assertIsDisplayed()
+        composeRule.onNodeWithText("Network").assertIsDisplayed()
         composeRule.onNodeWithText("Wi-Fi").assertIsDisplayed()
         composeRule.onNodeWithText("Bluetooth").assertIsDisplayed()
     }
@@ -60,10 +54,10 @@ class SettingsSectionRenderTest {
     fun section_rendersWithDividerBetweenRows() {
         composeRule.setContent {
             MaterialTheme {
-                SettingsSection(title = "Storage") {
+                SettingsSection(header = "Storage") {
                     Column {
                         Text("Used")
-                        SettingsRowDivider(Modifier.testTag("row-divider"))
+                        SectionDivider(Modifier.testTag("row-divider"))
                         Text("Free")
                     }
                 }
@@ -78,7 +72,7 @@ class SettingsSectionRenderTest {
     fun section_emptyTitleRenders() {
         composeRule.setContent {
             MaterialTheme {
-                SettingsSection(title = "") {
+                SettingsSection(header = "") {
                     Text("No header")
                 }
             }
@@ -91,14 +85,15 @@ class SettingsSectionRenderTest {
         composeRule.setContent {
             MaterialTheme {
                 SettingsSection(
-                    title = "Padded",
+                    header = "Padded",
                     modifier = Modifier.testTag("section-root"),
                 ) {
                     Text("Inside")
                 }
             }
         }
-        composeRule.onNodeWithText("PADDED").assertIsDisplayed()
+        composeRule.onNodeWithTag("section-root").assertIsDisplayed()
+        composeRule.onNodeWithText("Padded").assertIsDisplayed()
         composeRule.onNodeWithText("Inside").assertIsDisplayed()
     }
 }
