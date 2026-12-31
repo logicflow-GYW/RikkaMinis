@@ -18,6 +18,7 @@ import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -48,6 +49,13 @@ class SessionUsagePanelTest {
         SemanticsProperties.StateDescription, context.getString(id),
     )
 
+    private fun assertUsageHeader() {
+        val title = node(R.string.token_usage_sheet_title).assertIsDisplayed().fetchSemanticsNode()
+        val body = compose.onNode(hasScrollAction()).fetchSemanticsNode()
+        assertEquals(body.boundsInRoot.center.x, title.boundsInRoot.center.x, 1f)
+        compose.onNodeWithContentDescription(context.getString(R.string.standard_sheet_close)).assertDoesNotExist()
+    }
+
     @Test fun summaryExpandsAndPreservesScrollAndDetailsAcrossSettings() {
         compose.setContent {
             MinisTheme(darkTheme = false) {
@@ -57,6 +65,7 @@ class SessionUsagePanelTest {
                 })
             }
         }
+        assertUsageHeader()
         compose.onNodeWithText("730").assertIsDisplayed()
         compose.onNodeWithText("953").assertExists()
         node(R.string.usage_run_idle).assertDoesNotExist()
@@ -97,6 +106,7 @@ class SessionUsagePanelTest {
                 }
             }
         }
+        assertUsageHeader()
         node(R.string.session_usage_image).assert(expansion(R.string.session_usage_collapsed)).performClick()
         node(R.string.context_pause_image_message).performScrollTo().assertIsDisplayed()
         node(R.string.session_usage_window_changed).performScrollTo().assertIsDisplayed()

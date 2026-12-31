@@ -23,7 +23,6 @@ import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Tune
@@ -31,7 +30,6 @@ import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -146,7 +144,7 @@ internal fun SessionUsagePanel(
             containerColor = MaterialTheme.colorScheme.surfaceContainer,
             contentColor = MaterialTheme.colorScheme.onSurface,
             dragHandle = { UsageDragHandle() },
-            header = { UsageSheetHeader(onDismiss) },
+            header = { UsageSheetHeader() },
         ) {
             Column(
                 Modifier.fillMaxWidth().verticalScroll(scroll)
@@ -196,30 +194,22 @@ private fun UsageDragHandle() {
 }
 
 @Composable
-private fun UsageSheetHeader(onDismiss: () -> Unit) {
-    Row(
-        modifier = Modifier.fillMaxWidth()
-            .padding(start = 20.dp, end = 8.dp)
-            .heightIn(min = 56.dp),
-        verticalAlignment = Alignment.CenterVertically,
+private fun UsageSheetHeader() {
+    Box(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)
+            .padding(horizontal = 20.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center,
     ) {
         val type = MaterialTheme.typography
         val titleStyle = if (LocalConfiguration.current.screenWidthDp < 360) type.titleMedium else type.titleLarge
         Text(
             text = stringResource(R.string.token_usage_sheet_title),
-            modifier = Modifier.weight(1f).padding(end = 8.dp, top = 8.dp, bottom = 8.dp),
+            textAlign = TextAlign.Center,
             style = titleStyle.copy(lineBreak = LineBreak.Heading),
             fontWeight = FontWeight.Medium,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
-        IconButton(onClick = onDismiss) {
-            Icon(
-                imageVector = Icons.Default.Close,
-                contentDescription = stringResource(R.string.standard_sheet_close),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
     }
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 }
