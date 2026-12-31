@@ -3552,9 +3552,8 @@ class ChatViewModel(
      * user message — delegate to [retryFromMessage] (the existing whole-turn
      * path) and skip the sub-message DB rewrite.
      *
-     * Android does the cut DB-first (delete rows after the trimmed assistant
-     * row, then rewrite that row's parts in place via
-     * [ChatRepository.updateMessageParts]) and rebuilds agentHistory from the
+     * Android rewrites the surviving assistant and tool results together via
+     * [ChatRepository.trimToolTurn] and rebuilds agentHistory from the
      * trimmed DB state. The UI is trimmed in-memory (same as
      * [retryFromMessage]'s `retainedHead`, so compact-marker graying isn't
      * disturbed). Because the agent loop persists each turn as its own row and
@@ -3679,7 +3678,12 @@ class ChatViewModel(
                     Log.i(TAG, "rerunFromToolBlock cut at row start (empty trim) tuId=${targetToolUseId.take(12)} keepCount=${row.sortOrder} row=${row.id.take(8)}")
                 } else {
                     val results = retainedToolResultsForRerun(dbMessages, row, keptArr)
-                    if (!chatRepository.trimToolTurn(row.copy(partsJson = keptArr.toString()), results)) {
+                    // Interjections are later turns in the UI. Rewind them too,
+                    // without turning an actual user message into a tool result.
+                    val between = if (results == null) emptyList() else dbMessages.filter {
+                        it.sessionId == sid && it.sortOrder > row.sortOrder && it.sortOrder < results.sortOrder
+                    }
+                    if (!chatRepository.trimToolTurn(row.copy(partsJson = keptArr.toString()), results, between)) {
                         Log.w(TAG, "rerunFromToolBlock: incomplete or oversized tool pair — aborting")
                         return@launch
                     }

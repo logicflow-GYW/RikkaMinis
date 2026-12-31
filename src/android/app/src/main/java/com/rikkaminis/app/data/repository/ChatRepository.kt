@@ -714,13 +714,20 @@ class ChatRepository(
 
     /** Keep the original row ids and usage metadata. A result-only tail
      * has no preview, so the trimmed assistant supplies the new drawer text. */
-    internal suspend fun trimToolTurn(assistant: MessageEntity, results: MessageEntity?): Boolean {
+    internal suspend fun trimToolTurn(
+        assistant: MessageEntity,
+        results: MessageEntity?,
+        between: List<MessageEntity> = emptyList(),
+    ): Boolean {
         val sid = assistant.sessionId
         if (assistant.role != "assistant") return false
         if (results != null && (results.sessionId != sid || results.role != "user" ||
                 results.sortOrder <= assistant.sortOrder)) return false
         val tailOrder = (results ?: assistant).sortOrder
-        if (tailOrder == Int.MAX_VALUE) return false
+        if (tailOrder == Int.MAX_VALUE || between.any {
+                it.sessionId != sid || it.role != "user" ||
+                    it.sortOrder <= assistant.sortOrder || it.sortOrder >= tailOrder
+            }) return false
         // Merging legacy split results must never replace the batch with
         // a text-only truncation notice. Abort before any destructive write.
         if (capPartsJsonForRow(assistant.partsJson) != assistant.partsJson ||
@@ -730,6 +737,7 @@ class ChatRepository(
             if (dao.sessionIdOf(assistant.id) != sid ||
                 (results != null && dao.sessionIdOf(results.id) != sid)
             ) return@withToolRerunTransaction false
+            if (between.isNotEmpty()) dao.deleteMessagesByIdsChunked(between.map { it.id })
             deleteMessagesAfter(sid, tailOrder + 1)
             updateMessageParts(assistant.id, assistant.partsJson)
             if (results != null) {

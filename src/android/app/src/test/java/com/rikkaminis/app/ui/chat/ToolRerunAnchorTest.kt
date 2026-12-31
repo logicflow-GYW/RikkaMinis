@@ -81,7 +81,7 @@ class ToolRerunAnchorTest {
         assertEquals(42, value.getInt("extra"))
     }
 
-    @Test fun splitLegacyResultsStopAtTheNextPromptOrAssistant() {
+    @Test fun splitLegacyResultsCanCrossInterjectionsButStopAtTheNextAssistant() {
         val assistant = row("a")
         val first = """{"type":"toolResult","value":{"toolUseId":"same","output":"one"}}"""
         val carrier = row("r1", first).copy(role = "user")
@@ -94,8 +94,9 @@ class ToolRerunAnchorTest {
         assertEquals(2, results(second).length())
         assertEquals(1, results(row("another"), second).length())
         val prompt = row("user", """{"type":"text","value":"next"}""").copy(role = "user")
-        assertEquals(1, results(prompt, second).length())
-        assertNull(retainedToolResultsForRerun(listOf(assistant, prompt, second), assistant, kept))
+        assertEquals(2, results(prompt, second).length())
+        assertEquals(second.id, retainedToolResultsForRerun(listOf(assistant, prompt, second), assistant, kept)?.id)
+        assertNull(retainedToolResultsForRerun(listOf(assistant, prompt, row("next"), second), assistant, kept))
         assertNull(retainedToolResultsForRerun(listOf(assistant, carrier), assistant, JSONArray()))
     }
 }

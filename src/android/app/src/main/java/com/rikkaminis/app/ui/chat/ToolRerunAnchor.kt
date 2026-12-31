@@ -68,8 +68,8 @@ internal fun findToolRerunCut(
 
 /**
  * Keep the persisted outcomes of calls before a sub-row cut. A normal turn
- * has one result row. Older transcripts can split a batch across consecutive
- * result-only rows, so collect the matching parts into the first carrier.
+ * has one result row. A batch can span several user rows, including an
+ * interjection. Keep the first matching result row as the carrier.
  * Never rebuild an output from the UI (which contains only a display tail).
  */
 internal fun retainedToolResultsForRerun(
@@ -89,30 +89,26 @@ internal fun retainedToolResultsForRerun(
 
     val start = rows.indexOfFirst { it.id == assistant.id }
     if (start == -1) return null
-    val carrier = rows.getOrNull(start + 1) ?: return null
+    var carrier: MessageEntity? = null
     val retained = JSONArray()
     for (index in start + 1 until rows.size) {
         val row = rows[index]
         if (row.role != "user" || row.sessionId != assistant.sessionId) break
         val parts = com.rikkaminis.app.data.AnthropicReplayPublicProjection.project(row.partsJson).parts ?: break
-        var resultOnly = true
         for (i in 0 until parts.length()) {
-            val part = parts.optJSONObject(i)
-            if (part == null || part.optString("type") != "toolResult") {
-                resultOnly = false
-                continue
-            }
+            val part = parts.optJSONObject(i) ?: continue
+            if (part.optString("type") != "toolResult") continue
             val value = part.optJSONObject("value") ?: continue
             val id = value.optString("toolUseId")
             val calls = pending[id] ?: continue
             val name = value.optString("name")
             if (name.isNotBlank() && calls.first().isNotBlank() && name != calls.first()) continue
+            if (carrier == null) carrier = row
             retained.put(part)
             calls.removeFirst()
             if (calls.isEmpty()) pending.remove(id)
         }
-        if (!resultOnly || pending.isEmpty()) break
+        if (pending.isEmpty()) break
     }
-    if (retained.length() == 0) return null
-    return carrier.copy(partsJson = retained.toString())
+    return carrier?.copy(partsJson = retained.toString())
 }
