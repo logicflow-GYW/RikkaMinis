@@ -558,7 +558,7 @@ internal class AgentLoopEngine(
         // Token enforcement note: the engine never calls consumeEstimatedTokens
         // today, so maxEstimatedTokens is snapshot-only either way; it is still
         // carried here so the cap becomes active the moment enforcement lands.
-        val ceiling = AgentRunBudgetCeilings.lookup(host.activeSessionId)
+        val ceiling = dispatch?.ceilingFor(runId) ?: AgentRunBudgetCeilings.lookup(host.activeSessionId)
         val userDeadlineMs = runtimeLimits.runDeadlineMinutes() * 60L * 1000L
         val startedAtMs = host.budgetClockMs()
         val observeBudget = AgentExecutionBudget(
@@ -2182,7 +2182,7 @@ internal class AgentLoopEngine(
                                 discardTranscriptCommit(loopState, attemptCommitHandle)
                                 val scope = loopState.currentProvider.contextWindowScope()
                                 contextPause = ContextPauseDescriptor(
-                                    (if (unknownToolOutcome) RATE_MANUAL else RATE_WAIT) + until,
+                                    (if (unknownToolOutcome || ceiling != null) RATE_MANUAL else RATE_WAIT) + until,
                                     runId, logicalRoundId, scope,
                                     loopState.currentProvider.model.id, preflightEstimate,
                                     host.effectiveContextWindowTokens() ?: 0, MIN_MAX_TOKENS_CONST,

@@ -1,5 +1,6 @@
 package com.rikkaminis.app.ui.chat
 
+import com.rikkaminis.app.agent.runtime.AgentRunBudgetCeilings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
@@ -50,6 +51,15 @@ internal class BackgroundDispatch(
         private set
     @Volatile var attached = false
         private set
+    // Schedule deletion detaches its bookkeeping even if this job is still
+    // waiting for a slot. Keep the admitted limits for the original run only.
+    @Volatile private var scheduledCeiling: AgentRunBudgetCeilings.Ceiling? = null
+
+    fun captureScheduledCeiling(sessionId: String) {
+        scheduledCeiling = AgentRunBudgetCeilings.lookup(sessionId)
+    }
+
+    fun ceilingFor(run: String) = scheduledCeiling?.takeIf { run == runId }
 
     fun persistedUser(messageId: String) {
         userMessageId = messageId
