@@ -9,7 +9,6 @@ package com.rikkaminis.app.ui.chat
 
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
@@ -18,20 +17,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.rikkaminis.app.ui.theme.ChatColors
 
-// iOS ChatColors equivalent — semantic status colors read from the chat
-// palette so they follow the active light/dark theme.
-internal val ToolCheckColor: Color
-    @Composable
-    @ReadOnlyComposable
-    get() = ChatColors.success
-internal val ToolErrorColor: Color
-    @Composable
-    @ReadOnlyComposable
-    get() = ChatColors.error
-// iOS .yellow / .pink have no chat-palette slot; keep fixed.
-internal val ToolCancelColor = Color(0xFFFFCC00) // iOS .yellow
 internal val ToolMemoryAccent = Color(0xFFFF2D55) // iOS .pink
 // Sparkle gradient colors (iOS uses linear gradient)
 internal val SparkleColor1 = Color(0xFFB8B096) // rgb(0.72, 0.69, 0.59)

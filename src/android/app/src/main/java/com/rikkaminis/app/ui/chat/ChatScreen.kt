@@ -3734,7 +3734,7 @@ fun ChatScreen(
                             safeBottomScrollIndex(listState.layoutInfo.totalItemsCount)?.let { idx ->
                                 coroutineScope.launch { tracedScrollToItem("RERUN-FROM-AGG-TOOL", idx, 0) }
                             }
-                            safeMutate { viewModel.rerunFromToolBlock(message.id, block.id) }
+                            safeMutate { viewModel.rerunFromToolBlock(message.id, block.uiKey) }
                         }) else null,
                         onCopyDetails = {
                             val text = formatToolDetailsForClipboard(block)
@@ -4454,7 +4454,7 @@ fun ChatScreen(
                     }
                 }
 
-                val hasSelectedTool = selectedToolDetailId != null && detailTools.any { it.id == selectedToolDetailId }
+                val hasSelectedTool = selectedToolDetailId != null && detailTools.any { it.uiKey == selectedToolDetailId }
                 LaunchedEffect(selectedToolDetailId, hasSelectedTool) {
                     if (selectedToolDetailId != null && !hasSelectedTool) viewModel.closeToolDetail()
                 }

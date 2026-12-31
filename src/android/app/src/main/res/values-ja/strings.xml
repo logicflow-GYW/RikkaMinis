@@ -836,6 +836,8 @@
     <string name="overlay_completion_failed">失敗</string>
     <string name="overlay_completion_cancelled">キャンセル</string>
     <!-- [T-dedup-neutral-status] same-turn deduplicated tool pill content -->
+    <string name="tool_result_unknown">結果不明</string>
+    <string name="tool_in_progress">実行中</string>
     <string name="tool_dedup_skipped">スキップ — 同一呼び出しを既に実行済み</string>
     <string name="overlay_completion_timeout">タイムアウト</string>
     <string name="logs_config_revert">元に戻す</string>

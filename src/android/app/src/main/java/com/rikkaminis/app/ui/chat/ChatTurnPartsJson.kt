@@ -71,7 +71,9 @@ internal fun buildAssistantTurnPartsJson(
                 val desc = view(meta?.toolTitle ?: "")
                 val pageURL = view(meta?.browserURL ?: "")
                 val imgPath = meta?.imageFilePath ?: ""
-                append("""{"type":"toolUse","value":{"toolUseId":${escapeJson(part.id)},"name":${escapeJson(name)},"input":${escapeJson(inputStr)},"description":${escapeJson(desc)},"pageURL":${escapeJson(pageURL)},"imageFilePath":${escapeJson(imgPath)},"thoughtSignature":null}}""")
+                // A failed result alone cannot distinguish a timeout after reload.
+                val timeout = if (meta?.toolStatus == ToolBlockStatus.TIMEOUT) ""","timedOut":true""" else ""
+                append("""{"type":"toolUse","value":{"toolUseId":${escapeJson(part.id)},"name":${escapeJson(name)},"input":${escapeJson(inputStr)},"description":${escapeJson(desc)},"pageURL":${escapeJson(pageURL)},"imageFilePath":${escapeJson(imgPath)},"thoughtSignature":null$timeout}}""")
             }
             else -> { /* tool_result is persisted via persistToolResultMessage */ }
         }

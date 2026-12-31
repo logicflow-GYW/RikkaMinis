@@ -1291,6 +1291,7 @@ internal class AgentLoopEngine(
                             loopState.allToolBlocks.add(AssistantBlock(
                                 id = toolUseId,
                                 kind = "tool_use",
+                                toolUiKey = "live:${loopState.assistantId}:$toolUseId",
                                 toolName = chunk.name,
                                 toolStatus = ToolBlockStatus.STREAMING,
                                 toolTitle = friendlyToolTitle(chunk.name),

@@ -581,6 +581,8 @@
     <string name="overlay_completion_failed">執行失敗</string>
     <string name="overlay_completion_cancelled">已取消</string>
     <!-- [T-dedup-neutral-status] same-turn deduplicated tool pill content -->
+    <string name="tool_result_unknown">結果未知</string>
+    <string name="tool_in_progress">執行中</string>
     <string name="tool_dedup_skipped">已跳過 — 相同呼叫已執行過</string>
     <string name="overlay_completion_timeout">已逾時</string>
 

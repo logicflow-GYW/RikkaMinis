@@ -62,6 +62,8 @@
     <string name="overlay_completion_failed">Failed</string>
     <string name="overlay_completion_cancelled">Cancelled</string>
     <!-- [T-dedup-neutral-status] same-turn deduplicated tool pill content -->
+    <string name="tool_result_unknown">Result unknown</string>
+    <string name="tool_in_progress">In progress</string>
     <string name="tool_dedup_skipped">Skipped — identical call already ran</string>
     <string name="overlay_completion_timeout">Timed out</string>
     <string name="bg_service_notification_title">RikkaMinis Agent Active</string>

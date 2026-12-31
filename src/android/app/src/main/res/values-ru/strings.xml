@@ -43,6 +43,8 @@
     <string name="overlay_completion_failed">Не удалось</string>
     <string name="overlay_completion_cancelled">Отменено</string>
     <!-- [T-dedup-neutral-status] same-turn deduplicated tool pill content -->
+    <string name="tool_result_unknown">Результат неизвестен</string>
+    <string name="tool_in_progress">Выполняется</string>
     <string name="tool_dedup_skipped">Пропущено — идентичный вызов уже выполнен</string>
     <string name="overlay_completion_timeout">Время истекло</string>
     <string name="bg_service_notification_title">Агент RikkaMinis активен</string>

@@ -47,7 +47,7 @@ internal fun visibleToolBlocks(messages: List<ChatMessage>): List<AssistantBlock
     for (message in messages) {
         if (message.role != "assistant") continue
         for (block in message.toolBlocks) {
-            if (block.toolStatus != null && block.kind != "thinking" && block.kind != "info") {
+            if (block.kind == "tool_use") {
                 add(block)
             }
         }
