@@ -20,7 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
+import com.rikkaminis.app.ui.components.SettingsSection
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -839,9 +839,10 @@ fun MirrorsSectionView(onNavigate: (MirrorCategory) -> Unit) {
     val vm = MirrorSpeedTestViewModel
 
     ListItem(
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         headlineContent = { Text(if (vm.isTesting) stringResource(R.string.mirror_test_speed_testing) else stringResource(R.string.mirror_detect_fast_label)) },
         leadingContent = {
-            CircleIconBadge(icon = Icons.Filled.Bolt, tint = Color(0xFFFF9500))
+            Icon(Icons.Filled.Bolt, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
         },
         modifier = Modifier
             .fillMaxWidth()
@@ -879,9 +880,10 @@ private fun MirrorCategoryRow(category: MirrorCategory, onClick: () -> Unit) {
     val suggestionLatency = suggestion?.latencyMs
 
     ListItem(
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         headlineContent = { Text(category.displayName) },
         leadingContent = {
-            CircleIconBadge(icon = category.icon, tint = category.iconColor)
+            Icon(category.icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
         },
         trailingContent = {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -929,24 +931,6 @@ private fun MirrorCategoryRow(category: MirrorCategory, onClick: () -> Unit) {
 private fun Modifier.widthIfShort(): Modifier = this
 
 @Composable
-private fun CircleIconBadge(icon: ImageVector, tint: Color) {
-    Box(
-        modifier = Modifier
-            .size(26.dp)
-            .clip(CircleShape)
-            .background(tint),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            icon,
-            contentDescription = null,
-            tint = Color.White,
-            modifier = Modifier.size(14.dp),
-        )
-    }
-}
-
-@Composable
 private fun LatencyBadge(ms: Int) {
     val color = when {
         ms < 200 -> ChatColors.success
@@ -985,7 +969,7 @@ fun MirrorCategoryDetailScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(category.displayName) },
+                title = { Text(category.displayName, style = MaterialTheme.typography.titleLarge, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold) },
             )
         },
     ) { padding ->
@@ -995,122 +979,118 @@ fun MirrorCategoryDetailScreen(
                 .padding(padding)
                 .verticalScroll(rememberScrollState()),
         ) {
-            // --- Current section ---
-            Text(
-                text = stringResource(R.string.mirror_current_section),
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-            )
+            SettingsSection(title = stringResource(R.string.mirror_current_section)) {
+                val selected = vm.selectedMirror(category)
+                ListItem(
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    headlineContent = { Text(stringResource(R.string.mirror_use_mirror_toggle)) },
+                    trailingContent = {
+                        Switch(
+                            checked = vm.useCustomMirror[category] == true,
+                            onCheckedChange = { checked ->
+                                vm.setUseCustom(context, category, checked)
+                            },
+                            // [dv15-B2 / B-02] Always enabled. The previous
+                            // `enabled = selected != null` required picking a mirror
+                            // before the switch could be touched, which forced one
+                            // order of operations and left the switch looking dead.
+                            // Both directions are safe with no selection —
+                            // setUseCustom persists the flag and its IO branch
+                            // no-ops (applyMirror returns early without a selection,
+                            // restoreOfficial returns early without a .bak), and
+                            // selectMirror re-applies once the flag is already on.
+                            enabled = true,
+                        )
+                    },
+                )
 
-            val selected = vm.selectedMirror(category)
-            ListItem(
-                headlineContent = { Text(stringResource(R.string.mirror_use_mirror_toggle)) },
-                trailingContent = {
-                    Switch(
-                        checked = vm.useCustomMirror[category] == true,
-                        onCheckedChange = { checked ->
-                            vm.setUseCustom(context, category, checked)
+                HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                if (vm.isActive(category) && selected != null) {
+                    ListItem(
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        headlineContent = {
+                            Text(
+                                selected.name,
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
                         },
-                        // [dv15-B2 / B-02] Always enabled. The previous
-                        // `enabled = selected != null` required picking a mirror
-                        // before the switch could be touched, which forced one
-                        // order of operations and left the switch looking dead.
-                        // Both directions are safe with no selection —
-                        // setUseCustom persists the flag and its IO branch
-                        // no-ops (applyMirror returns early without a selection,
-                        // restoreOfficial returns early without a .bak), and
-                        // selectMirror re-applies once the flag is already on.
-                        enabled = true,
+                        supportingContent = {
+                            Text(
+                                selected.baseURL,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
                     )
-                },
-            )
-
-            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
-            if (vm.isActive(category) && selected != null) {
-                ListItem(
-                    headlineContent = {
-                        Text(
-                            selected.name,
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                    },
-                    supportingContent = {
-                        Text(
-                            selected.baseURL,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    },
-                )
-            } else {
-                ListItem(
-                    headlineContent = { Text(stringResource(R.string.mirror_official_default)) },
-                    colors = ListItemDefaults.colors(
-                        headlineColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    ),
-                )
-            }
-
-            // --- Mirrors / Results section ---
-            HorizontalDivider()
-            Text(
-                text = if (sortedResults.isEmpty()) stringResource(R.string.mirror_mirrors_section) else stringResource(R.string.mirror_speed_test_results_section),
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-            )
-
-            if (sortedResults.isEmpty()) {
-                allForCategory.forEachIndexed { index, mirror ->
-                    MirrorRow(
-                        mirror = mirror,
-                        latencyMs = null,
-                        failed = false,
-                        isSelected = vm.selectedMirrorId[category] == mirror.id,
-                        onClick = { vm.selectMirror(context, mirror) },
+                } else {
+                    ListItem(
+                        headlineContent = { Text(stringResource(R.string.mirror_official_default)) },
+                        colors = ListItemDefaults.colors(
+                            containerColor = Color.Transparent,
+                            headlineColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        ),
                     )
-                    if (index < allForCategory.size - 1) {
-                        HorizontalDivider(modifier = Modifier.padding(start = 48.dp))
-                    }
-                }
-            } else {
-                sortedResults.forEachIndexed { index, result ->
-                    MirrorRow(
-                        mirror = result.mirror,
-                        latencyMs = result.latencyMs,
-                        failed = result.latencyMs == null,
-                        isSelected = vm.selectedMirrorId[category] == result.mirror.id,
-                        onClick = { vm.selectMirror(context, result.mirror) },
-                    )
-                    if (index < sortedResults.size - 1) {
-                        HorizontalDivider(modifier = Modifier.padding(start = 48.dp))
-                    }
                 }
             }
 
-            // --- Test button ---
-            HorizontalDivider()
-            ListItem(
-                headlineContent = { Text(if (vm.isTesting) stringResource(R.string.mirror_test_speed_testing) else stringResource(R.string.mirror_test_speed_label)) },
-                leadingContent = {
-                    CircleIconBadge(icon = Icons.Filled.Bolt, tint = Color(0xFFFF9500))
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(enabled = !vm.isTesting) {
-                        scope.launch { vm.runTest(context, category) }
+            SettingsSection(
+                title = stringResource(
+                    if (sortedResults.isEmpty()) R.string.mirror_mirrors_section
+                    else R.string.mirror_speed_test_results_section,
+                ),
+            ) {
+                if (sortedResults.isEmpty()) {
+                    allForCategory.forEachIndexed { index, mirror ->
+                        MirrorRow(
+                            mirror = mirror,
+                            latencyMs = null,
+                            failed = false,
+                            isSelected = vm.selectedMirrorId[category] == mirror.id,
+                            onClick = { vm.selectMirror(context, mirror) },
+                        )
+                        if (index < allForCategory.size - 1) {
+                            HorizontalDivider(modifier = Modifier.padding(start = 48.dp))
+                        }
+                    }
+                } else {
+                    sortedResults.forEachIndexed { index, result ->
+                        MirrorRow(
+                            mirror = result.mirror,
+                            latencyMs = result.latencyMs,
+                            failed = result.latencyMs == null,
+                            isSelected = vm.selectedMirrorId[category] == result.mirror.id,
+                            onClick = { vm.selectMirror(context, result.mirror) },
+                        )
+                        if (index < sortedResults.size - 1) {
+                            HorizontalDivider(modifier = Modifier.padding(start = 48.dp))
+                        }
+                    }
+                }
+
+                // --- Test button ---
+                HorizontalDivider()
+                ListItem(
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    headlineContent = { Text(if (vm.isTesting) stringResource(R.string.mirror_test_speed_testing) else stringResource(R.string.mirror_test_speed_label)) },
+                    leadingContent = {
+                        Icon(Icons.Filled.Bolt, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                     },
-            )
-            if (vm.isTesting) {
-                LinearProgressIndicator(
-                    progress = { vm.testProgress },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                        .clickable(enabled = !vm.isTesting) {
+                            scope.launch { vm.runTest(context, category) }
+                        },
                 )
+                if (vm.isTesting) {
+                    LinearProgressIndicator(
+                        progress = { vm.testProgress },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                    )
+                }
             }
 
             Spacer(Modifier.height(24.dp))
