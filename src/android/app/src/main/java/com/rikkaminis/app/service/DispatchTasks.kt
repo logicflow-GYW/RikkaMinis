@@ -24,6 +24,12 @@ internal data class DispatchTask(
 ) {
     val outstanding: Boolean get() = status == "Running" || status == "Timeout"
 
+    // A killed resume may still be queued behind a slot. Keep its receipt
+    // eligible for the same retention as a pause, without declaring it live.
+    // resumed() still requires the exact Room session and run at claim time.
+    val holdsPause: Boolean get() = !userMessageId.isNullOrBlank() && !runId.isNullOrBlank() &&
+        (status == "Paused" || (status == "Unknown" && resumeFromRunId == runId))
+
     fun json(): JSONObject = JSONObject()
         .put("dispatch_id", id)
         .put("parent_session_id", parentId ?: JSONObject.NULL)
@@ -96,8 +102,7 @@ internal object DispatchIndex {
         return rows.filter { it.outstanding } + rows.filter { row ->
             when {
                 row.outstanding -> false
-                row.status == "Paused" && !row.userMessageId.isNullOrBlank() &&
-                    !row.runId.isNullOrBlank() && pausedSessions.add(row.sessionId) -> true
+                row.holdsPause && pausedSessions.add(row.sessionId) -> true
                 else -> history++ < HISTORY
             }
         }
@@ -118,12 +123,13 @@ internal object DispatchIndex {
                     "Completed", "Error", "Cancelled", "Paused" -> saved
                     else -> "Unknown"
                 }
+                val resumeFrom = if (status == "Unknown") field("resume_from_run_id") else null
                 add(DispatchTask(
                     id, field("parent_session_id"), session, status, item.optLong("updated_at"),
                     field("user_message_id"),
-                    field("run_id") ?: if (status == "Unknown") field("resume_from_run_id") else null,
+                    field("run_id") ?: resumeFrom,
                     if (status == "Completed") field("assistant_message_id") else null,
-                    item.optLong("generation"),
+                    item.optLong("generation"), resumeFrom,
                 ))
             }
         }.let(::trim)
@@ -180,7 +186,7 @@ internal object DispatchTasks {
         load(context)
         val old = rows.value.singleOrNull { it.sessionId == sid && it.runId == pausedRun } ?: return
         if (old.status !in setOf("Paused", "Unknown")) return
-        val next = old.copy(status = "Cancelled", updatedAt = System.currentTimeMillis())
+        val next = old.copy(status = "Cancelled", updatedAt = System.currentTimeMillis(), resumeFromRunId = null)
         publish(context, listOf(next) + (rows.value - old))
     }
 
