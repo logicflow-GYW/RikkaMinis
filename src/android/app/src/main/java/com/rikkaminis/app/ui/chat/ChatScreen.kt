@@ -792,13 +792,6 @@ fun ChatScreen(
         }
     }
 
-    val pickMedia: () -> Unit = {
-        mediaPickerLauncher.launch(
-            androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
-        )
-    }
-    val pickFile: () -> Unit = { filePickerLauncher.launch(arrayOf("*/*")) }
-
     // Android system permission launcher for agent tools (e.g. location).
     //
     // The launcher's `results` map can't be trusted alone: on several Android
@@ -2639,9 +2632,9 @@ fun ChatScreen(
                                             } else {
                                                 modelName.ifEmpty { providerName }
                                             },
-                                            fontSize = 12.sp,
-                                            lineHeight = 14.sp,
-                                            color = ChatColors.secondaryText,
+                                            fontSize = 11.sp,
+                                            lineHeight = 13.sp,
+                                            color = ChatColors.tertiaryText,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                             style = noFontPad,
@@ -2683,7 +2676,7 @@ fun ChatScreen(
                             else historyDrawerState.open()
                         }
                     }) {
-                        Icon(Icons.Default.Menu, contentDescription = stringResource(R.string.usage_detail_sessions))
+                        Icon(Icons.Default.Menu, contentDescription = "Sessions")
                     }
                 },
                 actions = {
@@ -4447,20 +4440,6 @@ fun ChatScreen(
                 )
                 } // CompositionLocalProvider (LocalMessageBoundsRegistry)
 
-                if (viewModel.isDraft && viewModel.realSessionId.isEmpty() && messages.isEmpty() &&
-                    attachments.isEmpty() && !isStreaming && error == null && !canResume &&
-                    contextPause == null && imeBottomPx == 0 && !hasFloatingTools
-                ) {
-                    DraftShortcuts(
-                        modifier = Modifier.matchParentSize().padding(horizontal = 16.dp),
-                        modelSelected = modelName.isNotBlank() || selectedGroupId != null,
-                        attachKeys = chatActions.visibleAttachOrder,
-                        onPickModel = { showModelPicker = true },
-                        onPickMedia = pickMedia,
-                        onPickFile = pickFile,
-                    )
-                }
-
                 if (hasFloatingTools) {
                     Box(
                         modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
@@ -4662,42 +4641,44 @@ fun ChatScreen(
                     .fillMaxWidth()
                     .onSizeChanged { composerHeightPx = it.height },
             ) {
-                ComposerTheme {
-                    ChatInputArea(
-                        viewModel = viewModel,
-                        // [composer-glass-1115] Input-bar background effect (haze) +
-                        // its two knobs from Settings → Appearance → Chat Tuning.
-                        hazeState = hazeState,
-                        composerGlassEnabled = composerGlassOn,
-                        composerGlassBlurDp = tuning.composerGlassBlurDp,
-                        composerGlassTintPct = tuning.composerGlassTintPct,
-                        // [da1023-F] Active id, not the route arg: the composer's
-                        // downstream consumers (MoveToSessionSheet's self-filter,
-                        // attachment add) must follow the promoted session.
-                        sessionId = viewModel.currentSessionId,
-                        chatRepository = chatRepository,
-                        chatActions = chatActions,
-                        isStreaming = isStreaming,
-                        isNearBottom = isNearBottom,
-                        onFollowEvent = { followState = dispatchFollow(sessionId, followState, it, listState, isUserDragging, isStreaming) },
-                        onMoveToSession = onMoveToSession,
-                        onOpenModelPicker = { showModelPicker = true },
-                        onPreviewAttachment = onPreviewAttachment,
-                        onPreviewImageGallery = { items, idx -> previewImageGallery = items to idx },
-                        onOpenWebAppSheet = { target -> webAppSheetTarget = target },
-                        chatInputFontScale = chatInputFontScale,
-                        inputMaxLines = tuning.inputMaxLines,
-                        sendSwipeThresholdDp = tuning.sendSwipeThresholdDp,
-                        onPickMedia = pickMedia,
-                        onPickFile = pickFile,
-                        onLaunchCamera = launchCamera,
-                        onLaunchCameraPermission = { cameraPermissionLauncher.launch(android.Manifest.permission.CAMERA) },
-                        keyboardController = keyboardController,
-                        focusManager = focusManager,
-                        coroutineScope = coroutineScope,
-                        inputFocusRequester = inputFocusRequester,
-                    )
-                }
+            ChatInputArea(
+                viewModel = viewModel,
+                // [composer-glass-1115] Input-bar background effect (haze) +
+                // its two knobs from Settings → Appearance → Chat Tuning.
+                hazeState = hazeState,
+                composerGlassEnabled = composerGlassOn,
+                composerGlassBlurDp = tuning.composerGlassBlurDp,
+                composerGlassTintPct = tuning.composerGlassTintPct,
+                // [da1023-F] Active id, not the route arg: the composer's
+                // downstream consumers (MoveToSessionSheet's self-filter,
+                // attachment add) must follow the promoted session.
+                sessionId = viewModel.currentSessionId,
+                chatRepository = chatRepository,
+                chatActions = chatActions,
+                isStreaming = isStreaming,
+                isNearBottom = isNearBottom,
+                onFollowEvent = { followState = dispatchFollow(sessionId, followState, it, listState, isUserDragging, isStreaming) },
+                onMoveToSession = onMoveToSession,
+                onOpenModelPicker = { showModelPicker = true },
+                onPreviewAttachment = onPreviewAttachment,
+                onPreviewImageGallery = { items, idx -> previewImageGallery = items to idx },
+                onOpenWebAppSheet = { target -> webAppSheetTarget = target },
+                chatInputFontScale = chatInputFontScale,
+                inputMaxLines = tuning.inputMaxLines,
+                sendSwipeThresholdDp = tuning.sendSwipeThresholdDp,
+                onPickMedia = { mediaPickerLauncher.launch(
+                    androidx.activity.result.PickVisualMediaRequest(
+                        ActivityResultContracts.PickVisualMedia.ImageAndVideo,
+                    ),
+                ) },
+                onPickFile = { filePickerLauncher.launch(arrayOf("*/*")) },
+                onLaunchCamera = launchCamera,
+                onLaunchCameraPermission = { cameraPermissionLauncher.launch(android.Manifest.permission.CAMERA) },
+                keyboardController = keyboardController,
+                focusManager = focusManager,
+                coroutineScope = coroutineScope,
+                inputFocusRequester = inputFocusRequester,
+            )
             } // end [composer-glass-1115] measuring wrapper
 
             // [T-context-exhausted-dialog] iOS 'Context Full' alert parity:

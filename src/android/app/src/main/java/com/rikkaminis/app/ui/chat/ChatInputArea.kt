@@ -44,7 +44,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AppShortcut
 import androidx.compose.material.icons.filled.ArrowUpward
@@ -1510,26 +1509,17 @@ internal fun ChatInputArea(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    // [composer-glass-1115] OFF → the pre-glass card, byte for
-                    // byte: the sibling layer above supplies the fill.
-                    //
-                    // ON → the card carves its shape first, so the haze is cut
-                    // by the SAME arc the message list is clipped to (the blur
-                    // can never spill into the corners), then draws the blurred
-                    // recording of the list as its own background; children draw
-                    // on top unchanged. The hairline border is part of the glass
-                    // look — an edge is what tells the eye the blur is a surface
-                    // rather than a haze fading into the page.
+                    // Focus remains visible on both the solid and glass surfaces.
+                    .border(
+                        if (inputFocused) 1.5.dp else 1.dp,
+                        if (inputFocused) MaterialTheme.colorScheme.primary else ChatColors.inputBorder,
+                        RoundedCornerShape(ComposerCardCornerRadius),
+                    )
                     .then(
                         if (composerGlassEnabled) {
                             Modifier
                                 .clip(RoundedCornerShape(ComposerCardCornerRadius))
                                 .hazeEffect(state = hazeState, style = composerGlassStyle)
-                                .border(
-                                    0.5.dp,
-                                    ChatColors.inputBorder,
-                                    RoundedCornerShape(ComposerCardCornerRadius),
-                                )
                         } else {
                             Modifier
                         },
@@ -2338,22 +2328,10 @@ internal fun ChatInputArea(
                     )
                 }
 
-                // Button row below text field (iOS layout: + / ... mic send)
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        // T185: 12dp horizontal lines the +/slash and
-                        // mic/send icon-button column up with the
-                        // attachment row + textfield + Move-to popup.
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    // Circular model-picker button — matches the + and send
-                    // button style for a unified look. The model name and
-                    // resolved-status dot live in the nav-bar subtitle;
-                    // this is just a compact trigger that can't be
-                    // mistaken for the text field (no long text label).
-                    //
                     // [T-composer-model-picker-hide] Hideable via Settings
                     // → Appearance → Chat Menu → "Model picker button": the
                     // nav-bar subtitle (model name + status dot) remains
@@ -2363,9 +2341,8 @@ internal fun ChatInputArea(
                         InputCircleButton(onClick = { onOpenModelPicker() }) {
                             Icon(
                                 Icons.Default.KeyboardArrowUp,
-                                contentDescription = stringResource(R.string.model_picker_default_badge),
-                                tint = ChatColors.secondaryText,
-                                modifier = Modifier.size(18.dp),
+                                contentDescription = stringResource(R.string.model_picker_title),
+                                modifier = Modifier.size(22.dp),
                             )
                         }
                     }
@@ -2382,42 +2359,44 @@ internal fun ChatInputArea(
                     val editingId by viewModel.editingMessageId.collectAsState()
                     if (editingId != null) {
                         Spacer(modifier = Modifier.width(8.dp))
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = ChatColors.inputBg,
-                            modifier = Modifier.clickable {
-                                // [incr1118 D1-F02] Leaving edit mode used to
-                                // run `cancelEdit()` (hands the draft's folded
-                                // pastes back) and THEN the composer's clear
-                                // funnel, which drops the paste buffer on
-                                // purpose (audit P1-C) — the chips died one
-                                // statement after they came back, while the
-                                // attachments survived.
-                                //
-                                // The funnel still has to run LAST on this path
-                                // (pinned by chat_ui_interaction_check's F4:
-                                // every composer exit routes through it, and it
-                                // is the one place that resets the field), so the
-                                // fix takes the chips first and puts them back
-                                // AFTER it — as detached rows, because the field
-                                // no longer holds their `[Pasted#N]` literals
-                                // (see [pastesAfterCancelEdit]).
-                                val draftPastes = viewModel.peekPreEditPastes()
-                                viewModel.cancelEdit()
-                                clearComposerInput()
-                                viewModel.restoreDraftPastesAfterClear(draftPastes)
-                            },
-                        ) {
-                            Text(
-                                text = stringResource(R.string.chat_edit_exit_button),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = ChatColors.secondaryText,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            )
+                        Box(Modifier.weight(1f)) {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                modifier = Modifier.heightIn(min = 48.dp).clickable {
+                                    // [incr1118 D1-F02] Leaving edit mode used to
+                                    // run `cancelEdit()` (hands the draft's folded
+                                    // pastes back) and THEN the composer's clear
+                                    // funnel, which drops the paste buffer on
+                                    // purpose (audit P1-C) — the chips died one
+                                    // statement after they came back, while the
+                                    // attachments survived.
+                                    //
+                                    // The funnel still has to run LAST on this path
+                                    // (pinned by chat_ui_interaction_check's F4:
+                                    // every composer exit routes through it, and it
+                                    // is the one place that resets the field), so the
+                                    // fix takes the chips first and puts them back
+                                    // AFTER it — as detached rows, because the field
+                                    // no longer holds their `[Pasted#N]` literals
+                                    // (see [pastesAfterCancelEdit]).
+                                    val draftPastes = viewModel.peekPreEditPastes()
+                                    viewModel.cancelEdit()
+                                    clearComposerInput()
+                                    viewModel.restoreDraftPastesAfterClear(draftPastes)
+                                },
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.chat_edit_exit_button),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                                )
+                            }
                         }
+                    } else {
+                        Spacer(modifier = Modifier.weight(1f))
                     }
-
-                    Spacer(modifier = Modifier.weight(1f))
 
                     // Attach (+): moved from the left edge to sit
                     // directly beside mic/send. The three actions
@@ -2531,24 +2510,7 @@ internal fun ChatInputArea(
                         }
                     }
 
-                    Spacer(modifier = Modifier.width(8.dp))
-
-                    // Voice input (mic button, language pill, inline
-                    // voice panel, read-replies TTS) removed here.
-
-                    // Right: 3-state Send / Enqueue / Stop button (mirrors iOS sendButton).
-                    //   • streaming + content → SEND (routes through viewModel.sendMessage,
-                    //     which dispatches to enqueuePrompt since _isStreaming is true).
-                    //     Visual feedback for the queued prompt comes from the dashed
-                    //     bubble that ChatViewModel.enqueuePrompt appends to the message
-                    //     list — no extra button badge needed (matches iOS).
-                    //   • streaming + !content → STOP (cancel current run).
-                    //   • !streaming           → SEND (full color when content, dimmed
-                    //     when empty; same as before).
-                    // T180: an attachments-only send (no caption) is a
-                    // valid message — mirrors iOS where !attachments.isEmpty
-                    // satisfies the composer's send guard. Without this an
-                    // image-only "look at this" send is impossible.
+                    // Send and queue share the original upward arrow and have distinct spoken labels.
                     // [fix/dv19-b1] Content comes from the shared eligibility
                     // predicate (the field's own TextFieldValue + attachments), the
                     // same read the swipe gesture uses. The old
@@ -2568,38 +2530,18 @@ internal fun ChatInputArea(
                         // composer still holds a marker this session cannot
                         // expand (the notice above the field explains it).
                         val canActivate = hasContent && !pasteSendBlockedNow()
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .background(
-                                    if (canActivate) ChatColors.sendButton
-                                    else ChatColors.sendButtonDisabled,
-                                    CircleShape,
-                                )
-                                .clip(CircleShape)
-                                .clickable(enabled = canActivate) {
-                                    // T-drag-send-queue: route through the
-                                    // shared send-or-enqueue handler. Same
-                                    // semantics as before: slash short-
-                                    // circuit, snapshot text, clear input
-                                    // + focus, then sendMessage (which
-                                    // routes to enqueuePrompt when
-                                    // _isStreaming is true), then re-pin
-                                    // the list to index 0 with a 100ms
-                                    // re-pin to catch the late-mounting
-                                    // "thinking" indicator.
-                                    performSendOrEnqueue()
-                                },
-                            contentAlignment = Alignment.Center,
+                        InputCircleButton(
+                            onClick = { performSendOrEnqueue() },
+                            enabled = canActivate,
+                            background = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
                         ) {
                             Icon(
-                                Icons.Default.ArrowUpward,
+                                imageVector = Icons.Default.ArrowUpward,
                                 contentDescription = stringResource(
                                     if (isStreaming) R.string.composer_queue_message else R.string.composer_send_message,
                                 ),
-                                tint = if (canActivate) ChatColors.background
-                                else ChatColors.primaryText.copy(alpha = 0.5f),
-                                modifier = Modifier.size(20.dp),
+                                modifier = Modifier.size(22.dp),
                             )
                         }
                     }
@@ -2696,21 +2638,17 @@ private data class SlashMenuPayload(
     val loaded: Boolean = false,
 )
 
-/** Same 38dp footprint as the adjacent send button; never adds a composer row. */
 @Composable
 private fun ComposerStopButton(onStop: () -> Unit) {
-    Box(
-        modifier = Modifier.size(38.dp)
-            .background(ChatColors.error, CircleShape)
-            .clip(CircleShape)
-            .clickable(onClick = onStop),
-        contentAlignment = Alignment.Center,
+    InputCircleButton(
+        onClick = onStop,
+        background = MaterialTheme.colorScheme.error,
+        contentColor = MaterialTheme.colorScheme.onError,
     ) {
         Icon(
             Icons.Default.Stop,
             contentDescription = stringResource(R.string.stop_tool),
-            tint = Color.White,
-            modifier = Modifier.size(20.dp),
+            modifier = Modifier.size(24.dp),
         )
     }
 }
