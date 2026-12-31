@@ -207,10 +207,6 @@ fun ChatScreen(
     onBrowseChatFiles: () -> Unit = {},
     /** T150: open FilePreviewScreen for a non-image attachment in a user bubble. */
     onPreviewAttachment: (com.rikkaminis.app.ui.sandbox.FileItem) -> Unit = {},
-    /** [T-android-modelpicker-group-edit] Navigate to the Model Groups
-     *  management screen — wired to the "Edit" button on the model picker's
-     *  Model Groups section header. */
-    onModelGroupsClick: () -> Unit = {},
     /** Open another conversation from the chat-history drawer. The caller
      *  navigates to that chat (same funnel as the session list's onSessionClick). */
     onOpenSession: (String) -> Unit = {},
@@ -5048,13 +5044,6 @@ fun ChatScreen(
                 }
             },
             onDismiss = { showModelPicker = false },
-            // [T-android-modelpicker-group-edit] Close the picker first, then
-            // navigate — pushing the management screen on top of an open bottom
-            // sheet leaves the sheet lingering behind it on back.
-            onEditGroups = {
-                showModelPicker = false
-                onModelGroupsClick()
-            },
         )
 
         pendingNonTextSelection?.let { pending ->

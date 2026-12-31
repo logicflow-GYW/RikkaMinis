@@ -73,7 +73,6 @@ import com.rikkaminis.app.data.model.SystemVoiceEntries
 import com.rikkaminis.app.data.model.RoutingStrategy
 import com.rikkaminis.app.data.repository.ProviderRepository
 import com.rikkaminis.app.ui.theme.ChatColors
-import com.rikkaminis.app.ui.components.MinisTextButton
 import com.rikkaminis.app.provider.ModelsDevApi
 
 // ── [S3-model-picker-rank] begin — pure ranking helpers ──────────────────
@@ -190,10 +189,6 @@ internal fun ModelPickerSheet(
     onSelectGroupEntry: (String, String) -> Unit,
     onSelectEntry: (String) -> Unit,
     onDismiss: () -> Unit,
-    /** [T-android-modelpicker-group-edit] "Edit" affordance on the Model Groups
-     *  section header — dismisses the sheet and navigates to the Model Groups
-     *  management screen. Null hides the button (callers without a route). */
-    onEditGroups: (() -> Unit)? = null,
 ) {
     val openTime = remember { System.nanoTime() }
 
@@ -319,25 +314,15 @@ internal fun ModelPickerSheet(
                 .padding(bottom = 32.dp)
                 .navigationBarsPadding(),
         ) {
-            // ── Title bar (iOS: "Choose Model" + Done) ──
-            Row(
+            Text(
+                text = stringResource(R.string.model_picker_title),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Spacer(Modifier.weight(1f))
-                Text(
-                    stringResource(R.string.model_picker_title),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
-                    MinisTextButton(onClick = onDismiss) {
-                        Text(stringResource(R.string.model_picker_done))
-                    }
-                }
-            }
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                textAlign = TextAlign.Center,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
 
             // ── Search bar (iOS: capsule rounded) ──
             // T250: cap minHeight at 48dp so the field doesn't read as
@@ -391,34 +376,15 @@ internal fun ModelPickerSheet(
                                     RoundedCornerShape(14.dp),
                                 ),
                         ) {
-                            // [T-android-modelpicker-group-edit] Section header
-                            // row: label on the left, an "Edit" button on the
-                            // right that jumps to the Model Groups management
-                            // screen (mirrors the iOS picker's group-section edit
-                            // affordance). Button hidden when no route is wired.
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    stringResource(R.string.model_picker_groups_section),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .padding(start = 16.dp, top = 14.dp, bottom = 6.dp),
-                                )
-                                if (onEditGroups != null) {
-                                    // Text button (not a pencil icon) matching the
-                                    // sheet's other text actions like "Done".
-                                    MinisTextButton(
-                                        onClick = onEditGroups,
-                                        modifier = Modifier.padding(end = 8.dp),
-                                    ) {
-                                        Text(stringResource(R.string.model_picker_groups_edit))
-                                    }
-                                }
-                            }
+                            Text(
+                                text = stringResource(R.string.model_picker_groups_section),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp)
+                                    .padding(top = 14.dp, bottom = 6.dp),
+                            )
                             filteredGroups.forEachIndexed { index, group ->
                                 val isSelected = group.id == selectedGroupId
                                 val isDefault = group.id == defaultPrimaryGroupId

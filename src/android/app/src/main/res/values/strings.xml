@@ -1282,11 +1282,9 @@
     <!-- [T-android-thinking-badge-navbar] Title of the thinking-level sheet opened from the navbar badge. -->
     <string name="thinking_level_sheet_title">Thinking Intensity</string>
     <string name="model_picker_title">Choose Model</string>
-    <string name="model_picker_done">Done</string>
     <string name="model_picker_search_placeholder">Search models</string>
     <string name="model_picker_search_clear">Clear</string>
     <string name="model_picker_groups_section">Model Groups</string>
-    <string name="model_picker_groups_edit">Edit</string>
     <string name="model_picker_groups_footer">Bind this session to a group for automatic fallback or load balancing.</string>
     <string name="model_picker_all_providers">All Providers</string>
     <string name="model_picker_default_badge">Default</string>

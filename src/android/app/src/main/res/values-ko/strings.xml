@@ -812,7 +812,6 @@
     <string name="thinking_level_max">최대</string>
     <string name="thinking_level_auto">자동</string>
     <string name="model_picker_title">모델 선택</string>
-    <string name="model_picker_done">완료</string>
     <string name="model_picker_search_placeholder">모델 검색</string>
     <string name="model_picker_search_clear">지우기</string>
     <string name="model_picker_groups_section">모델 그룹</string>
@@ -1435,7 +1434,6 @@
     <string name="thinking_level_xhigh">최상</string>
     <string name="thinking_level_ultra">울트라</string>
     <string name="thinking_level_sheet_title">사고 수준</string>
-    <string name="model_picker_groups_edit">편집</string>
     <string name="model_picker_modality_image">이미지</string>
     <string name="model_picker_modality_audio">오디오</string>
     <string name="model_picker_modality_video">비디오</string>

@@ -63,6 +63,19 @@ class ChatModelPickerSearchCollapseTest {
     }
 
     @Test
+    fun `chat picker keeps selection and dismissal without header buttons`() {
+        val code = codeOf(sheet())
+        val header = code.substringAfter("R.string.model_picker_title").substringBefore("OutlinedTextField(")
+        assertTrue(header.contains("textAlign = TextAlign.Center"))
+        assertTrue(code.contains("R.string.model_picker_groups_section"))
+        assertTrue(!code.contains("model_picker_done") && !code.contains("onEditGroups"))
+        assertTrue(code.contains("onDismissRequest = onDismiss"))
+        assertTrue(code.contains("onSelectGroup(group.id)"))
+        assertTrue(code.contains("onSelectGroupEntry(group.id, entry.id)"))
+        assertTrue(code.contains("onSelectEntry(entry.id)"))
+    }
+
+    @Test
     fun `a query forces every provider section open`() {
         val decision = collapseDecision(sheet())
         assertTrue(
