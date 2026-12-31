@@ -3659,9 +3659,16 @@ class ChatViewModel(
                 // parts; we keep everything ahead of the matched index.
                 val srcArr = org.json.JSONArray(row.partsJson)
                 val keptArr = org.json.JSONArray()
-                for (i in 0 until cutPartIdx) keptArr.put(srcArr.get(i))
+                for (i in 0 until cutPartIdx) {
+                    val part = srcArr.optJSONObject(i) ?: return@launch
+                    // A private replay capsule describes the original full
+                    // turn and is no longer valid after a sub-message cut.
+                    if (part.optString("type") != com.rikkaminis.app.data.AnthropicReplayPublicProjection.PART_TYPE) {
+                        keptArr.put(part)
+                    }
+                }
 
-                if (cutPartIdx == 0) {
+                if (keptArr.length() == 0) {
                     // Nothing precedes the target in its DB row — trimming would
                     // leave an empty assistant row. Drop the whole row instead
                     // (keepCount = its sort_order). The UI degenerate guard
@@ -3671,27 +3678,16 @@ class ChatViewModel(
                     chatRepository.deleteMessagesAfter(sid, row.sortOrder)
                     Log.i(TAG, "rerunFromToolBlock cut at row start (empty trim) tuId=${targetToolUseId.take(12)} keepCount=${row.sortOrder} row=${row.id.take(8)}")
                 } else {
-                    // Delete every row after the trimmed assistant row, then
-                    // rewrite the trimmed row in place. deleteMessagesAfter
-                    // keeps rows with sort_order < keepCount, so keepCount =
-                    // thisRow.sortOrder + 1 drops the following tool_result row
-                    // + all later turns while keeping (then overwriting) this one.
-                    chatRepository.deleteMessagesAfter(sid, row.sortOrder + 1)
-                    chatRepository.updateMessageParts(row.id, keptArr.toString())
-                    // [R5-C C-C-04①] Sub-message cut: the row SURVIVES (rewritten
-                    // in place), so its primary key stays in agentHistory and
-                    // `dropCompactMarkerIfRewound` — "no anchor among the live
-                    // ids" — reads this rewind as intact. But if the compaction
-                    // marker folded the history up to and INCLUDING this row
-                    // (`lastCompactedMessageId`, the v2 authoritative anchor),
-                    // its summary now describes the tool call and turns this cut
-                    // just dropped. Drop it explicitly here; the deleted-row case
-                    // below is still covered by dropCompactMarkerIfRewound. The
-                    // predicate-level fix ("this row's content was truncated")
-                    // belongs to ChatSessionLifecycle (C1) — see the fix report's
-                    // division-of-labour note.
+                    val results = retainedToolResultsForRerun(dbMessages, row, keptArr)
+                    if (!chatRepository.trimToolTurn(row.copy(partsJson = keptArr.toString()), results)) {
+                        Log.w(TAG, "rerunFromToolBlock: incomplete or oversized tool pair — aborting")
+                        return@launch
+                    }
+                    // Rewritten rows retain their primary keys, so the later
+                    // orphaned-marker check alone would miss these anchors.
                     dropCompactMarkerIfAnchoredOnRow(sid, row.id)
-                    Log.i(TAG, "rerunFromToolBlock sub-message cut tuId=${targetToolUseId.take(12)} keepCount=${row.sortOrder + 1} partIdx=$cutPartIdx trimmedRow=${row.id.take(8)}")
+                    if (results != null) dropCompactMarkerIfAnchoredOnRow(sid, results.id)
+                    Log.i(TAG, "rerunFromToolBlock sub-message cut tuId=${targetToolUseId.take(12)} partIdx=$cutPartIdx trimmedRow=${row.id.take(8)}")
                 }
 
                 // T149 parity: revoke memory writes in the dropped range.

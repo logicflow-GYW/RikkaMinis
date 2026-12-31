@@ -202,6 +202,11 @@ interface ChatDao {
     @Query("DELETE FROM messages WHERE session_id = :sessionId AND sort_order >= :fromSortOrder")
     suspend fun deleteMessagesAfter(sessionId: String, fromSortOrder: Int)
 
+    /** A block rewind rewrites a related assistant/result pair and removes
+     * later rows. Cancellation between those operations must roll back both. */
+    @Transaction
+    suspend fun withToolRerunTransaction(block: suspend () -> Boolean): Boolean = block()
+
     /**
      * [T-android-delete-user-message] Delete specific rows by primary key.
      *

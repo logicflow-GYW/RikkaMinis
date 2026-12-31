@@ -65,3 +65,54 @@ internal fun findToolRerunCut(
     // A stale snapshot could otherwise shift the ordinal onto a different call.
     return cut?.takeIf { seen == expected }
 }
+
+/**
+ * Keep the persisted outcomes of calls before a sub-row cut. A normal turn
+ * has one result row. Older transcripts can split a batch across consecutive
+ * result-only rows, so collect the matching parts into the first carrier.
+ * Never rebuild an output from the UI (which contains only a display tail).
+ */
+internal fun retainedToolResultsForRerun(
+    rows: List<MessageEntity>,
+    assistant: MessageEntity,
+    keptParts: JSONArray,
+): MessageEntity? {
+    val pending = mutableMapOf<String, ArrayDeque<String>>()
+    for (index in 0 until keptParts.length()) {
+        val part = keptParts.optJSONObject(index) ?: continue
+        if (part.optString("type") != "toolUse") continue
+        val value = part.optJSONObject("value") ?: continue
+        val id = value.optString("toolUseId")
+        if (id.isNotBlank()) pending.getOrPut(id) { ArrayDeque() }.addLast(value.optString("name"))
+    }
+    if (pending.isEmpty()) return null
+
+    val start = rows.indexOfFirst { it.id == assistant.id }
+    if (start == -1) return null
+    val carrier = rows.getOrNull(start + 1) ?: return null
+    val retained = JSONArray()
+    for (index in start + 1 until rows.size) {
+        val row = rows[index]
+        if (row.role != "user" || row.sessionId != assistant.sessionId) break
+        val parts = com.rikkaminis.app.data.AnthropicReplayPublicProjection.project(row.partsJson).parts ?: break
+        var resultOnly = true
+        for (i in 0 until parts.length()) {
+            val part = parts.optJSONObject(i)
+            if (part == null || part.optString("type") != "toolResult") {
+                resultOnly = false
+                continue
+            }
+            val value = part.optJSONObject("value") ?: continue
+            val id = value.optString("toolUseId")
+            val calls = pending[id] ?: continue
+            val name = value.optString("name")
+            if (name.isNotBlank() && calls.first().isNotBlank() && name != calls.first()) continue
+            retained.put(part)
+            calls.removeFirst()
+            if (calls.isEmpty()) pending.remove(id)
+        }
+        if (!resultOnly || pending.isEmpty()) break
+    }
+    if (retained.length() == 0) return null
+    return carrier.copy(partsJson = retained.toString())
+}

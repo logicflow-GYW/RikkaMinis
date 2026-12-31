@@ -1,6 +1,7 @@
 package com.rikkaminis.app.ui.chat
 
 import com.rikkaminis.app.data.db.MessageEntity
+import org.json.JSONArray
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
@@ -61,5 +62,40 @@ class ToolRerunAnchorTest {
         assertSame(prompt, precedingToolRerunUser(listOf(before, prompt, answer), 2))
         assertNull(precedingToolRerunUser(listOf(before, prompt.copy(isQueued = true), answer), 2))
         assertNull(precedingToolRerunUser(listOf(before, answer, answer), 2))
+    }
+
+    @Test fun retainedResultsPreserveStoredOutputAndFlagsAndExcludeLaterCalls() {
+        val assistant = row("assistant")
+        val first = """{"type":"toolResult","value":{"toolUseId":"same","name":"read","output":"[REDACTED]","success":false,"extra":42}}"""
+        val second = first.replace("[REDACTED]", "later")
+        val unrelated = second.replace("same", "another")
+        val mismatch = second.replace("read", "wrong")
+        val result = row("result", "$unrelated,$mismatch,$first,$second").copy(role = "user")
+        val kept = retainedToolResultsForRerun(listOf(assistant, result), assistant, JSONArray("[$use]"))!!
+        assertEquals(result.id, kept.id)
+        val parts = JSONArray(kept.partsJson)
+        assertEquals(1, parts.length())
+        val value = parts.getJSONObject(0).getJSONObject("value")
+        assertEquals("[REDACTED]", value.getString("output"))
+        assertEquals(false, value.getBoolean("success"))
+        assertEquals(42, value.getInt("extra"))
+    }
+
+    @Test fun splitLegacyResultsStopAtTheNextPromptOrAssistant() {
+        val assistant = row("a")
+        val first = """{"type":"toolResult","value":{"toolUseId":"same","output":"one"}}"""
+        val carrier = row("r1", first).copy(role = "user")
+        val second = row("r2", first.replace("one", "two")).copy(role = "user")
+        val kept = JSONArray("[$use,$use]")
+        fun results(vararg after: MessageEntity): JSONArray {
+            val rows = listOf(assistant, carrier) + after
+            return JSONArray(retainedToolResultsForRerun(rows, assistant, kept)!!.partsJson)
+        }
+        assertEquals(2, results(second).length())
+        assertEquals(1, results(row("another"), second).length())
+        val prompt = row("user", """{"type":"text","value":"next"}""").copy(role = "user")
+        assertEquals(1, results(prompt, second).length())
+        assertNull(retainedToolResultsForRerun(listOf(assistant, prompt, second), assistant, kept))
+        assertNull(retainedToolResultsForRerun(listOf(assistant, carrier), assistant, JSONArray()))
     }
 }
