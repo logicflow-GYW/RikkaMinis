@@ -2171,18 +2171,25 @@ internal class AgentLoopEngine(
                         // request before releasing the session slot. Never
                         // resubmit a partial stream or assume a quota reset.
                         if (limited != null) {
+                            val now = System.currentTimeMillis()
                             val until = host.groupRouter.activeCooldown(routeEntryId)?.autoResumeDeadline(
-                                nowMs = System.currentTimeMillis(),
+                                nowMs = now,
                                 emptyAttempt = !hasToolActivity && turnTextSb.isEmpty() &&
                                     turnThinking.isEmpty() && turnReasoningBlob.isNullOrEmpty() &&
                                     loopState.allToolBlocks.size == turnStartBlockIndex &&
                                     workerFailure?.hadChunks != true,
                             )
-                            if (until != null) {
+                            // A shared cooldown can reject this request before
+                            // onContextRequestReady consumes the saved send.
+                            // Keep it resumable. For local backoff or quota the
+                            // selected route's live cooldown gates a manual tap,
+                            // so a model switch need not wait on the old route.
+                            if (until != null || priorCooldown != null) {
                                 discardTranscriptCommit(loopState, attemptCommitHandle)
                                 val scope = loopState.currentProvider.contextWindowScope()
+                                val manual = until == null || unknownToolOutcome || ceiling != null
                                 contextPause = ContextPauseDescriptor(
-                                    (if (unknownToolOutcome || ceiling != null) RATE_MANUAL else RATE_WAIT) + until,
+                                    (if (manual) RATE_MANUAL else RATE_WAIT) + (until ?: now),
                                     runId, logicalRoundId, scope,
                                     loopState.currentProvider.model.id, preflightEstimate,
                                     host.effectiveContextWindowTokens() ?: 0, MIN_MAX_TOKENS_CONST,

@@ -76,6 +76,24 @@ class ProviderWaitTest {
         assertEquals(1, h.modelDispatches.map { it.roundId }.distinct().size)
     }
 
+    @Test fun sharedLocalRefusalPreservesPendingAndResumedRequestsForManualRetry() = runTest(dispatcher) {
+        for (quota in listOf(false, true)) for (resuming in listOf(false, true)) {
+            val h = FakeAgentLoopHost()
+            h.pendingContextLogicalRoundId = "original"
+            h.resumingPausedRun = resuming
+            h.groupRouter.recordResult("first", RouteOutcome.RateLimited(null, quota))
+            val cooldown = h.groupRouter.activeCooldown("first")
+            val pause = (run(h) as AgentLoopRunResult.ContextPaused).descriptor
+            assertEquals("original", pause.logicalRoundId)
+            assertTrue(pause.reason.startsWith(RATE_MANUAL))
+            assertTrue(pause.reason.canResumePause(System.currentTimeMillis()) { false })
+            assertEquals(cooldown, h.groupRouter.activeCooldown("first"))
+            assertTrue(h.modelDispatches.isEmpty())
+            assertTrue(h.streamRequests.isEmpty())
+            assertFalse("onContextRequestReady" in h.calls)
+        }
+    }
+
     @Test fun deletingAScheduleWhileQueuedDoesNotAuthorizeAnAutomaticRetry() = runTest(dispatcher) {
         val h = FakeAgentLoopHost()
         val dispatch = BackgroundDispatch("scheduled") {}
