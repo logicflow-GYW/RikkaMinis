@@ -33,7 +33,9 @@ private fun matchedToolResults(rows: List<ParsedRow>): Map<ParsedPart.ToolUse, P
                     pairs[use] = part
                     calls.removeFirst()
                 }
-                if (row.malformed || row.parts.any { it !is ParsedPart.ToolResult }) pending.clear()
+                // A user can interject while tools are still running. Only the
+                // next assistant request starts a new id namespace.
+                if (row.malformed) pending.clear()
             }
         }
     }

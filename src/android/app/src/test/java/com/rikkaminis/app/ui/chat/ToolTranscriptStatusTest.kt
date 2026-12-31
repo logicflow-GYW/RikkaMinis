@@ -48,6 +48,18 @@ class ToolTranscriptStatusTest {
         assertEquals(ToolBlockStatus.FAILED, blocks.last().toolStatus)
     }
 
+    @Test fun interjectionKeepsPendingResultsUntilTheNextAssistantRequest() {
+        val rows = listOf(
+            assistant("a"), prompt, result("r1", true, "ok"), result("duplicate", false, "ignore"),
+            assistant("b"), prompt.copy(id = "interjection"), result("r2", false, "bad"),
+        )
+        val messages = buildChatMessagesTranscript(parseRows(rows), File("."))
+        assertEquals(listOf("next", "next"), messages.filter { it.role == "user" }.map { it.content })
+        val blocks = messages.flatMap { it.toolBlocks }
+        assertEquals(listOf(ToolBlockStatus.SUCCESS, ToolBlockStatus.FAILED), blocks.map { it.toolStatus })
+        assertEquals(listOf("ok", "bad"), blocks.map { it.content })
+    }
+
     @Test fun timeoutKeepsItsClockAfterSaveAndReload() {
         val call = com.rikkaminis.app.data.model.AgentContentPart.ToolUse("call_0", "shell_execute", org.json.JSONObject())
         val block = AssistantBlock("call_0", "tool_use", toolStatus = ToolBlockStatus.TIMEOUT)
