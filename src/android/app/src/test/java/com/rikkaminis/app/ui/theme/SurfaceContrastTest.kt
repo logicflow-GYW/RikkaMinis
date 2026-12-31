@@ -37,6 +37,8 @@ class SurfaceContrastTest {
             contrast(chat.primaryText, chat.userBubble, 4.5f)
             contrast(chat.tertiaryText, chat.background, 4.5f)
             contrast(chat.secondaryText, chat.inputIconBg, 4.5f)
+            contrast(chat.codeBlockText, Color.Black, 4.5f)
+            contrast(chat.codeBlockText, Color(0xFF141414), 4.5f)
             contrast(chat.sendButton, chat.inputBg, 3f)
         }
     }
