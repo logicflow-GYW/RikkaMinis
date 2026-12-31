@@ -58,7 +58,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
 import java.net.URL
-import com.rikkaminis.app.ui.theme.ChatColors
+import com.rikkaminis.app.ui.theme.DarkChatPalette
 
 private enum class HudState {
     HIDDEN, IMPORTING, SUCCESS, ERROR, HINT
@@ -239,7 +239,7 @@ fun MinisSkillsBrowserScreen(
             )
             }
 
-            // HUD overlay at bottom
+            // The HUD uses a dark scrim even in the light theme.
             AnimatedVisibility(
                 visible = hudState != HudState.HIDDEN,
                 enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
@@ -268,17 +268,17 @@ fun MinisSkillsBrowserScreen(
                             Text(stringResource(R.string.skills_browser_hud_importing), color = Color.White, style = MaterialTheme.typography.labelLarge)
                         }
                         HudState.SUCCESS -> {
-                            Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = ChatColors.success, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = DarkChatPalette.success, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(10.dp))
                             Text(hudMessage, color = Color.White, style = MaterialTheme.typography.labelLarge, maxLines = 1)
                         }
                         HudState.ERROR -> {
-                            Icon(Icons.Filled.Error, contentDescription = null, tint = ChatColors.error, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Filled.Error, contentDescription = null, tint = DarkChatPalette.error, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(10.dp))
                             Text(hudMessage, color = Color.White, style = MaterialTheme.typography.labelLarge, maxLines = 2)
                         }
                         HudState.HINT -> {
-                            Icon(Icons.Filled.Info, contentDescription = null, tint = ChatColors.link, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Filled.Info, contentDescription = null, tint = DarkChatPalette.link, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(10.dp))
                             Text(hudMessage, color = Color.White, style = MaterialTheme.typography.labelLarge, maxLines = 2)
                         }

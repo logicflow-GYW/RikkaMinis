@@ -1,6 +1,7 @@
 package com.rikkaminis.app.ui.theme
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -20,6 +21,13 @@ class SurfaceContrastTest {
         assertTrue(colors.surfaceContainerHigh.luminance() > sheet.luminance())
         contrast(colors.outline, sheet, 3f)
         contrast(colors.outline, DarkChatPalette.background, 3f)
+    }
+
+    @Test fun skillImportIconsStandOutEvenOverAWhiteWebPage() {
+        val brightestHud = Color.Black.copy(alpha = 0.75f).compositeOver(Color.White)
+        contrast(DarkChatPalette.success, brightestHud, 3f)
+        contrast(DarkChatPalette.error, brightestHud, 3f)
+        contrast(DarkChatPalette.link, brightestHud, 3f)
     }
 
     @Test fun textAndActionsAreReadableInBothThemes() {
