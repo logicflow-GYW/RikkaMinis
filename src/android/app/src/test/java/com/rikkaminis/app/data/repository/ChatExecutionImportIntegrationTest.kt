@@ -62,11 +62,14 @@ class ChatExecutionImportIntegrationTest {
 
     @Test fun `production import of new message without session header invalidates existing coverage`() = runBlocking {
         val messages = mutableMapOf<String, MessageEntity>()
-        val session = ChatSessionEntity("local", null, "m", 1, 1)
+        var session = ChatSessionEntity("local", null, "m", 1, 1)
         val dao = object : ChatDao by ChatRepositoryCreateSessionTest.RecordingDao() {
             override suspend fun getSession(id: String) = session.takeIf { it.id == id }
             override suspend fun getMessage(id: String) = messages[id]
             override suspend fun insertMessage(message: MessageEntity) { messages[message.id] = message }
+            override suspend fun touchSession(id: String, updatedAt: Long) {
+                if (id == session.id) session = session.copy(updatedAt = updatedAt)
+            }
         }
         val execution = ChatExecutionRepository(FakeChatExecutionDao())
         execution.initializeSession("local")
@@ -77,7 +80,40 @@ class ChatExecutionImportIntegrationTest {
         val skipped = mutableListOf<String>()
         assertEquals(0 to 1, importChatSections(repo, null, JSONArray().put(message), skipped))
         assertTrue(skipped.toString(), skipped.isEmpty())
+        assertEquals(2L, session.updatedAt)
         assertEquals(ModelInteractionStats(1, false, "incomplete_import"), execution.stats("local"))
+    }
+
+    @Test fun `only successful new rows advance session activity once per merge`() = runBlocking {
+        val messages = mutableMapOf<String, MessageEntity>()
+        val touches = mutableListOf<Pair<String, Long>>()
+        var session = ChatSessionEntity("local", "mine", "m", 1, 4)
+        val dao = object : ChatDao by ChatRepositoryCreateSessionTest.RecordingDao() {
+            override suspend fun getSession(id: String) = session.takeIf { it.id == id }
+            override suspend fun getMessage(id: String) = messages[id]
+            override suspend fun insertMessage(message: MessageEntity) {
+                check(message.id != "rejected") { "insert failed" }
+                check(messages.putIfAbsent(message.id, message) == null)
+            }
+            override suspend fun touchSession(id: String, updatedAt: Long) {
+                touches.add(id to updatedAt)
+                session = session.copy(updatedAt = updatedAt)
+            }
+        }
+        val repo = ChatRepository(dao)
+        val header = JSONArray().put(JSONObject().put("id", "local").put("updatedAt", 50))
+        fun message(id: String, order: Int, time: Long) = JSONObject().put("id", id).put("sessionId", "local")
+            .put("role", "user").put("partsJson", "[]").put("createdAt", time).put("sortOrder", order)
+        val skipped = mutableListOf<String>()
+        val rows = JSONArray().put(message("latest", 2, 9)).put(message("older", 1, 6))
+            .put(message("latest", 2, 10)).put(message("rejected", 3, 20))
+        assertEquals(0 to 2, importChatSections(repo, header, rows, skipped))
+        assertTrue(skipped.single().contains("insert failed"))
+        assertEquals(listOf("local" to 9L), touches)
+
+        val backfill = JSONArray().put(message("past", 0, 3)).put(message("latest", 2, 10))
+        assertEquals(0 to 1, importChatSections(repo, header, backfill, skipped))
+        assertEquals(listOf("local" to 9L), touches)
     }
 
     @Test fun `production import propagates cancellation before applying execution coverage`() = runBlocking {

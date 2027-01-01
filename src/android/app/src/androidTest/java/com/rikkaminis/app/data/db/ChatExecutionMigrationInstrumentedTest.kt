@@ -67,10 +67,12 @@ class ChatExecutionMigrationInstrumentedTest {
             catch (_: IllegalStateException) { rejected = true }
             assertTrue(rejected)
             assertNull("ChatDao writes inherit ChatExecutionDao's Room transaction", room.chatDao().getMessage("imported"))
+            assertEquals(1L, room.chatDao().getSession("local")!!.updatedAt)
             assertTrue(execution.stats("local").complete)
             sql.execSQL("DROP TRIGGER reject_import_coverage")
             assertEquals(0 to 1, importChatSections(repository, null, JSONArray().put(message), mutableListOf()))
             assertNotNull(room.chatDao().getMessage("imported"))
+            assertEquals(2L, room.chatDao().getSession("local")!!.updatedAt)
             assertFalse(execution.stats("local").complete)
         } finally { room.close() }
     }
