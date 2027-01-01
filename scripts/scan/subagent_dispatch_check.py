@@ -13,7 +13,8 @@ happened once in this tree, in a sibling path:
   D2  It asks for the FINAL answer — `wait = true` plus a bounded wait. A
       fire-and-forget dispatch returns a session id where the caller expects
       an answer, and the model reads "started" as "done".
-  D3  The run's deadline and ONE provider attempt are charged BEFORE the call.
+  D3  The run's deadline is checked before the call. ONE provider attempt is
+      charged by the shared atomic admission, before creating child work.
       The old spawn path burned provider attempts the host budget never
       counted ([FIX-R4-Q F-14]); a gate placed after the call pays the same
       bill.
@@ -57,17 +58,23 @@ _HERE = Path(__file__).resolve().parent
 if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
-from _kotlin_lexer import mask_comments  # noqa: E402
+from _kotlin_lexer import analyse, mask_comments  # noqa: E402
+from _kotlin_ast import function_body, stmt_spans  # noqa: E402
 
 TARGET = "src/android/app/src/main/java/com/rikkaminis/app/ui/chat/ChatPromptAndTools.kt"
 PIN_OBJECT = "src/android/app/src/main/java/com/rikkaminis/app/data/SubagentDispatchPin.kt"
+COMMON_ROOT = "src/android/app/src/main/java/com/rikkaminis/app/"
+PROMPT = COMMON_ROOT + "debug/ChatMutationMethods.kt"
+DISPATCH = COMMON_ROOT + "service/DispatchTasks.kt"
+PARENT_RUN = COMMON_ROOT + "agent/runtime/ChildDispatchPolicy.kt"
+BUDGET = COMMON_ROOT + "agent/runtime/AgentExecutionBudget.kt"
 SIGNATURE = "internal suspend fun ChatViewModel.executeSpawnAgentTool("
 
 DISPATCH_CALL = "ChatMutationMethods.prompt("
 WAIT_ON = '.put("wait", true)'
 WAIT_BOUND = "SubagentSkill.WAIT_TIMEOUT_SECONDS"
 DEADLINE_GATE = "activeRunBudget?.isExpired() == true"
-ATTEMPT_GATE = "DIMENSION_PROVIDER_ATTEMPTS"
+PARENT_RUN_PARAM = '.put("parentRunId", traceObserver.activeRunId)'
 CANCEL_CATCH = "catch (ce: CancellationException)"
 CANCEL_RETHROW = "throw ce"
 GENERIC_CATCH = "catch (t: Throwable)"
@@ -402,10 +409,12 @@ def check_source(src: str) -> list:
     if not 0 <= deadline < call:
         problems.append(("budget-deadline-after-call", 0,
                          "the run deadline must be checked BEFORE the dispatch call"))
-    attempt = body.find(ATTEMPT_GATE)
-    if not 0 <= attempt < call:
-        problems.append(("budget-attempt-after-call", 0,
-                         "one provider attempt must be charged BEFORE the dispatch call"))
+    if not 0 <= body.find(PARENT_RUN_PARAM) < call:
+        problems.append(("budget-parent-run-missing", 0,
+                         "shared admission must receive the original parent run id"))
+    if "consumeProviderAttempt(" in body:
+        problems.append(("budget-double-charge", 0,
+                         "provider-attempt charging belongs to shared atomic admission only"))
 
     cancel = body.find(CANCEL_CATCH)
     generic = body.find(GENERIC_CATCH)
@@ -451,6 +460,100 @@ def check_source(src: str) -> list:
         problems.append(("handwritten-completed-arm", 0,
                          "a hand-written `" + HANDWRITTEN_COMPLETED + "` arm duplicates "
                          "SubagentSkill.resultOf and will drift from its JVM tests"))
+    return problems
+
+
+def _compact(src: str) -> str:
+    return re.sub(r"\s+", "", src)
+
+
+def _statements(src: str):
+    code = analyse(src)[2]["code"]
+    return [_compact(src[a:b]) for a, b in stmt_spans(code)]
+
+
+def _member(src: str, name: str):
+    """Read one real function body using lexer-preserved offsets, never literals.
+
+    These small authority functions deliberately have a pinned decision shape.
+    A dead wrapper, ignored refusal, conditional charge or post-charge reserve
+    must fail closed rather than leave a token-only green gate.
+    """
+    ok, reason, views = analyse(src)
+    if not ok:
+        return None
+    span = function_body(views["code"], name)
+    if span is None:
+        return None
+    start, end, _ = span
+    declaration = views["code"].rfind("fun ", 0, start)
+    return (views["comments"][start:end],
+            views["code"][max(0, declaration - 40):declaration])
+
+
+def check_common_admission(sources: dict) -> list:
+    """D3 across spawn/CLI's common admission, including its actual decisions."""
+    problems = []
+
+    def fail(code, message):
+        problems.append((code, 0, message))
+
+    members, raw_members = {}, {}
+    for path, name in ((PROMPT, "prompt"), (DISPATCH, "begin"),
+                       (PARENT_RUN, "admit"), (BUDGET, "admitChildDispatch")):
+        member = _member(sources.get(path, ""), name)
+        if member is None:
+            fail("common-admission-missing", path + ": cannot inspect " + name)
+        else:
+            members[path] = (_compact(member[0]), _compact(member[1]))
+            raw_members[path] = member[0]
+    if len(members) != 4:
+        return problems
+
+    prompt, _ = members[PROMPT]
+    begin_call = ("DispatchTasks.begin(context,dispatchId,parentId,sessionId,newChild,"
+                  "parentRunId,verifyCaller)?.let{returnrefusal(it)}")
+    begin_at = prompt.find(begin_call)
+    prompt_raw = raw_members[PROMPT]
+    prompt_statements = _statements(prompt_raw)
+    work = [prompt.find(token) for token in
+            ("HeadlessChatRunner.ensureSession(", "HeadlessChatRunner.prompt(")]
+    if ("valnewChild=isNew&&parentId!=null" not in prompt_statements or
+            begin_call not in prompt_statements or begin_at < 0 or
+            any(at < 0 or at < begin_at for at in work)):
+        fail("common-admission-before-work", "prompt must return a refused shared admission "
+             "before creating a session or starting its work")
+
+    begin, annotation = members[DISPATCH]
+    child_at = begin.find("if(newChild)")
+    child_tail = ("if(newChild){returnParentRunDispatches.admit(requireNotNull(task.parentId),"
+                  "parentRunId,verifyCaller){publish(context,listOf(task)+rows.value,sync=true)}}"
+                  "publish(context,listOf(task)+rows.value)returnnull")
+    if (not annotation.endswith("@Synchronized") or child_at < 0 or
+            begin[child_at:] != child_tail or "publish(" in begin[:child_at] or
+            "DispatchIndex.refusal(rows.value,task,capacity,newChild)?.let{returnit}" not in
+            _statements(raw_members[DISPATCH])):
+        fail("common-admission-durable-reserve", "new child must return atomic run admission "
+             "with a synchronous receipt reservation under the dispatch monitor")
+
+    parent, annotation = members[PARENT_RUN]
+    parent_decision = ("valrun=runs[sessionId]?.takeIf{it.id==runId}?:return\"parent_run_unavailable\""
+                       "if(run.isChild)return\"dispatch_nested\""
+                       "if(verifyCaller?.invoke()==false)return\"dispatch_owner_changed\""
+                       "returnrun.budget.admitChildDispatch(reserve)")
+    if not annotation.endswith("@Synchronized") or parent != parent_decision:
+        fail("common-admission-exact-run", "shared admission must verify the exact current run, "
+             "child role and caller before delegating to that run's budget")
+
+    budget, _ = members[BUDGET]
+    budget_decision = ("synchronized(lock){when{"
+                       "isExpiredLocked()->\"parent_deadline_reached\""
+                       "childDispatchStarted->\"parent_run_child_capacity\""
+                       "providerAttemptsUsed>=maxProviderAttempts->\"parent_provider_attempt_limit\""
+                       "else->{reserve()providerAttemptsUsed++childDispatchStarted=truenull}}}")
+    if budget != budget_decision:
+        fail("common-admission-budget-decision", "locked admission must refuse expired, spent "
+             "or exhausted runs; only its live else may reserve then charge exactly once")
     return problems
 
 
@@ -527,10 +630,8 @@ GOOD = '''internal suspend fun ChatViewModel.executeSpawnAgentTool(argsJson: Str
     if (traceObserver.activeRunBudget?.isExpired() == true) {
         return ToolExecutionResult("Error: refused", false)
     }
-    if (!traceObserver.t7ConsumeAndTrace(AgentTraceRecorder.DIMENSION_PROVIDER_ATTEMPTS) { it.consumeProviderAttempt() }) {
-        return ToolExecutionResult("Error: refused", false)
-    }
     val params = JSONObject()
+        .put("parentRunId", traceObserver.activeRunId)
         .put("wait", true)
         .put("waitTimeout", SubagentSkill.WAIT_TIMEOUT_SECONDS)
     SubagentDispatchPin.begin(
@@ -559,6 +660,109 @@ GOOD = '''internal suspend fun ChatViewModel.executeSpawnAgentTool(argsJson: Str
     return SubagentSkill.resultOf("Completed", "x", "s", false)
 }
 '''
+
+# Small, independent companions exercise the same authority bodies as production.
+GOOD_COMMON = {
+    PROMPT: '''suspend fun prompt(context: Context, params: JSONObject): JSONObject {
+        val newChild = isNew && parentId != null
+        DispatchTasks.begin(context, dispatchId, parentId, sessionId, newChild, parentRunId, verifyCaller)?.let { return refusal(it) }
+        HeadlessChatRunner.ensureSession(context)
+        return HeadlessChatRunner.prompt(context)
+    }''',
+    DISPATCH: '''@Synchronized
+    fun begin(context: Context): String? {
+        DispatchIndex.refusal(rows.value, task, capacity, newChild)?.let { return it }
+        if (newChild) {
+            return ParentRunDispatches.admit(requireNotNull(task.parentId), parentRunId, verifyCaller) {
+                publish(context, listOf(task) + rows.value, sync = true)
+            }
+        }
+        publish(context, listOf(task) + rows.value)
+        return null
+    }''',
+    PARENT_RUN: '''@Synchronized
+    fun admit(sessionId: String): String? {
+        val run = runs[sessionId]?.takeIf { it.id == runId } ?: return "parent_run_unavailable"
+        if (run.isChild) return "dispatch_nested"
+        if (verifyCaller?.invoke() == false) return "dispatch_owner_changed"
+        return run.budget.admitChildDispatch(reserve)
+    }''',
+    BUDGET: '''internal fun admitChildDispatch(reserve: () -> Unit): String? = synchronized(lock) {
+        when {
+            isExpiredLocked() -> "parent_deadline_reached"
+            childDispatchStarted -> "parent_run_child_capacity"
+            providerAttemptsUsed >= maxProviderAttempts -> "parent_provider_attempt_limit"
+            else -> {
+                reserve()
+                providerAttemptsUsed++
+                childDispatchStarted = true
+                null
+            }
+        }
+    }''',
+}
+
+# (name, companion path, old text, replacement, expected decision code)
+COMMON_DIRTY = [
+    ("IGNORE_SHARED_REFUSAL", PROMPT, "?.let { return refusal(it) }", "",
+     "common-admission-before-work"),
+    ("ADMIT_AFTER_SESSION_CREATION", PROMPT,
+     "        val newChild = isNew && parentId != null",
+     "        HeadlessChatRunner.ensureSession(context)\n        val newChild = isNew && parentId != null",
+     "common-admission-before-work"),
+    ("DISABLE_NEW_CHILD_PROFILE", PROMPT, "isNew && parentId != null", "false",
+     "common-admission-before-work"),
+    ("DROP_ORIGINAL_RUN", PROMPT, "newChild, parentRunId, verifyCaller", "newChild, null, verifyCaller",
+     "common-admission-before-work"),
+    ("DEAD_SHARED_ADMISSION", PROMPT, "        DispatchTasks.begin(", "        if (false) DispatchTasks.begin(",
+     "common-admission-before-work"),
+    ("LITERAL_ONLY_CHILD_PROFILE", PROMPT, "val newChild = isNew && parentId != null",
+     'val fake = "val newChild = isNew && parentId != null"\n        val newChild = false',
+     "common-admission-before-work"),
+    ("NO_DISPATCH_MONITOR", DISPATCH, "@Synchronized", "",
+     "common-admission-durable-reserve"),
+    ("ASYNC_RESERVATION", DISPATCH, "sync = true", "sync = false",
+     "common-admission-durable-reserve"),
+    ("DEAD_CHILD_RESERVATION", DISPATCH, "if (newChild)", "if (false && newChild)",
+     "common-admission-durable-reserve"),
+    ("IGNORE_RUN_REFUSAL", DISPATCH, "return ParentRunDispatches.admit", "ParentRunDispatches.admit",
+     "common-admission-durable-reserve"),
+    ("LITERAL_ONLY_SESSION_GATE", DISPATCH,
+     "DispatchIndex.refusal(rows.value, task, capacity, newChild)?.let { return it }",
+     'val fake = "DispatchIndex.refusal(rows.value, task, capacity, newChild)?.let { return it }"',
+     "common-admission-durable-reserve"),
+    ("NO_RUN_MONITOR", PARENT_RUN, "@Synchronized", "",
+     "common-admission-exact-run"),
+    ("BORROW_CURRENT_RUN", PARENT_RUN, "?.takeIf { it.id == runId }", "",
+     "common-admission-exact-run"),
+    ("DEAD_NESTED_GATE", PARENT_RUN, "if (run.isChild)", "if (false && run.isChild)",
+     "common-admission-exact-run"),
+    ("NO_CALLER_RECHECK", PARENT_RUN,
+     '        if (verifyCaller?.invoke() == false) return "dispatch_owner_changed"\n', "",
+     "common-admission-exact-run"),
+    ("IGNORE_BUDGET_REFUSAL", PARENT_RUN, "return run.budget.admitChildDispatch(reserve)",
+     "run.budget.admitChildDispatch(reserve)\n        return null", "common-admission-exact-run"),
+    ("NO_BUDGET_LOCK", BUDGET, "synchronized(lock)", "run",
+     "common-admission-budget-decision"),
+    ("DEAD_BUDGET_DEADLINE", BUDGET, "isExpiredLocked() ->", "false && isExpiredLocked() ->",
+     "common-admission-budget-decision"),
+    ("NO_ONCE_RUN_GATE", BUDGET, '            childDispatchStarted -> "parent_run_child_capacity"\n', "",
+     "common-admission-budget-decision"),
+    ("NO_PROVIDER_CAP", BUDGET, "providerAttemptsUsed >= maxProviderAttempts", "false",
+     "common-admission-budget-decision"),
+    ("NO_PROVIDER_CHARGE", BUDGET, "                providerAttemptsUsed++\n", "",
+     "common-admission-budget-decision"),
+    ("DEAD_PROVIDER_CHARGE", BUDGET, "providerAttemptsUsed++", "if (false) providerAttemptsUsed++",
+     "common-admission-budget-decision"),
+    ("CHARGE_BEFORE_RESERVE", BUDGET, "reserve()\n                providerAttemptsUsed++",
+     "providerAttemptsUsed++\n                reserve()", "common-admission-budget-decision"),
+    ("CHARGE_TWICE", BUDGET, "providerAttemptsUsed++", "providerAttemptsUsed++\n                providerAttemptsUsed++",
+     "common-admission-budget-decision"),
+    ("NO_ONCE_RUN_COMMIT", BUDGET, "childDispatchStarted = true", "childDispatchStarted = false",
+     "common-admission-budget-decision"),
+    ("COMMENT_ONLY_CHARGE", BUDGET, "providerAttemptsUsed++", "/* providerAttemptsUsed++ */",
+     "common-admission-budget-decision"),
+]
 
 GOOD_PIN = '''object SubagentDispatchPin {
 
@@ -744,6 +948,10 @@ def selftest() -> int:
     if problems:
         ok = False
         print("SELFTEST FAIL: GOOD call-site fixture is red: %r" % (problems,))
+    common_problems = check_common_admission(GOOD_COMMON)
+    if common_problems:
+        ok = False
+        print("SELFTEST FAIL: GOOD shared-admission fixture is red: %r" % (common_problems,))
     pin_problems = check_pin_object(GOOD_PIN)
     if pin_problems:
         ok = False
@@ -767,6 +975,37 @@ def selftest() -> int:
             print("SELFTEST FAIL: GOOD pin-object fixture %r is red: %r"
                   % (label, pin_problems))
     arms = 0
+    for name, path, old, replacement, expect in COMMON_DIRTY:
+        sources = dict(GOOD_COMMON)
+        sources[path] = sources[path].replace(old, replacement, 1)
+        arms += 1
+        if sources == GOOD_COMMON:
+            ok = False
+            print("SELFTEST FAIL: %s companion fixture is a no-op" % name)
+            continue
+        codes = [p[0] for p in check_common_admission(sources)]
+        if expect not in codes:
+            ok = False
+            print("SELFTEST FAIL: %s went red as %r, expected %s" % (name, codes, expect))
+        else:
+            print("SELFTEST arm %-26s red: %s" % (name, expect))
+    # Missing companions and a local extra charge must not pass via the other path.
+    for name, source, expect in (
+        ("NO_PARENT_RUN", GOOD.replace(PARENT_RUN_PARAM, ""), "budget-parent-run-missing"),
+        ("DOUBLE_LOCAL_CHARGE", GOOD.replace("    val params = JSONObject()",
+         "    budget.consumeProviderAttempt()\n    val params = JSONObject()"), "budget-double-charge"),
+    ):
+        arms += 1
+        if expect not in [p[0] for p in check_source(source)]:
+            ok = False
+            print("SELFTEST FAIL: %s call-site fixture is green" % name)
+    for path in GOOD_COMMON:
+        arms += 1
+        missing = dict(GOOD_COMMON)
+        del missing[path]
+        if not check_common_admission(missing):
+            ok = False
+            print("SELFTEST FAIL: missing companion %s is green" % path)
     for name in sorted(DIRTY):
         src, expect, which = DIRTY[name]
         problems = check_source(src) if which == "call" else check_pin_object(src)
@@ -795,13 +1034,17 @@ def main() -> int:
         print("FAIL: %s not found" % target)
         return 1
     problems = check_source(target.read_text(encoding="utf-8"))
+    problems += check_common_admission({
+        path: (root / path).read_text(encoding="utf-8")
+        for path in GOOD_COMMON if (root / path).exists()
+    })
     pin_target = root / PIN_OBJECT
     if pin_target.exists():
         problems += check_pin_object(pin_target.read_text(encoding="utf-8"))
     else:
         problems.append(("pin-window-missing", 0, "%s not found" % PIN_OBJECT))
     if not problems:
-        print("OK: sub-agent dispatch wiring holds (5 call-site contracts + 8 pin-window decisions)")
+        print("OK: sub-agent dispatch wiring holds (call site + shared atomic admission + pin-window decisions)")
         return 0
     for code, line, message in problems:
         print("FAIL [%s]: %s" % (code, message))

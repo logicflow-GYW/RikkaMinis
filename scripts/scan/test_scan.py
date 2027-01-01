@@ -2820,9 +2820,10 @@ def test_gate_body_external_fixtures():
     """
     print("━━━ gate-body external fixture pairs (F-04) ━━━")
 
-    # ── subagent_dispatch_check: call site + pin window object ──
+    # ── subagent_dispatch_check: call site + shared admission + pin window ──
     mod = _gate_module("subagent_dispatch_check")
     clean_files = {mod.TARGET: mod.GOOD, mod.PIN_OBJECT: mod.GOOD_PIN}
+    clean_files.update(mod.GOOD_COMMON)
     root = make_tree(clean_files)
     rc, out = run_scanner("subagent_dispatch_check.py", root)
     check("subagent_dispatch_check external clean tree green", rc == 0, out[-280:])
@@ -2844,6 +2845,25 @@ def test_gate_body_external_fixtures():
     root = make_tree(dirty_call)
     rc, out = run_scanner("subagent_dispatch_check.py", root)
     check("subagent_dispatch_check external dispatch-call tree red", rc == 1, out[-280:])
+    shutil.rmtree(root)
+
+    # Charging moved out of the tool into common spawn/CLI admission. The
+    # production entry point must inspect that authority, not just its selftest.
+    dirty_admission = dict(clean_files)
+    dirty_admission[mod.BUDGET] = mod.GOOD_COMMON[mod.BUDGET].replace(
+        "providerAttemptsUsed++", "if (false) providerAttemptsUsed++", 1)
+    root = make_tree(dirty_admission)
+    rc, out = run_scanner("subagent_dispatch_check.py", root)
+    check("subagent_dispatch_check external dead-charge tree red",
+          rc == 1 and "common-admission-budget-decision" in out, out[-280:])
+    shutil.rmtree(root)
+
+    missing_admission = dict(clean_files)
+    del missing_admission[mod.BUDGET]
+    root = make_tree(missing_admission)
+    rc, out = run_scanner("subagent_dispatch_check.py", root)
+    check("subagent_dispatch_check external missing-admission tree red",
+          rc == 1 and "common-admission-missing" in out, out[-280:])
     shutil.rmtree(root)
 
     # ── skill_frontmatter_roundtrip_check: the Failure branch drop-through ──
