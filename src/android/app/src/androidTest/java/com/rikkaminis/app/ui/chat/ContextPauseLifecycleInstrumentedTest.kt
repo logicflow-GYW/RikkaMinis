@@ -61,9 +61,9 @@ import java.util.concurrent.CopyOnWriteArrayList
 /**
  * Real VM send / resume / queue / reload entries with generated Room DAOs.
  * Oversized fixtures use a provider tripwire and reject Android service dispatch.
- * The successful Resume fixture substitutes only Context.startService: a local
+ * The successful Resume and rerun fixtures substitute only Context.startService: a local
  * mailbox responder writes production JSONL frames instead of starting a worker.
- * The real gateway, stream reader, engine, VM and Room paths remain in that test.
+ * The real gateway, stream reader, engine, VM and Room paths remain in those tests.
  * Run on a test installation; no remote model, real tool or installed-user DB is used.
  */
 @RunWith(AndroidJUnit4::class)
@@ -539,12 +539,37 @@ class ContextPauseLifecycleInstrumentedTest {
     }
 
     @Test fun larger_window_resume_dispatches_saved_round_then_drains_queue_once_through_real_gateway() = runBlocking {
+        checkQueueAfterPause(PauseAction.RESUME)
+    }
+
+    @Test fun retry_of_paused_message_drains_queue_once_after_text_only_completion() = runBlocking {
+        checkQueueAfterPause(PauseAction.RETRY_MESSAGE)
+    }
+
+    @Test fun rerun_from_tool_block_drains_queue_once_after_text_only_completion() = runBlocking {
+        checkQueueAfterPause(PauseAction.RERUN_TOOL)
+    }
+
+    private enum class PauseAction { RESUME, RETRY_MESSAGE, RERUN_TOOL }
+
+    private suspend fun checkQueueAfterPause(action: PauseAction) {
         val sid = repository.createSession(modelId = model.model.id, title = "Resume integration fixture").id
+        // Rewind to a real, persisted tool boundary. The selected call and
+        // everything after it must disappear; no actual tool should run.
+        val toolPrompt = if (action == PauseAction.RERUN_TOOL) {
+            val user = repository.appendMessage(sid, "user", """[{"type":"text","value":"Keep the original saved task"}]""")
+            repository.appendMessage(sid, "assistant",
+                """[{"type":"toolUse","value":{"toolUseId":"cut","name":"read","input":"{}"}}]""")
+            repository.appendMessage(sid, "user",
+                """[{"type":"toolResult","value":{"toolUseId":"cut","name":"read","output":"done","success":true}}]""")
+            user
+        } else null
         val vm = createVm(sid)
-        withContext(Dispatchers.Main) { vm.sendMessage("Keep the original saved task") }
+        val prompt = if (toolPrompt != null) "Rewind past this turn" else "Keep the original saved task"
+        withContext(Dispatchers.Main) { vm.sendMessage(prompt) }
         awaitPaused(vm)
         val pause = requireNotNull(vm.contextPause.value)
-        val originalUserId = repository.loadMessages(sid).single { it.role == "user" }.id
+        val originalUserId = toolPrompt?.id ?: repository.loadMessages(sid).single { it.role == "user" }.id
         withContext(Dispatchers.Main) { vm.sendMessage("Run this queued task second") }
         withTimeout(10_000) { while (repository.execution!!.queued(sid).isEmpty()) delay(10) }
         val queuedId = vm.promptQueue.value.single().id
@@ -574,7 +599,16 @@ class ContextPauseLifecycleInstrumentedTest {
         assertFalse(vm.isStreaming.value)
         assertEquals(pause, vm.contextPause.value)
         assertTrue(workerRequests.isEmpty())
-        withContext(Dispatchers.Main) { vm.resume() }
+        withContext(Dispatchers.Main) {
+            when (action) {
+                PauseAction.RESUME -> vm.resume()
+                PauseAction.RETRY_MESSAGE -> vm.retryFromMessage(originalUserId)
+                PauseAction.RERUN_TOOL -> {
+                    val bubbleId = requireNotNull(vm.assistantMessageIdForToolBlock("cut"))
+                    assertTrue(vm.rerunFromToolBlock(bubbleId, "cut"))
+                }
+            }
+        }
         withTimeout(15_000) { vm.isStreaming.first { !it } }
 
         assertEquals(null, vm.error.value)
@@ -584,6 +618,7 @@ class ContextPauseLifecycleInstrumentedTest {
         assertFalse(SessionActivityTracker.isActive(sid))
         assertFalse(sid in SessionConcurrencyManager.runningSessions.value)
         assertTrue(vm.promptQueue.value.isEmpty())
+        assertFalse(vm.messages.value.any { it.isQueued })
         assertTrue(repository.execution!!.queued(sid).isEmpty())
         assertEquals(0, model.calls) // The in-process LLMProvider tripwire was never used.
         assertEquals(2, workerRequests.size)
@@ -592,7 +627,9 @@ class ContextPauseLifecycleInstrumentedTest {
         assertEquals(2, rows.count { it.role == "assistant" })
         assertEquals(2L, repository.execution!!.stats(sid).recordedRounds)
         val dispatches = repository.execution!!.exportDispatches(sid, 10)
-        assertEquals(1, dispatches.count { it.logicalRoundId == pause.logicalRoundId })
+        // Only Resume continues the saved round. Rewrites abandon it.
+        val resumedRounds = dispatches.count { it.logicalRoundId == pause.logicalRoundId }
+        assertEquals(if (action == PauseAction.RESUME) 1 else 0, resumedRounds)
         assertEquals(2, dispatches.map { it.logicalRoundId }.distinct().size)
         val firstRequestUsers = workerRequests.first().getJSONArray("messages").let { messages ->
             (0 until messages.length()).map { messages.getJSONObject(it) }.filter { it.getString("role") == "user" }

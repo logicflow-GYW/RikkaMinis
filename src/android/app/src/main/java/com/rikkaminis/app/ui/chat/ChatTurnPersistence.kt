@@ -422,9 +422,9 @@ internal fun launchTurnStream(
 
 /**
  * [T-android-rerun-from-tool-block-position] Shared streaming tail used by
- * both [retryFromMessage] and [rerunFromToolBlock]: refresh the OAuth
- * token if needed, build the (OAuth-prefixed) system prompt, and launch
- * the agent-loop stream job. Callers must have already (a) claimed
+ * [retryFromMessage], [rerunFromToolBlock] and [switchModelAndRerun]. Explicit
+ * retries drain remaining queued prompts on success; switching models only
+ * restarts the current turn. Callers must have already (a) claimed
  * `_isStreaming = true` synchronously, (b) truncated UI + DB to the desired
  * re-entry point, and (c) rebuilt [agentHistory]. Returns true once the
  * stream job is launched (the caller's outer `finally` resets
@@ -435,6 +435,7 @@ internal suspend fun ChatViewModel.runRerunStreamTail(
     label: String,
     sendEpoch: Long,
     claimToken: Any,
+    drainOnCompletion: Boolean = true,
 ): Boolean {
     var provider = initialProvider
 
@@ -512,7 +513,23 @@ internal suspend fun ChatViewModel.runRerunStreamTail(
                     fallbackStrategy = activeFallbackStrategy,
                 )
                 when (loopResult) {
-                    AgentLoopRunResult.Completed -> AppLogger.info(ChatViewModel.TAG_STREAM, "$label runAgentLoop RETURN completed")
+                    AgentLoopRunResult.Completed -> {
+                        AppLogger.info(ChatViewModel.TAG_STREAM, "$label runAgentLoop RETURN completed")
+                        // Stop or a new turn may have won while the loop was running.
+                        // Check under the claim monitor, but never hold it over drain I/O.
+                        val job = coroutineContext[Job]
+                        val mayDrain = drainOnCompletion && synchronized(_isStreaming) {
+                            streamJob === job && streamClaimStillOwned(
+                                claimIsActive = job?.isActive == true,
+                                streaming = _isStreaming.value,
+                                sendEpoch = sendEpoch,
+                                claimEpoch = streamingClaimEpoch,
+                                callerToken = claimToken,
+                                currentToken = streamingClaimToken,
+                            )
+                        }
+                        if (mayDrain) drainQueuedPrompts(launchedProvider, systemPrompt, activeFallbackStrategy)
+                    }
                     AgentLoopRunResult.Failed -> AppLogger.info(ChatViewModel.TAG_STREAM, "$label runAgentLoop RETURN failed")
                     is AgentLoopRunResult.ContextPaused -> AppLogger.info(ChatViewModel.TAG_STREAM, "$label runAgentLoop RETURN context-paused")
                 }
