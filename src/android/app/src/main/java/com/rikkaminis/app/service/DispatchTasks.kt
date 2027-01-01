@@ -37,6 +37,10 @@ internal data class DispatchTask(
     val holdsPause: Boolean get() = !userMessageId.isNullOrBlank() && !runId.isNullOrBlank() &&
         (status == "Paused" || (status == "Unknown" && resumeFromRunId == runId))
 
+    /** Retained recovery evidence consumes capacity even after parent detach. */
+    val protectsMetadata: Boolean get() = outstanding || blocksChildAdmission ||
+        (childProfile && needsAttention) || holdsPause
+
     fun json(): JSONObject = JSONObject()
         .put("dispatch_id", id)
         .put("parent_session_id", parentId ?: JSONObject.NULL)
@@ -110,7 +114,7 @@ internal object DispatchIndex {
         rows.any { it.sessionId == row.sessionId && it.outstanding } -> "session_busy"
         rows.count { it.outstanding } >= capacity -> "dispatch_capacity"
         newChild && rows.any { it.parentId == row.parentId && it.blocksChildAdmission } -> "parent_child_capacity"
-        row.parentId != null && rows.count { it.outstanding || it.blocksChildAdmission || (it.childProfile && it.needsAttention) } >= capacity -> "dispatch_metadata_capacity"
+        rows.count { it.protectsMetadata } >= capacity -> "dispatch_metadata_capacity"
         else -> null
     }
 
@@ -229,6 +233,17 @@ internal object DispatchTasks {
         if (old.status !in setOf("Paused", "Unknown")) return
         if (expected != null && (old.id != expected.id || old.generation != expected.generation)) return
         val next = old.copy(status = "Cancelled", updatedAt = System.currentTimeMillis(), resumeFromRunId = null)
+        publish(context, listOf(next) + (rows.value - old), sync = true)
+    }
+
+    /** Failure to confirm a stop is unresolved; never release its admission gate. */
+    @Synchronized
+    fun markStopUnknown(context: Context, sid: String, pausedRun: String, expected: DispatchTask? = null) {
+        load(context)
+        val old = rows.value.singleOrNull { it.sessionId == sid && it.runId == pausedRun } ?: return
+        if (old.status !in setOf("Paused", "Unknown")) return
+        if (expected != null && (old.id != expected.id || old.generation != expected.generation)) return
+        val next = old.copy(status = "Unknown", updatedAt = System.currentTimeMillis(), resumeFromRunId = pausedRun)
         publish(context, listOf(next) + (rows.value - old), sync = true)
     }
 

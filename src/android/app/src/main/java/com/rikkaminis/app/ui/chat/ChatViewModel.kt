@@ -4886,21 +4886,52 @@ class ChatViewModel(
             _canResume.value = false
         }
         val stoppedContexts = listOfNotNull(pausedAtStop, preparingAtStop).distinct()
+        val receiptsAtStop = stoppedContexts.associateWith { owned ->
+            DispatchTasks.tasks.value.singleOrNull {
+                it.sessionId == owned.sessionId && it.runId == owned.runId &&
+                    it.status in setOf("Paused", "Unknown")
+            }
+        }
         if (stoppedContexts.isNotEmpty()) {
             // One acknowledgement covers every durable context owned at Stop.
             // The job-completion callback independently proves the live run ended.
             viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
                 withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
-                    val execution = chatRepository.execution
-                    val removed = stoppedContexts.map { owned ->
-                        val cleared = execution?.clearPauseIfOwned(owned.sessionId, owned.runId, owned.logicalRoundId) == true
-                        val absent = execution != null && execution.pause(owned.sessionId) == null
-                        discardContextWorkingHistory(owned)
-                        owned to (cleared || absent)
-                    }
-                    if (removed.all { it.second }) {
-                        removed.forEach { (owned, _) -> DispatchTasks.cancelPaused(context, owned.sessionId, owned.runId) }
-                        dispatchAtStop?.acknowledgeStop()
+                    var acknowledged = false
+                    try {
+                        val execution = chatRepository.execution
+                        val cleared = clearStoppedContexts(stoppedContexts,
+                            clearOwned = { owned ->
+                                execution != null && (
+                                    execution.clearPauseIfOwned(owned.sessionId, owned.runId, owned.logicalRoundId) ||
+                                        execution.pause(owned.sessionId) == null)
+                            },
+                            discardHistory = { discardContextWorkingHistory(it) },
+                        )
+                        if (cleared) {
+                            stoppedContexts.forEach { owned ->
+                                receiptsAtStop[owned]?.let { expected ->
+                                    DispatchTasks.cancelPaused(context, owned.sessionId, owned.runId, expected)
+                                }
+                            }
+                            acknowledged = true
+                            dispatchAtStop?.acknowledgeStop()
+                        }
+                    } catch (_: Exception) {
+                        // Receipt persistence can fail as well as the Room clear.
+                        // The finally below still releases a live wait as Unknown.
+                    } finally {
+                        if (!acknowledged) {
+                            runCatching { dispatchAtStop?.failStopAcknowledgement() }
+                            stoppedContexts.forEach { owned ->
+                                receiptsAtStop[owned]?.let { expected ->
+                                    runCatching {
+                                        DispatchTasks.markStopUnknown(context, owned.sessionId, owned.runId, expected)
+                                    }
+                                }
+                            }
+                            AppLogger.error(TAG_STREAM, "Stop could not confirm durable context removal; task remains unknown")
+                        }
                     }
                 }
             }

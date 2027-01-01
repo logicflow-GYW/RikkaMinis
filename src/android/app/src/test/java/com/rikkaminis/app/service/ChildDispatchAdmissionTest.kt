@@ -46,4 +46,29 @@ class ChildDispatchAdmissionTest {
         assertNull(DispatchIndex.refusal(listOf(running), child("ordinary"), 10, false))
         assertEquals("dispatch_nested", DispatchIndex.refusal(listOf(running), child("nested", running.sessionId), 10, false))
     }
+
+    @Test fun detachedUnresolvedChildrenRetainEvidenceAndConsumeMetadataCapacity() {
+        for (status in listOf("Paused", "Unknown")) {
+            val detached = child("detached").copy(parentId = null, status = status)
+            val restarted = DispatchIndex.restored(JSONArray().put(detached.storageJson()).toString())
+            val history = List(DispatchIndex.HISTORY + 1) { child("done-$it").settle("Error", 2) }
+            val kept = DispatchIndex.trim(history + restarted)
+            assertTrue(kept.contains(restarted.single()))
+            assertTrue(restarted.single().protectsMetadata)
+            assertFalse(restarted.single().blocksChildAdmission)
+            assertTrue(DispatchIndex.isActiveChild(kept, detached.sessionId))
+            assertEquals("dispatch_metadata_capacity", DispatchIndex.refusal(kept, child("next", "other"), 1, true))
+        }
+    }
+
+    @Test fun parentlessResumablePauseAlsoCountsBeforeCreatingMoreMetadata() {
+        val pause = child("ordinary").copy(parentId = null, childProfile = false)
+            .settle("Paused", 2, "user", "run")
+        assertTrue(pause.holdsPause)
+        assertTrue(pause.protectsMetadata)
+        assertEquals("dispatch_metadata_capacity", DispatchIndex.refusal(listOf(pause), child("new"), 1, true))
+        val ordinary = DispatchTask("new-ordinary", null, "ordinary-session", "Running", 3)
+        assertEquals("dispatch_metadata_capacity", DispatchIndex.refusal(listOf(pause), ordinary, 1, false))
+        assertNull(DispatchIndex.refusal(listOf(pause), ordinary, 2, false))
+    }
 }

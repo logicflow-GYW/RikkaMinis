@@ -29,6 +29,25 @@ internal fun backgroundBusyReason(
     else -> null
 }
 
+/** Called by non-cancellable Stop cleanup; unconfirmed recovery files stay intact. */
+internal suspend fun <T> clearStoppedContexts(
+    contexts: List<T>,
+    clearOwned: suspend (T) -> Boolean,
+    discardHistory: suspend (T) -> Unit,
+): Boolean {
+    var clearedAll = true
+    for (owned in contexts) {
+        try {
+            if (clearOwned(owned)) discardHistory(owned) else clearedAll = false
+        } catch (_: Exception) {
+            // Continue stopping the other captured contexts, but never turn a
+            // failed durable acknowledgement into a successful cancellation.
+            clearedAll = false
+        }
+    }
+    return clearedAll
+}
+
 /**
  * Identity of one admitted headless prompt. The context follows its stream coroutine,
  * never the VM or session, so a late callback from a previous job cannot settle this one.
@@ -46,15 +65,25 @@ internal class BackgroundDispatch(
     private val terminal = CompletableDeferred<String>()
     private var needsStopAcknowledgement = false
     private var stopAcknowledged = false
-    private var deferredCancellation = false
+    private var stopAcknowledgementFailed = false
+    private var attachedJobFinished = false
 
     @Synchronized
     fun requireStopAcknowledgement() { needsStopAcknowledgement = true }
 
     @Synchronized
     fun acknowledgeStop() {
+        if (stopAcknowledgementFailed) return
         stopAcknowledged = true
-        if (deferredCancellation) finish("Cancelled")
+        if (attachedJobFinished) settle("Cancelled")
+    }
+
+    /** Unknown is visible and keeps admission gated; it is never a stop proof. */
+    @Synchronized
+    fun failStopAcknowledgement() {
+        if (stopAcknowledged) return
+        stopAcknowledgementFailed = true
+        settle("Unknown")
     }
     @Volatile var userMessageId: String? = null
         private set
@@ -115,16 +144,24 @@ internal class BackgroundDispatch(
                 userMessageId != null && assistantMessageId != null -> "Completed"
                 else -> "Error"
             }
-            finish(status)
+            synchronized(this) {
+                attachedJobFinished = true
+                finish(status)
+            }
         }
     }
 
     @Synchronized
     fun finish(status: String) {
-        if (status == "Cancelled" && needsStopAcknowledgement && !stopAcknowledged) {
-            deferredCancellation = true
+        if (needsStopAcknowledgement) {
+            if (stopAcknowledgementFailed) settle("Unknown")
+            else if (stopAcknowledged && attachedJobFinished) settle("Cancelled")
             return
         }
+        settle(status)
+    }
+
+    private fun settle(status: String) {
         if (terminal.complete(status)) onFinish(status)
     }
 
