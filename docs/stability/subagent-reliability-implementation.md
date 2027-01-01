@@ -148,3 +148,21 @@ APK内另验完整10库（9个staging库与1个既有Termux AAR库）/rootfs/deb
 恢复时统一以 `parentId != null || childProfile` 决定 child 身份和 ceiling；因此旧格式未存 `child_profile` 但仍有 parent 的 Paused / Unknown receipt，在精确 pause resume 后仍有 child limits 和 deadline。新格式中 parent 脱钩但 profile 保留的 receipt 也继续受限；没有修改序列化迁移或删除语义。
 
 新增真实 `ChildTaskEntry` → `TaskManagerSheet` 聚焦测试，以及 Stop 确认期间 receipt generation 更换 / 原 receipt 终结后 replacement 运行的测试；确认 identity 未变确实会 cancel 的正控同时保留。设备执行状态和实际 JVM / instrumentation 编译结果以外部 `/root/workspace/rikka-ui-acceptance-checks/REPORT.md` 为准，不以源码存在冒充设备验证。
+
+
+### 复审冻结验证结果
+
+实测修复代码：`be1df48e5102a231b1bdfec4a449b29e7c74609d`；后续最终提交仅补本文档，代码与已测输入一致。
+独立分支 `test/reliability-ui-acceptance-20270102`，相对基线 `a55dd30355e64dc49a3fe78c9a648ce8e3509f58` 交付目标范围 binary patch。
+
+| 检查 | 本次结果 / 证据 |
+| --- | --- |
+| 定向 release JVM | exit 0；40 类、244 tests、0 failures/errors/skipped；1091.69 秒；`focused-1798824947.log` |
+| 11 个精确回归 | 既有会话 child 准入 7 例、旧 receipt / 显式 profile 恢复工厂 2 例、真实 engine caps / deadline 2 例均执行且通过，无 skip；`verification.json` 逐名核对 |
+| `:app:compileDebugAndroidTestKotlin` | exit 0；402.06 秒；`instrumentation-1798826039.log`；仅编译，未在设备执行 |
+
+沿用已启动的外部 runner，未重复 build；`results.jsonl` 留存完整命令、UTC、耗时、退出码、起止 HEAD / tracked patch hash / worktree status，均已核输入冻结。
+完整命令与新 XML 位于 `/root/workspace/rikka-ui-acceptance-checks/REPORT.md` 及 `verification.json`；最终交付包的 `manifest.json` 记录 final SHA、目标文件清单、patch 应用树和 SHA256。
+本轮未重跑全量 JVM、scan / scanner fixtures、Lint、native、R8 或 APK；旧 CI #3808 仅覆盖基线，不能作为本修复通过云端验收的证据。
+`adb devices -l` 无设备；新增 pill→真实 manager 聚焦及 Stop dialog generation / terminal race 仅完成编译，设备 UI、Toast 和真实 shell owner 路径仍待实测。未安装、push、dispatch、merge 或发布。
+目标已跟踪文件范围保持干净；依 DSH a7 保留无关未跟踪配置原样，不纳入提交、patch 或证据包。
