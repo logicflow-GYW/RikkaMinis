@@ -146,7 +146,10 @@ internal object ChatMutationMethods {
         if (parentId != null && !com.rikkaminis.app.data.SubagentPrefs.isEnabled(context)) return refusal("subagent_disabled")
         DispatchTasks.begin(context, dispatchId, parentId, sessionId, newChild, parentRunId, verifyCaller)?.let { return refusal(it) }
         val dispatch = BackgroundDispatch(dispatchId, isChild = parentId != null,
-            childCeiling = ChildDispatchPolicy.ceiling.takeIf { newChild }) { status ->
+            childCeiling = ChildDispatchPolicy.ceiling.takeIf { newChild },
+            onEnterRun = { actualRun ->
+                DispatchTasks.bindEnteredRun(context, id, sessionId, requireNotNull(userMessageId), actualRun, generation)
+            }) { status ->
             DispatchTasks.finish(app, dispatchId, status, userMessageId, runId, assistantMessageId)
         }
         try {

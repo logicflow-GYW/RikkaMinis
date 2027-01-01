@@ -4886,7 +4886,7 @@ class ChatViewModel(
             val stoppedContexts = listOfNotNull(pausedAtStop, preparingAtStop).distinct()
             val receiptsAtStop = stoppedContexts.associateWith { owned ->
                 DispatchTasks.tasks.value.singleOrNull {
-                    it.sessionId == owned.sessionId && it.runId == owned.runId &&
+                    it.matchesPause(owned.sessionId, owned.runId) &&
                         it.status in setOf("Paused", "Unknown")
                 }
             }
@@ -5062,16 +5062,27 @@ class ChatViewModel(
         }
         var claimToken: Any = Any()
         var sendEpoch = -1L
-        if (!claimStreamingSlot(_isStreaming) {
-                // The stream claim and the receipt transition belong to one winner.
-                contextPauseAtResume?.takeIf { it.sessionId == activeSessionId }?.let { pause ->
-                    DispatchTasks.resume(context, pause.sessionId, pause.runId)?.let { receipt ->
-                        claimToken = BackgroundDispatch(receipt.id, generation = receipt.generation,
-                            isChild = receipt.parentId != null || receipt.childProfile,
-                            childCeiling = com.rikkaminis.app.agent.runtime.ChildDispatchPolicy.ceiling.takeIf { receipt.childProfile }) { status ->
-                            DispatchTasks.finish(context, id, status, userMessageId, runId, assistantMessageId, receipt.generation)
-                        }.apply { persistedUser(requireNotNull(receipt.userMessageId)) }
-                    }
+        val claimed = synchronized(_isStreaming) {
+            if (_isStreaming.value) return@synchronized false
+            // Match both bounded recovery keys before claiming. A protected child
+            // with an unmatched legacy pause must never become an ordinary run.
+            val pause = contextPauseAtResume?.takeIf { it.sessionId == activeSessionId }
+            val receipt = pause?.let { pause -> DispatchTasks.resume(context, pause.sessionId, pause.runId) }
+            if (receipt == null && DispatchTasks.hasUnresolvedChild(context, activeSessionId)) {
+                _error.value = context.getString(R.string.child_task_unknown)
+                return@synchronized false
+            }
+            claimStreamingSlot(_isStreaming) {
+                if (receipt != null) {
+                    claimToken = BackgroundDispatch(receipt.id, generation = receipt.generation,
+                        isChild = receipt.parentId != null || receipt.childProfile,
+                        childCeiling = com.rikkaminis.app.agent.runtime.ChildDispatchPolicy.ceiling.takeIf { receipt.childProfile },
+                        onEnterRun = { actualRun ->
+                            DispatchTasks.bindEnteredRun(context, id, receipt.sessionId,
+                                requireNotNull(userMessageId), actualRun, generation)
+                        }) { status ->
+                        DispatchTasks.finish(context, id, status, userMessageId, runId, assistantMessageId, receipt.generation)
+                    }.apply { persistedUser(requireNotNull(receipt.userMessageId)) }
                 }
                 streamingClaimToken = claimToken
                 streamEpoch++
@@ -5079,7 +5090,8 @@ class ChatViewModel(
                 sendEpoch = streamingClaimEpoch
                 _isStreaming.value = true
             }
-        ) return
+        }
+        if (!claimed) return
         val background = claimToken as? BackgroundDispatch
         pausedResumeClaimToken = claimToken.takeIf { contextPauseAtResume != null }
         rateResumeClaimToken = claimToken.takeIf { contextPauseAtResume?.reason?.isRatePause() == true }

@@ -38,7 +38,7 @@ internal fun taskGroups(
     val rows = receipts.filter { it.sessionId in sessions }.map { task ->
         val sid = task.sessionId
         val pause = bySession[sid]?.takeIf {
-            it.runId == task.runId && sid !in live && task.status in setOf("Paused", "Unknown")
+            task.matchesPause(sid, it.runId) && sid !in live && task.status in setOf("Paused", "Unknown")
         }
         val state = when {
             task.outstanding && sid in waiting -> TaskFilter.Queued
@@ -75,7 +75,7 @@ internal fun TaskRow.matchesCurrentReceipt(receipts: List<DispatchTask>): Boolea
     return receipts.any {
         it.id == expected.id && it.sessionId == sessionId && it.generation == expected.generation &&
             (it.outstanding || it.status in setOf("Paused", "Unknown")) &&
-            (pause == null || it.runId == pause.runId)
+            (pause == null || it.matchesPause(sessionId, pause.runId))
     }
 }
 

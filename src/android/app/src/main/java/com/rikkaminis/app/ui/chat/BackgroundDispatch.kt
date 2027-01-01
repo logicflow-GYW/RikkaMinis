@@ -63,6 +63,7 @@ internal class BackgroundDispatch(
     val generation: Long = 0,
     val isChild: Boolean = false,
     private val childCeiling: AgentRunBudgetCeilings.Ceiling? = null,
+    private val onEnterRun: (BackgroundDispatch.(String) -> Unit)? = null,
     private val onFinish: BackgroundDispatch.(String) -> Unit,
 ) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<BackgroundDispatch>
@@ -116,8 +117,19 @@ internal class BackgroundDispatch(
         userMessageId = messageId
     }
 
+    @Synchronized
     fun enterRun(id: String) {
-        if (runId == null) runId = id
+        if (runId != null) return
+        if (terminal.isCompleted) throw CancellationException("Dispatch already settled")
+        try {
+            onEnterRun?.invoke(this, id)
+        } catch (failure: Exception) {
+            // The old durable pause still owns recovery. Do not let outer Error
+            // finalization release its gate after a failed synchronous bind.
+            settle("Unknown")
+            throw failure
+        }
+        runId = id
     }
 
     fun answered(run: String, answerId: String?) {

@@ -35,7 +35,7 @@ internal data class DispatchTask(
     // eligible for the same retention as a pause, without declaring it live.
     // resumed() still requires the exact Room session and run at claim time.
     val holdsPause: Boolean get() = !userMessageId.isNullOrBlank() && !runId.isNullOrBlank() &&
-        (status == "Paused" || (status == "Unknown" && resumeFromRunId == runId))
+        (status == "Paused" || (status == "Unknown" && !resumeFromRunId.isNullOrBlank()))
 
     /** Retained recovery evidence consumes capacity even after parent detach. */
     val protectsMetadata: Boolean get() = outstanding || blocksChildAdmission ||
@@ -68,10 +68,23 @@ internal data class DispatchTask(
         return copy(userMessageId = userId, resumeFromRunId = pendingRun)
     }
 
-    /** Only the exact saved pause may reopen a receipt. No prompt is resent. */
+    /** Commit the new engine identity without discarding the still-durable previous pause. */
+    fun withEnteredRun(dispatchId: String, sid: String, userId: String, actualRun: String,
+        expectedGeneration: Long): DispatchTask? {
+        if (id != dispatchId || sessionId != sid || generation != expectedGeneration ||
+            !outstanding || runId != null || userMessageId != userId || userId.isBlank() ||
+            actualRun.isBlank() || resumeFromRunId.isNullOrBlank() || actualRun == resumeFromRunId) return null
+        return copy(runId = actualRun)
+    }
+
+    /** Unknown may straddle the two exact keys of one cross-store pause transition. */
+    fun matchesPause(sid: String, pausedRun: String): Boolean = sessionId == sid && pausedRun.isNotBlank() &&
+        (runId == pausedRun || (status == "Unknown" && resumeFromRunId == pausedRun))
+
+    /** Only an exactly owned saved pause may reopen a receipt. No prompt is resent. */
     fun resumed(sid: String, pausedRun: String, now: Long): DispatchTask? {
         if (status !in setOf("Paused", "Unknown") || userMessageId.isNullOrBlank() ||
-            sessionId != sid || pausedRun.isBlank() || runId != pausedRun) return null
+            !matchesPause(sid, pausedRun)) return null
         return copy(status = "Running", updatedAt = now, generation = generation + 1,
             runId = null, assistantMessageId = null, resumeFromRunId = pausedRun)
     }
@@ -95,7 +108,7 @@ internal data class DispatchTask(
             assistantMessageId = if (status == "Completed") answerId else null,
             resumeFromRunId = when (status) {
                 "Timeout" -> resumeFromRunId
-                "Unknown" -> effectiveRun
+                "Unknown" -> resumeFromRunId ?: effectiveRun
                 else -> null
             },
         )
@@ -223,10 +236,28 @@ internal object DispatchTasks {
         publish(context, rows.value.map { it.withPendingSend(id, sid, userId, pendingRun) }, sync = true)
     }
 
+    /** Must finish synchronously before the engine can persist a pause under its new run ID. */
+    @Synchronized
+    fun bindEnteredRun(context: Context, id: String, sid: String, userId: String, run: String, generation: Long) {
+        load(context)
+        val old = rows.value.singleOrNull { it.id == id }
+        val next = old?.withEnteredRun(id, sid, userId, run, generation)
+        checkNotNull(next) { "Dispatch engine ownership changed" }
+        publish(context, listOf(next) + (rows.value - old), sync = true)
+    }
+
+    /** A legacy/unmatched protected child pause must never fall back to an ordinary run. */
+    @Synchronized
+    fun hasUnresolvedChild(context: Context, sid: String): Boolean {
+        load(context)
+        return rows.value.any { it.sessionId == sid && (it.childProfile || it.parentId != null) &&
+            (it.outstanding || it.needsAttention) }
+    }
+
     @Synchronized
     fun resume(context: Context, sid: String, pausedRun: String): DispatchTask? {
         load(context)
-        val old = rows.value.singleOrNull { it.sessionId == sid && it.runId == pausedRun } ?: return null
+        val old = rows.value.singleOrNull { it.matchesPause(sid, pausedRun) } ?: return null
         val next = old.resumed(sid, pausedRun, System.currentTimeMillis()) ?: return null
         publish(context, listOf(next) + (rows.value - old))
         return next
@@ -235,7 +266,7 @@ internal object DispatchTasks {
     @Synchronized
     fun cancelPaused(context: Context, sid: String, pausedRun: String, expected: DispatchTask? = null) {
         load(context)
-        val old = rows.value.singleOrNull { it.sessionId == sid && it.runId == pausedRun } ?: return
+        val old = rows.value.singleOrNull { it.matchesPause(sid, pausedRun) } ?: return
         if (old.status !in setOf("Paused", "Unknown")) return
         if (expected != null && (old.id != expected.id || old.generation != expected.generation)) return
         val next = old.copy(status = "Cancelled", updatedAt = System.currentTimeMillis(), resumeFromRunId = null)
@@ -246,7 +277,7 @@ internal object DispatchTasks {
     @Synchronized
     fun markStopUnknown(context: Context, sid: String, pausedRun: String, expected: DispatchTask? = null) {
         load(context)
-        val old = rows.value.singleOrNull { it.sessionId == sid && it.runId == pausedRun } ?: return
+        val old = rows.value.singleOrNull { it.matchesPause(sid, pausedRun) } ?: return
         if (old.status !in setOf("Paused", "Unknown")) return
         if (expected != null && (old.id != expected.id || old.generation != expected.generation)) return
         val next = old.copy(status = "Unknown", updatedAt = System.currentTimeMillis(), resumeFromRunId = pausedRun)
