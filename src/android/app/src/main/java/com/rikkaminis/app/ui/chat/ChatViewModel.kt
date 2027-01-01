@@ -3805,6 +3805,8 @@ class ChatViewModel(
         val provider: LLMProvider = initialProvider
         val claimToken = Any()
         var sendEpoch = -1L
+        val resumeBeforeRetry = _canResume.value
+        val continueBeforeRetry = _fallbackContinue.value
         if (!claimStreamingSlot(_isStreaming) {
                 streamingClaimToken = claimToken
                 streamEpoch++
@@ -3823,17 +3825,6 @@ class ChatViewModel(
         val deletedMessages = messages.subList(index + 1, messages.size).toList()
 
         val retainedHead = messages.subList(0, index + 1)
-        _messages.value = retainedHead.withQueuedPrompts(_promptQueue.value)
-        // T-streaming-side-channel: scrub stream deltas pointing at
-        // messages we just truncated so they can't resurface later.
-        val keptIds = retainedHead.mapTo(mutableSetOf()) { it.id }
-        retainStreamFlushStates(keptIds)
-        if (_streamingById.value.isNotEmpty()) {
-            _streamingById.value = _streamingById.value.filterKeys { it in keptIds }
-        }
-
-        revokeMemoryWritesInDeletedMessages(deletedMessages)
-
         AppLogger.info(TAG_STREAM, "retry _isStreaming=true (sync, sid=$activeSessionId)")
 
         // [dv29-B01] Hold the setup shell in sendShellJob — see rerunFromToolBlock.
@@ -3845,44 +3836,45 @@ class ChatViewModel(
             try {
             val sid = realSessionId.takeIf { it.isNotEmpty() } ?: sessionId
 
-            // Find the DB sort_order cutoff for this user message.
-            // UI visible user messages are the N-th user msg with actual text content.
-            // Count which visible user message this is (0-based).
-            val visibleUserIndex = messages.subList(0, index + 1).count { it.role == "user" && !it.isQueued } - 1
-            val dbMessages = chatRepository.loadMessages(sid)
-            // Walk DB rows, counting visible user messages (those with non-toolResult text)
-            var visibleUserCount = 0
-            var cutoffSortOrder = -1
-            for (entity in dbMessages) {
-                if (entity.role == "user") {
-                    // Check if this user message has visible text (not toolResult-only).
-                    // [T-ios-retry-anchor-synthetic-user] Synthetic user rows the
-                    // agent loop persists WITHOUT a UI bubble — resume()'s
-                    // stop-continue "<system-reminder>" message — must not count,
-                    // or the cutoff anchors one user message too early and the
-                    // retried bubble (plus the whole last turn) is silently
-                    // dropped from the rebuilt history (mirrors the iOS fix).
-                    // [B-05 deep-audit-1037] One shared predicate with
-                    // truncateBeforeEdit: the old text-only copy disagreed with
-                    // the edit path's XML-stripped count for pure-attachment
-                    // rows (non-blank XML inventory text vs stripped-blank), so
-                    // the two cutoffs landed on different rows. A mediaRef part
-                    // (an attachment) IS a visible user turn.
+            // A media-only row can disappear from the UI if its file is gone.
+            // Counting visible bubbles would then rewind a different question.
+            val remaining = try {
+                var savedTail = emptyList<MessageEntity>()
+                chatRepository.dao.withToolRerunTransaction {
+                    val entity = chatRepository.dao.getMessage(messageId) ?: return@withToolRerunTransaction false
+                    if (entity.sessionId != sid || entity.role != "user" || entity.sortOrder == Int.MAX_VALUE) {
+                        return@withToolRerunTransaction false
+                    }
+                    val cutoffSortOrder: Int
                     val hasText = userPartsJsonHasVisibleContent(entity.partsJson)
-                    if (hasText) {
-                        if (visibleUserCount == visibleUserIndex) {
-                            cutoffSortOrder = entity.sortOrder + 1
-                            break
-                        }
-                        visibleUserCount++
+                    if (!hasText) return@withToolRerunTransaction false
+                    cutoffSortOrder = entity.sortOrder + 1
+                    chatRepository.deleteMessagesAfter(sid, cutoffSortOrder)
+                    savedTail = chatRepository.loadMessages(sid)
+                    true
+                }.also { check(it) { context.getString(R.string.file_save_failed_toast) } }
+                savedTail
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                withContext(Dispatchers.Main.immediate) {
+                    if (claimToken === streamingClaimToken && sendEpoch == streamingClaimEpoch) {
+                        _error.value = failure.message ?: context.getString(R.string.file_save_failed_toast)
+                        _canResume.value = resumeBeforeRetry
+                        _fallbackContinue.value = continueBeforeRetry
                     }
                 }
+                return@launch
             }
-            if (cutoffSortOrder >= 0) {
-                chatRepository.deleteMessagesAfter(sid, cutoffSortOrder)
+            withContext(Dispatchers.Main.immediate) {
+                _messages.value = retainedHead.withQueuedPrompts(_promptQueue.value)
+                val keptIds = retainedHead.mapTo(mutableSetOf()) { it.id }
+                retainStreamFlushStates(keptIds)
+                if (_streamingById.value.isNotEmpty()) {
+                    _streamingById.value = _streamingById.value.filterKeys { it in keptIds }
+                }
             }
-
-            // Rebuild agentHistory from remaining DB messages
+            revokeMemoryWritesInDeletedMessages(deletedMessages)
             agentHistory.clear()
             toolLoopDetector.reset()
             // [dv1101-review F-01] Retry is a rewind, not "the same loop again":
@@ -3890,7 +3882,6 @@ class ChatViewModel(
             // managed action of the retried attempt — the standard recovery
             // gesture would be the one thing that cannot recover.
             ToolLoopScope.onUserTurn(sid)
-            val remaining = chatRepository.loadMessages(sid)
             for (entity in remaining) {
                 agentHistory.add(entity.toLLMMessage())
             }

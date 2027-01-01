@@ -547,6 +547,46 @@ class ContextPauseLifecycleInstrumentedTest {
         checkQueueAfterPause(PauseAction.RESUME)
     }
 
+    @Test fun retry_anchors_the_selected_row_when_an_earlier_attachment_is_missing() = runBlocking {
+        val sid = repository.createSession(modelId = model.model.id).id
+        val missing = repository.appendMessage(sid, "user",
+            """[{"type":"mediaRef","value":{"relativePath":"missing.jpg","mimeType":"image/jpeg"}}]""")
+        val earlierAnswer = repository.appendMessage(sid, "assistant", """[{"type":"text","value":"Keep this earlier answer"}]""")
+        val selected = repository.appendMessage(sid, "user", """[{"type":"text","value":"Retry this question"}]""")
+        val removed = repository.appendMessage(sid, "assistant", """[{"type":"text","value":"Replace this answer"}]""")
+        val vm = createVm(sid)
+        assertFalse(vm.messages.value.any { it.id == missing.id })
+        withContext(Dispatchers.Main) { vm.retryFromMessage(selected.id) }
+        awaitPaused(vm)
+        assertEquals(listOf(missing.id, earlierAnswer.id, selected.id), repository.loadMessages(sid).map { it.id })
+        assertTrue(vm.messages.value.any { it.id == selected.id })
+        assertFalse(vm.messages.value.any { it.id == removed.id })
+        assertEquals(0, model.calls)
+    }
+
+    @Test fun retry_delete_failure_preserves_the_transcript_and_paused_controls() = runBlocking {
+        val sid = repository.createSession(modelId = model.model.id).id
+        val first = repository.appendMessage(sid, "user", """[{"type":"text","value":"First question"}]""")
+        repository.appendMessage(sid, "assistant", """[{"type":"text","value":"First answer"}]""")
+        val vm = createVm(sid)
+        withContext(Dispatchers.Main) { vm.sendMessage("Pause the second question") }
+        awaitPaused(vm)
+        val pause = requireNotNull(vm.contextPause.value)
+        val rows = repository.loadMessages(sid)
+        val visible = vm.messages.value
+        database.openHelper.writableDatabase.execSQL(
+            "CREATE TRIGGER reject_retry_delete BEFORE DELETE ON messages BEGIN SELECT RAISE(ABORT,\'retry-delete-denied\'); END")
+        withContext(Dispatchers.Main) { vm.retryFromMessage(first.id) }
+        withTimeout(10_000) { vm.isStreaming.first { !it } }
+        assertTrue(vm.error.value.orEmpty().contains("retry-delete-denied"))
+        assertEquals(rows, repository.loadMessages(sid))
+        assertEquals(visible, vm.messages.value)
+        assertEquals(pause, vm.contextPause.value)
+        assertEquals(pause, repository.execution!!.pause(sid))
+        assertTrue(vm.canResume.value)
+        assertEquals(0, model.calls)
+    }
+
     @Test fun retry_of_paused_message_drains_queue_once_after_text_only_completion() = runBlocking {
         checkQueueAfterPause(PauseAction.RETRY_MESSAGE)
     }
