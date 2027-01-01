@@ -3838,6 +3838,9 @@ class ChatViewModel(
 
             // A media-only row can disappear from the UI if its file is gone.
             // Counting visible bubbles would then rewind a different question.
+            val pause = _contextPause.value
+            val marker = _cachedLatestMarker
+            var dropMarker = false
             val remaining = try {
                 var savedTail = emptyList<MessageEntity>()
                 chatRepository.dao.withToolRerunTransaction {
@@ -3851,6 +3854,20 @@ class ChatViewModel(
                     cutoffSortOrder = entity.sortOrder + 1
                     chatRepository.deleteMessagesAfter(sid, cutoffSortOrder)
                     savedTail = chatRepository.loadMessages(sid)
+                    // The retry can pause before generating any replacement text.
+                    // Commit the retained question, preview and rewind state together.
+                    check(savedTail.lastOrNull()?.id == messageId && _cachedLatestMarker == marker) {
+                        context.getString(R.string.file_save_failed_toast)
+                    }
+                    chatRepository.updateSessionPreview(sid, entity.partsJson)
+                    dropMarker = marker != null &&
+                        compactMarkerIsOrphaned(marker.rewindAnchors(), savedTail.mapTo(hashSetOf()) { it.id })
+                    if (dropMarker) chatRepository.dao.deleteCompactMarkers(sid)
+                    if (pause != null) {
+                        check(requireNotNull(chatRepository.execution).clearPauseIfOwned(sid, pause.runId, pause.logicalRoundId)) {
+                            context.getString(R.string.file_save_failed_toast)
+                        }
+                    }
                     true
                 }.also { check(it) { context.getString(R.string.file_save_failed_toast) } }
                 savedTail
@@ -3866,6 +3883,7 @@ class ChatViewModel(
                 }
                 return@launch
             }
+            if (pause != null) finishContextPauseRewrite(pause, removed = true)
             withContext(Dispatchers.Main.immediate) {
                 _messages.value = retainedHead.withQueuedPrompts(_promptQueue.value)
                 val keptIds = retainedHead.mapTo(mutableSetOf()) { it.id }
@@ -3893,7 +3911,7 @@ class ChatViewModel(
             // coming back as context. Drop it here instead of at load time.
             // [FIX-R4-P F-02] Same rewind: the pressure reading described the
             // longer transcript that no longer exists.
-            dropCompactMarkerIfRewound(sid)
+            dropCompactMarkerIfRewound(sid, alreadyDeleted = dropMarker)
             resetContextPressureState()
 
             streamLaunched = runRerunStreamTail(provider, "retryFromMessage", sendEpoch, claimToken)
@@ -4426,6 +4444,8 @@ class ChatViewModel(
         var provider: LLMProvider = initialProvider
         val claimToken = background ?: Any()
         var sendEpoch = -1L
+        val resumeBeforeSend = _canResume.value
+        val continueBeforeSend = _fallbackContinue.value
         // [R1-CHAT-01] The early idle read is advisory. A drain may have won
         // since then: claim BEFORE changing the route, history, draft or run state.
         val claimed = claimStreamingSlot(_isStreaming) {
@@ -4748,7 +4768,9 @@ class ChatViewModel(
                         else {
                             _error.value = failure.message?.takeIf { it.isNotBlank() }
                                 ?: context.getString(R.string.file_save_failed_toast)
-                            _canResume.value = _contextPause.value != null
+                            // An interrupted turn can be resumable without a saved pause.
+                            _canResume.value = resumeBeforeSend
+                            _fallbackContinue.value = continueBeforeSend
                         }
                         if (sendUserPersisted) {
                             // The user row/attachments are already durable. Resume

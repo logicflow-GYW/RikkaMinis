@@ -12,6 +12,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.rikkaminis.app.data.AgentRuntimeLimitsPrefs
 import com.rikkaminis.app.data.db.ChatExecutionDao
+import com.rikkaminis.app.data.db.CompactMarkerEntity
 import com.rikkaminis.app.data.db.ContextPauseEntity
 import com.rikkaminis.app.data.db.AppDatabase
 import com.rikkaminis.app.data.db.ProviderDatabase
@@ -270,6 +271,41 @@ class ContextPauseLifecycleInstrumentedTest {
         withContext(Dispatchers.Main) { vm.sendMessage("Second") }
         awaitPaused(vm)
         assertEquals(1, repository.loadMessages(sid).count { it.partsJson.contains("Second") })
+        assertEquals(0, model.calls)
+    }
+
+    private suspend fun rejectNextSend(vm: ChatViewModel) {
+        database.openHelper.writableDatabase.execSQL(
+            "CREATE TRIGGER reject_send BEFORE INSERT ON messages BEGIN SELECT RAISE(ABORT, 'send rejected'); END")
+        withContext(Dispatchers.Main) { assertEquals(SendAdmission.STARTED, vm.sendMessage("Next")) }
+        withTimeout(10_000) { vm.isStreaming.first { !it } }
+        assertNotNull(vm.error.value)
+    }
+
+    @Test fun failed_send_preserves_resume_for_an_unanswered_message_without_a_pause_record() = runBlocking {
+        val sid = repository.createSession(modelId = model.model.id).id
+        val unanswered = repository.appendMessage(sid, "user", buildUserPartsJson("Interrupted", emptyList()))
+        val vm = createVm(sid)
+        assertTrue(vm.canResume.value)
+        assertEquals(null, vm.contextPause.value)
+        rejectNextSend(vm)
+        assertEquals(listOf(unanswered), repository.loadMessages(sid))
+        assertTrue("Resume must still target the unanswered message", vm.canResume.value)
+        assertEquals(0, model.calls)
+    }
+
+    @Test fun failed_send_preserves_continue_on_the_previous_provider_failure() = runBlocking {
+        val sid = repository.createSession(modelId = model.model.id).id
+        repository.appendMessage(sid, "user", buildUserPartsJson("Question", emptyList()))
+        repository.appendMessage(sid, "assistant", buildUserPartsJson("Partial answer", emptyList()))
+        val vm = createVm(sid)
+        withContext(Dispatchers.Main) {
+            vm.reportAgentLoopError(com.rikkaminis.app.data.model.FallbackExhaustedError("Unavailable", "No routes"))
+        }
+        val previous = vm.fallbackContinue.value
+        assertTrue(previous.available)
+        rejectNextSend(vm)
+        assertEquals(previous, vm.fallbackContinue.value)
         assertEquals(0, model.calls)
     }
 
@@ -561,25 +597,50 @@ class ContextPauseLifecycleInstrumentedTest {
         assertEquals(listOf(missing.id, earlierAnswer.id, selected.id), repository.loadMessages(sid).map { it.id })
         assertTrue(vm.messages.value.any { it.id == selected.id })
         assertFalse(vm.messages.value.any { it.id == removed.id })
+        assertEquals("Retry this question", repository.dao.getSession(sid)!!.lastMessage)
         assertEquals(0, model.calls)
     }
 
     @Test fun retry_delete_failure_preserves_the_transcript_and_paused_controls() = runBlocking {
+        checkRetryRollback("DELETE ON messages")
+    }
+
+    @Test fun retry_pause_cleanup_failure_rolls_back_the_entire_rewind() = runBlocking {
+        checkRetryRollback("DELETE ON context_pauses")
+    }
+
+    @Test fun retry_preview_failure_rolls_back_the_entire_rewind() = runBlocking {
+        checkRetryRollback("UPDATE OF last_message ON sessions")
+    }
+
+    @Test fun retry_marker_cleanup_failure_rolls_back_the_entire_rewind() = runBlocking {
+        checkRetryRollback("DELETE ON compact_markers")
+    }
+
+    private suspend fun checkRetryRollback(rejectedWrite: String) {
         val sid = repository.createSession(modelId = model.model.id).id
         val first = repository.appendMessage(sid, "user", """[{"type":"text","value":"First question"}]""")
-        repository.appendMessage(sid, "assistant", """[{"type":"text","value":"First answer"}]""")
+        val answer = repository.appendMessage(sid, "assistant", """[{"type":"text","value":"First answer"}]""")
+        val marker = CompactMarkerEntity(
+            id = "summary", sessionId = sid, summary = "Earlier answer", firstKeptSortOrder = 2,
+            compactedCount = 2, createdAt = answer.createdAt, lastCompactedMessageId = answer.id, version = 2,
+        )
+        repository.dao.insertCompactMarker(marker)
         val vm = createVm(sid)
         withContext(Dispatchers.Main) { vm.sendMessage("Pause the second question") }
         awaitPaused(vm)
         val pause = requireNotNull(vm.contextPause.value)
         val rows = repository.loadMessages(sid)
         val visible = vm.messages.value
+        val preview = repository.dao.getSession(sid)!!.lastMessage
         database.openHelper.writableDatabase.execSQL(
-            "CREATE TRIGGER reject_retry_delete BEFORE DELETE ON messages BEGIN SELECT RAISE(ABORT,\'retry-delete-denied\'); END")
+            "CREATE TRIGGER reject_retry BEFORE $rejectedWrite BEGIN SELECT RAISE(ABORT,'retry-write-denied'); END")
         withContext(Dispatchers.Main) { vm.retryFromMessage(first.id) }
         withTimeout(10_000) { vm.isStreaming.first { !it } }
-        assertTrue(vm.error.value.orEmpty().contains("retry-delete-denied"))
         assertEquals(rows, repository.loadMessages(sid))
+        assertEquals(preview, repository.dao.getSession(sid)!!.lastMessage)
+        assertEquals(marker, repository.dao.latestCompactMarker(sid))
+        assertTrue(vm.error.value.orEmpty().contains("retry-write-denied"))
         assertEquals(visible, vm.messages.value)
         assertEquals(pause, vm.contextPause.value)
         assertEquals(pause, repository.execution!!.pause(sid))
