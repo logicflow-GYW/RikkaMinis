@@ -9,6 +9,7 @@ package com.rikkaminis.app.ui.chat
 // changed. No logic change.
 
 import kotlinx.coroutines.withContext
+import com.rikkaminis.app.R
 import com.rikkaminis.app.guard.ToolLoopScope
 import com.rikkaminis.app.provider.LLMProvider
 import com.rikkaminis.app.data.model.AgentContentPart
@@ -39,109 +40,68 @@ internal fun List<ChatMessage>.withQueuedPrompts(queue: List<QueuedPrompt>): Lis
 internal fun List<QueuedPrompt>.canConsumeQueuedPrompt(id: String, paused: Boolean): Boolean =
     !paused && firstOrNull()?.id == id
 
-/**
- * T187: drop the message at [messageId] *and* every later message
- * (in UI, in agentHistory, and on disk) so the new sendMessage()
- * call below this can persist the edited text as a fresh user
- * turn at the same position. Reuses the cutoff-search machinery
- * from retryFromMessage but offsets by `entity.sortOrder` (not
- * +1) — retry preserves the original turn, edit replaces it.
- */
-internal suspend fun ChatViewModel.truncateBeforeEdit(messageId: String) {
+/** Only the database half runs inside the replacement insert's transaction. */
+internal class PreparedTurnEdit(
+    val rewind: suspend () -> Unit,
+    val publish: suspend () -> Unit,
+)
+
+/** Prepare the rewind without changing history. An edit must never silently
+ * replace a neighbouring row or turn into an append if its anchor is gone. */
+internal suspend fun ChatViewModel.truncateBeforeEdit(messageId: String): PreparedTurnEdit {
     val messages = _messages.value
     val index = messages.indexOfFirst { it.id == messageId }
-    if (index < 0) return
-
-    val sid = realSessionId.takeIf { it.isNotEmpty() } ?: sessionId
-    // Visible-user index of the *edited* message — count user turns
-    // strictly before `index`, which is the 0-based ordinal of the
-    // edited turn itself.
-    val visibleUserIndex = messages.subList(0, index).count { it.role == "user" && !it.isQueued }
+    fun stale() = context.getString(R.string.file_save_failed_toast)
+    check(index >= 0 && messages[index].role == "user" && !messages[index].isQueued) { stale() }
+    val sid = activeSessionId
     val dbMessages = chatRepository.loadMessages(sid)
-    var visibleUserCount = 0
-    var cutoffSortOrder = -1
-    for (entity in dbMessages) {
-        if (entity.role == "user") {
-            // [T-android-retry-attachment-loss] The XML inventory text part
-            // does NOT make a row visible; [T-ios-retry-anchor-synthetic-user]
-            // the resume() synthetic <system-reminder> row does not either.
-            // [B-05 deep-audit-1037] A mediaRef part (an attachment) DOES.
-            // One shared predicate with the retry walk (ChatViewModel
-            // retryFromMessage) — the old text-only copy disagreed with it for
-            // pure-attachment rows, so the two cutoffs landed on different
-            // rows and the truncation cut the wrong turn.
-            val hasText = userPartsJsonHasVisibleContent(entity.partsJson)
-            if (hasText) {
-                if (visibleUserCount == visibleUserIndex) {
-                    // ChatDao.deleteMessagesAfter is `sort_order >= <bound>` —
-                    // the parameter is the DELETE-FROM boundary, NOT a
-                    // "how many to keep" count (its name reads like a count and
-                    // that is exactly what F-234 flagged). → passing this row's
-                    // sortOrder deletes IT and everything after, which is exactly
-                    // what edit semantics want.
-                    cutoffSortOrder = entity.sortOrder
-                    break
-                }
-                visibleUserCount++
-            }
-        }
+    val entity = checkNotNull(dbMessages.firstOrNull { it.id == messageId && it.role == "user" }) { stale() }
+    val cutoffSortOrder: Int
+    val hasText = userPartsJsonHasVisibleContent(entity.partsJson)
+    check(hasText) { stale() }
+    cutoffSortOrder = entity.sortOrder
+    val remaining = dbMessages.takeWhile { it.sortOrder < cutoffSortOrder }
+    val rebuilt = ArrayList<LLMMessage>(remaining.size)
+    for (entity in remaining) {
+        coroutineContext.ensureActive()
+        rebuilt.add(entity.toLLMMessage())
     }
-    // [audit-0917] Fail-closed: if the DB row for the edited turn cannot be
-    // resolved (the visible-user count runs past the persisted rows), STOP
-    // before mutating the UI. The previous order truncated _messages anyway and
-    // then rebuilt agentHistory from the UNMODIFIED DB, so the model kept
-    // receiving the very turns the user had just rewound past - a silent
-    // UI/history divergence. Refusing leaves the conversation intact; the send
-    // path then appends the edited text as a normal new turn (it is logged).
-    if (cutoffSortOrder < 0) {
-        AppLogger.warning(
-            ChatViewModel.TAG_STREAM,
-            "truncateBeforeEdit: no DB cutoff row for the edited turn - UI and history left untouched",
-        )
-        return
-    }
-
+    val originalCount = dbMessages.size
+    val pause = _contextPause.value
+    val marker = _cachedLatestMarker
+    val dropMarker = marker != null && compactMarkerIsOrphaned(marker.rewindAnchors(), remaining.mapTo(hashSetOf()) { it.id })
     val deletedMessages = messages.subList(index, messages.size).toList()
     val kept = messages.subList(0, index)
-    withContext(Dispatchers.Main.immediate) {
-        _messages.value = kept.withQueuedPrompts(_promptQueue.value)
-    }
-    if (_streamingById.value.isNotEmpty()) {
-        val keptIds = kept.mapTo(mutableSetOf()) { it.id }
-        retainStreamFlushStates(keptIds)
-        _streamingById.value = _streamingById.value.filterKeys { it in keptIds }
-    }
-    revokeMemoryWritesInDeletedMessages(deletedMessages)
-
-    chatRepository.deleteMessagesAfter(sid, cutoffSortOrder)
-    clearContextPauseForHistoryRewrite()
-    agentHistory.clear()
-    toolLoopDetector.reset()
-    // [dv1101-review F-01] Edit-and-truncate rebuilds the conversation exactly
-    // like retry — the guard must follow the old detector's reset here too.
-    ToolLoopScope.onUserTurn(sid)
-    val remaining = chatRepository.loadMessages(sid)
-    for (entity in remaining) {
-        agentHistory.add(entity.toLLMMessage())
-    }
-    // [incr1118 D2-F01] Same rewind contract as retryLast / retryFromMessage /
-    // rerunFromToolBlock / switchModelAndRerun ([FIX-R4-P F-05/F-02],
-    // [R5-C C-C-04②]) — edit-and-resend deletes the tail, so:
-    //   * a CompactMarker anchored in the deleted range must not survive
-    //     (`loadSession()`'s createdAt heal would re-anchor it onto the edited
-    //     rows and keep injecting a summary of turns the user rewound past);
-    //   * the context-pressure reading belongs to the PRE-edit transcript: a
-    //     ~180K reading from 20 turns ago blocked the edited (shorter) send
-    //     behind the Context-Full dialog, and could fire a pointless
-    //     auto-compact of what is now a 4-turn history.
-    // Must run AFTER the history rebuild: `dropCompactMarkerIfRewound` reads
-    // `agentHistory` to decide whether the marker's anchors are still live.
-    dropCompactMarkerIfRewound(sid)
-    resetContextPressureState()
-    AppLogger.info(
-        ChatViewModel.TAG_STREAM,
-        "✏️ truncateBeforeEdit cutoffSortOrder=$cutoffSortOrder remaining=${remaining.size}"
-)
+    return PreparedTurnEdit(
+        rewind = {
+            // The transaction starts after potentially slow attachment/bitmap I/O.
+            check(activeSessionId == sid && _cachedLatestMarker == marker && chatRepository.messageCount(sid) == originalCount &&
+                chatRepository.dao.getMessage(messageId) == entity) { stale() }
+            chatRepository.deleteMessagesAfter(sid, cutoffSortOrder)
+            if (dropMarker) chatRepository.dao.deleteCompactMarkers(sid)
+            if (pause != null) {
+                check(requireNotNull(chatRepository.execution).clearPauseIfOwned(sid, pause.runId, pause.logicalRoundId)) { stale() }
+            }
+        },
+        publish = {
+            withContext(Dispatchers.Main.immediate) {
+                _messages.value = kept.withQueuedPrompts(_promptQueue.value)
+                if (_streamingById.value.isNotEmpty()) {
+                    val keptIds = kept.mapTo(mutableSetOf()) { it.id }
+                    retainStreamFlushStates(keptIds)
+                    _streamingById.value = _streamingById.value.filterKeys { it in keptIds }
+                }
+            }
+            agentHistory.clear()
+            agentHistory.addAll(rebuilt)
+            toolLoopDetector.reset()
+            ToolLoopScope.onUserTurn(sid)
+            if (pause != null) finishContextPauseRewrite(pause, removed = true)
+            dropCompactMarkerIfRewound(sid, alreadyDeleted = dropMarker)
+            resetContextPressureState()
+            revokeMemoryWritesInDeletedMessages(deletedMessages)
+        },
+    )
 }
 
 

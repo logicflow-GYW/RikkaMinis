@@ -207,6 +207,11 @@ interface ChatDao {
     @Transaction
     suspend fun withToolRerunTransaction(block: suspend () -> Boolean): Boolean = block()
 
+    /** A user row, its preview and any edit rewind must commit or fail together.
+     * Only database operations belong in this block, never attachment or model I/O. */
+    @Transaction
+    suspend fun withUserTurnTransaction(block: suspend () -> MessageEntity): MessageEntity = block()
+
     /**
      * [T-android-delete-user-message] Delete specific rows by primary key.
      *

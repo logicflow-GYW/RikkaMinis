@@ -294,9 +294,13 @@ internal suspend fun ChatViewModel.restoreContextQueuedInputs() {
 /** Explicit transcript rewrites terminate the old suspended logical interaction. */
 internal suspend fun ChatViewModel.clearContextPauseForHistoryRewrite() {
     val pause = _contextPause.value ?: return
-    if (requireNotNull(chatRepository.execution).clearPauseIfOwned(pause.sessionId, pause.runId, pause.logicalRoundId)) {
-        DispatchTasks.cancelPaused(context, pause.sessionId, pause.runId)
-    }
+    val removed = requireNotNull(chatRepository.execution).clearPauseIfOwned(pause.sessionId, pause.runId, pause.logicalRoundId)
+    finishContextPauseRewrite(pause, removed)
+}
+
+/** File and UI cleanup must never precede the commit of a transcript replacement. */
+internal suspend fun ChatViewModel.finishContextPauseRewrite(pause: ContextPauseEntity, removed: Boolean) {
+    if (removed) DispatchTasks.cancelPaused(context, pause.sessionId, pause.runId)
     contextWorkingOperationDirectory(pause).deleteRecursively()
     withContext(Dispatchers.Main.immediate) {
         if (_contextPause.value == pause) {

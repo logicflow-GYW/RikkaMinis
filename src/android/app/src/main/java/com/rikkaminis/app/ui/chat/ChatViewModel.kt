@@ -4470,6 +4470,8 @@ class ChatViewModel(
         AppLogger.info(TAG_STREAM, "send _isStreaming=true (sync, sid=$activeSessionId)")
         _error.value = null
         val currentAttachments = if (background == null) _attachments.value else backgroundAttachments
+        val previousAttachments = _preEditAttachments.value
+        val previousPastes = _preEditPastes.value
         if (background == null) clearAttachments()
 
         // T187: when the user is editing a previous message, truncate the
@@ -4501,30 +4503,17 @@ class ChatViewModel(
             var streamLaunched = false
             var sendUserPersisted = false
             try {
-            // [T5-auto-compact] If maybeTriggerAutoCompact() fired a compact
-            // above, wait for it to finish so the persisted user message is
-            // appended AFTER the compacted range. The outgoing request then
-            // sees: summary + recent tail + the new user message.
-            // [R5-C C-C-05] Skipped for edit sends: an edit never fired a
-            // compact (gate skipped above), so awaiting one here would either
-            // no-op or — if a compact was queued from elsewhere — run it over
-            // the pre-edit transcript the shell is about to truncate.
             // Ensure session exists in DB (creates on first message for draft sessions)
             val activeSessionId = ensureSession()
-
-            if (editingId != null) {
-                truncateBeforeEdit(editingId)
-                // [FIX-R4-P F-05] Editing an old message truncates everything
-                // after it — markers anchored in the deleted range summarize
-                // content the user just removed, and `loadSession()`'s created-
-                // at heal would re-anchor + persist them over the short tail.
-                // [FIX-R4-P F-02] And the context-pressure reading belongs to
-                // the pre-edit transcript.
-                dropCompactMarkerIfRewound(activeSessionId)
-                resetContextPressureState()
-            }
-
             val prepared = prepareUserAttachments(currentAttachments, activeSessionId)
+            // A picker grant can expire between admission and the actual read.
+            // Do not commit an invisible empty row or rewind to a partial edit.
+            check(trimmed.isNotEmpty() || prepared.mediaRefPartsJson.isNotEmpty()) {
+                context.getString(R.string.filepreview_file_read_error)
+            }
+            if (editingId != null) check(prepared.mediaRefPartsJson.size == currentAttachments.size) {
+                context.getString(R.string.filepreview_file_read_error)
+            }
 
             // Save user message — text + persisted mediaRef parts so images survive
             // a session reload (T128). Document chips use the same durable refs.
@@ -4539,9 +4528,14 @@ class ChatViewModel(
                 // pre-fix build wrote.
                 pasteStartIndex = pasteSplitInTrimmed,
             )
-            val persistedUser = chatRepository.appendMessage(activeSessionId, "user", userPartsJson)
-            background?.persistedUser(persistedUser.id)
+            val edit = if (editingId != null) truncateBeforeEdit(editingId) else null
+            val persistedUser = chatRepository.dao.withUserTurnTransaction {
+                edit?.rewind?.invoke()
+                chatRepository.appendMessage(activeSessionId, "user", userPartsJson)
+            }
             sendUserPersisted = true
+            background?.persistedUser(persistedUser.id)
+            edit?.publish?.invoke()
 
             // [feat/tool-loop-guard] A new user turn is a new chance: the session's loop ladders
             // (repeat / no-effect / reread / failure) and its outward-pacing history start from
@@ -4751,13 +4745,25 @@ class ChatViewModel(
                 // It runs before streamJob's guarded body and owns its failures.
                 withContext(Dispatchers.Main.immediate) {
                     if (sendEpoch == streamingClaimEpoch && claimToken === streamingClaimToken) {
-                        reportAgentLoopError(failure)
+                        // Until the transaction commits this failure belongs to the
+                        // composer, not to the last successfully saved answer.
+                        if (sendUserPersisted) reportAgentLoopError(failure)
+                        else {
+                            _error.value = failure.message?.takeIf { it.isNotBlank() }
+                                ?: context.getString(R.string.file_save_failed_toast)
+                            _canResume.value = _contextPause.value != null
+                        }
                         if (sendUserPersisted) {
                             // The user row/attachments are already durable. Resume
                             // must consume that row, never resend a restored draft.
                             _canResume.value = true
                         } else if (background == null) {
                             _attachments.value = (currentAttachments + _attachments.value).distinctBy { it.id }
+                            if (editingId != null && _messages.value.any { it.id == editingId }) {
+                                _editingMessageId.value = editingId
+                                _preEditAttachments.value = previousAttachments
+                                _preEditPastes.value = previousPastes
+                            }
                             requestComposerCommand(ComposerCommand.AppendText(text, separator = "\n\n", trailingSpace = false))
                         }
                     }

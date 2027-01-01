@@ -220,6 +220,59 @@ class ContextPauseLifecycleInstrumentedTest {
         assertEquals(0, model.calls)
     }
 
+    @Test fun failed_edit_keeps_original_turn_pause_and_editor_until_replacement_commits() = runBlocking {
+        val sid = repository.createSession(modelId = model.model.id, title = "Edit test").id
+        val first = repository.appendMessage(sid, "user", buildUserPartsJson("Old question", emptyList()))
+        repository.appendMessage(sid, "assistant", buildUserPartsJson("Old answer", emptyList()))
+        val vm = createVm(sid)
+        withContext(Dispatchers.Main) { vm.sendMessage("Later question") }
+        awaitPaused(vm)
+        val before = repository.loadMessages(sid)
+        val uiBefore = vm.messages.value
+        val pause = requireNotNull(vm.contextPause.value)
+        val sql = database.openHelper.writableDatabase
+        sql.execSQL("CREATE TRIGGER reject_edit BEFORE INSERT ON messages BEGIN SELECT RAISE(ABORT, 'edit rejected'); END")
+        withContext(Dispatchers.Main) {
+            assertEquals("Old question", vm.editMessage(first.id))
+            assertEquals(SendAdmission.STARTED, vm.sendMessage("Replacement"))
+        }
+        withTimeout(10_000) { vm.isStreaming.first { !it } }
+        assertNotNull(vm.error.value)
+        assertEquals(first.id, vm.editingMessageId.value)
+        assertEquals(before, repository.loadMessages(sid))
+        assertEquals(uiBefore, vm.messages.value)
+        assertEquals(pause, repository.execution!!.pause(sid))
+        assertEquals(pause, vm.contextPause.value)
+        assertTrue(vm.canResume.value)
+        sql.execSQL("DROP TRIGGER reject_edit")
+        withContext(Dispatchers.Main) { vm.sendMessage("Replacement") }
+        awaitPaused(vm)
+        assertEquals("Replacement", vm.messages.value.single { it.role == "user" }.content)
+        assertEquals(1, repository.loadMessages(sid).size)
+        assertEquals(null, vm.editingMessageId.value)
+        assertEquals(0, model.calls)
+    }
+
+    @Test fun preview_failure_rolls_back_send_without_marking_the_previous_answer() = runBlocking {
+        val sid = repository.createSession(modelId = model.model.id, title = "Preview test").id
+        repository.appendMessage(sid, "user", buildUserPartsJson("First", emptyList()))
+        repository.appendMessage(sid, "assistant", buildUserPartsJson("Saved answer", emptyList()))
+        val vm = createVm(sid)
+        val before = repository.loadMessages(sid)
+        val sql = database.openHelper.writableDatabase
+        sql.execSQL("CREATE TRIGGER reject_preview BEFORE UPDATE OF last_message ON sessions BEGIN SELECT RAISE(ABORT, 'preview rejected'); END")
+        withContext(Dispatchers.Main) { assertEquals(SendAdmission.STARTED, vm.sendMessage("Second")) }
+        withTimeout(10_000) { vm.isStreaming.first { !it } }
+        assertNotNull(vm.error.value)
+        assertEquals(before, repository.loadMessages(sid))
+        assertEquals(null, vm.messages.value.last { it.role == "assistant" }.error)
+        sql.execSQL("DROP TRIGGER reject_preview")
+        withContext(Dispatchers.Main) { vm.sendMessage("Second") }
+        awaitPaused(vm)
+        assertEquals(1, repository.loadMessages(sid).count { it.partsJson.contains("Second") })
+        assertEquals(0, model.calls)
+    }
+
     @Test fun cold_reload_restores_text_pause_and_readable_queued_attachment_without_auto_drain() = runBlocking {
         val sid = repository.createSession(modelId = model.model.id).id
         val vm = createVm(sid)
