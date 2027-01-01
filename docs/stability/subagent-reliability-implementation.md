@@ -68,3 +68,5 @@
 - 在基线 cf4301d、生产源码未改变时，相关 JVM baseline **9 类、108 tests、0 failures、0 errors、0 skipped**，Gradle 退出 0，耗时 779.71 秒。精确命令及输出：外部检查目录 `baseline-1798809934.log`；XML 副本 `baseline-results/`；机器记录 `results.jsonl`。
 - 用例覆盖既有 DispatchIndex/DispatchResume、SessionConcurrencyManager/Lock、BackgroundDispatch、TaskListRows、SubagentBudgetGate、SubagentSkill 和 AgentExecutionBudget。此结果不是完整全量 tests、UI 设备验收或新规格已满足的证明。
 - 已用 `verify-native-reuse.py` 核对缓存 source-built native 的 30 个 native/script 输入与 399 个 proot 跟踪输入、proot pin 以及 9 个库哈希。输入与当前基线一致，可供后续本地 release build 复用；本轮未重新构建 native，尚无 APK 输出。
+
+- 旧行为复现已实测：同一份 `ChildDispatchBaselineReproductionTest` 在基线生产代码上 **4 tests、3 failures、0 errors、0 skipped**，恰为 same-parent、restored Unknown、Paused 三项未拒绝；Completed 正控通过。外部证据 `red-1798810777.log`、`red-results/`、`red-summary.json`，退出 1。测试 fixture 保持原字节以供集成后同例复测。
