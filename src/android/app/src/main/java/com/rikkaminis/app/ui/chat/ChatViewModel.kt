@@ -4168,9 +4168,10 @@ class ChatViewModel(
     /** Remove a queued prompt and its chat message by prompt id. */
     fun removeQueuedPrompt(promptId: String) {
         val queuedSessionId = activeSessionId
-        viewModelScope.launch(Dispatchers.IO) { deleteContextQueuedInputs(queuedSessionId, listOf(promptId)) }
+        val removed = _promptQueue.value.filter { it.id == promptId }
         _promptQueue.value = _promptQueue.value.filterNot { it.id == promptId }
         _messages.value = _messages.value.filterNot { it.queuedPromptId == promptId }
+        if (removed.isNotEmpty()) viewModelScope.launch(Dispatchers.IO) { deleteContextQueuedInputs(queuedSessionId, removed) }
     }
 
     /** Withdraw a queued message before it gets injected into the agent loop. */
@@ -4178,10 +4179,7 @@ class ChatViewModel(
         val msg = _messages.value.firstOrNull { it.id == messageId } ?: return
         if (!msg.isQueued) return
         val pid = msg.queuedPromptId ?: return
-        val queuedSessionId = activeSessionId
-        viewModelScope.launch(Dispatchers.IO) { deleteContextQueuedInputs(queuedSessionId, listOf(pid)) }
-        _promptQueue.value = _promptQueue.value.filterNot { it.id == pid }
-        _messages.value = _messages.value.filterNot { it.id == messageId }
+        removeQueuedPrompt(pid)
         Log.i(TAG, "Withdrew queued message, queue=${_promptQueue.value.size}")
     }
 

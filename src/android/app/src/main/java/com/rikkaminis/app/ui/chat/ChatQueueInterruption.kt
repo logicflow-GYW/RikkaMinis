@@ -346,8 +346,7 @@ internal suspend fun ChatViewModel.injectQueuedPromptsAsNewTurn(
 
     // Build the combined user message from all queued prompts.
     val sid = ensureSession()
-    val combinedAttachments = queued.flatMap { it.attachments }
-    val prepared = prepareUserAttachments(combinedAttachments, sid)
+    val prepared = readQueuedAttachments(queued.first()) { prepareUserAttachments(it, sid) } ?: return null
 
     val combinedParts = mutableListOf<AgentContentPart>()
     val combinedText = StringBuilder()
@@ -381,8 +380,7 @@ internal suspend fun ChatViewModel.injectQueuedPromptsAsNewTurn(
         // placeholder bubbles must go too - otherwise they stay on screen
         // as dashed rows with no queue entry behind them: never drained,
         // never withdrawable (the withdraw button lives on the bubble).
-        _promptQueue.value = _promptQueue.value.filterNot { it.id in queuedIds }
-        chatRepository.execution?.deleteQueued(sid, queued.map { it.id })
+        deleteContextQueuedInputs(sid, queued)
         withContext(Dispatchers.Main) {
             removeQueuedPlaceholders(queuedIds)
         }
@@ -413,8 +411,7 @@ internal suspend fun ChatViewModel.injectQueuedPromptsAsNewTurn(
     val userEntity = chatRepository.appendMessage(
         sid, "user", userPartsJson, stableId = stableQueuedRowId, reuseExistingStableId = true,
     )
-    _promptQueue.value = _promptQueue.value.filterNot { it.id in queuedIds }
-    chatRepository.execution?.deleteQueued(sid, queued.map { it.id })
+    deleteContextQueuedInputs(sid, queued)
     // [dv1101-review F-01] Mid-stream injection IS the user speaking: the guard's
     // contract ("a new user round clears the ladders") has to hold on this entry
     // too — otherwise the redirect the user typed to unstick a stopped run starts
@@ -540,8 +537,7 @@ internal suspend fun ChatViewModel.drainQueuedPrompts(
         // Build a combined user message (text + images from all queued prompts).
         // Persist as a single row.
         val sid = ensureSession()
-        val combinedAttachments = queued.flatMap { it.attachments }
-        val prepared = prepareUserAttachments(combinedAttachments, sid)
+        val prepared = readQueuedAttachments(queued.first()) { prepareUserAttachments(it, sid) } ?: continue
 
         // T132: same shape as sendMessage — caption(s) first, then for each
         // image emit "[attached image: <path>]" + ImageData, finally the
@@ -578,8 +574,7 @@ internal suspend fun ChatViewModel.drainQueuedPrompts(
                 ChatViewModel.TAG_STREAM,
                 "drainQueuedPrompts: ${queued.size} queued prompt(s) produced no content, skipping",
             )
-            _promptQueue.value = _promptQueue.value.filterNot { it.id in queuedIds }
-            chatRepository.execution?.deleteQueued(sid, queued.map { it.id })
+            deleteContextQueuedInputs(sid, queued)
             withContext(Dispatchers.Main) {
                 removeQueuedPlaceholders(queuedIds)
             }
@@ -595,8 +590,7 @@ internal suspend fun ChatViewModel.drainQueuedPrompts(
         val userEntity = chatRepository.appendMessage(
             sid, "user", userPartsJson, stableId = stableQueuedRowId, reuseExistingStableId = true,
         )
-        _promptQueue.value = _promptQueue.value.filterNot { it.id in queuedIds }
-        chatRepository.execution?.deleteQueued(sid, queued.map { it.id })
+        deleteContextQueuedInputs(sid, queued)
 
         // [dv1101-review F-01] Same contract as the mid-stream injection: a drained
         // queued prompt is its own user turn and must not inherit the previous
