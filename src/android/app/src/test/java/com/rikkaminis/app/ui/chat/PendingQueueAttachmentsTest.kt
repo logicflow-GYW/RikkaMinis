@@ -20,7 +20,7 @@ class PendingQueueAttachmentsTest {
     @get:Rule val temp = TemporaryFolder()
     private fun files() = PendingQueueAttachments(temp.root, "s")
     private fun PendingQueueAttachments.copy(id: String, attachment: String = "a") =
-        stage(id, attachment, "doc") { "contents".byteInputStream() }
+        stage(id, attachment, "doc") { it.write("contents".toByteArray()) }
 
     private fun row(id: String, file: File, attachment: String = "a"): DurableQueuedInputEntity {
         val item = JSONObject().put("id", attachment).put("uri", "file://${file.absolutePath}")
@@ -63,7 +63,10 @@ class PendingQueueAttachmentsTest {
         val committed = batch.copy("committed")
         val partial = batch.copy("partial")
         assertThrows(IOException::class.java) {
-            batch.stage("partial", "b", "bad") { throw IOException("picker revoked") }
+            batch.stage("partial", "b", "bad") { out ->
+                out.write(123)
+                throw IOException("picker revoked")
+            }
         }
         // The first Room write may already have succeeded even if its caller saw cancellation.
         batch.rollback({ listOf(row("committed", committed)) }, { emptySequence() })

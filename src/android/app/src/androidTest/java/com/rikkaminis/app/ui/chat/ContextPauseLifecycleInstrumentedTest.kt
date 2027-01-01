@@ -294,6 +294,11 @@ class ContextPauseLifecycleInstrumentedTest {
         val restored = reopened.promptQueue.value.single().attachments.single()
         val content = isolated.contentResolver.openInputStream(restored.uri)!!.bufferedReader().use { it.readText() }
         assertEquals("durable queued attachment", content)
+        val stagedCopy = File(requireNotNull(restored.uri.path))
+        assertTrue(stagedCopy.isFile)
+        withContext(Dispatchers.Main) { reopened.removeQueuedPrompt(reopened.promptQueue.value.single().id) }
+        withTimeout(10_000) { while (stagedCopy.exists() || repository.execution!!.queued(sid).isNotEmpty()) delay(10) }
+        assertFalse(reopened.messages.value.any { it.isQueued })
         assertEquals(0, model.calls)
         assertEquals(1, repository.loadMessages(sid).count { it.role == "user" })
     }

@@ -227,8 +227,10 @@ internal suspend fun ChatViewModel.persistContextQueuedInputs() = contextQueuePe
         snapshot.map { prompt ->
             if (prompt.id in existing) return@map prompt
             val attachments = prompt.attachments.map { attachment ->
-                val destination = files.stage(prompt.id, attachment.id, attachment.fileName) {
-                    context.contentResolver.openInputStream(attachment.uri)
+                val destination = files.stage(prompt.id, attachment.id, attachment.fileName) { output ->
+                    context.contentResolver.openInputStream(attachment.uri)?.use { input ->
+                        input.copyTo(output, bufferSize = 8 * 1024)
+                    } ?: error("Cannot read attachment ${attachment.fileName}")
                 }
                 attachment.copy(uri = Uri.fromFile(destination))
             }

@@ -4,7 +4,7 @@ import com.rikkaminis.app.data.db.DurableQueuedInputEntity
 import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
 import java.io.File
-import java.io.InputStream
+import java.io.OutputStream
 import java.net.URI
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
@@ -23,18 +23,16 @@ internal class PendingQueueAttachments(private val filesDir: File, private val s
     private fun destination(promptId: String, attachmentId: String) =
         File(directory, UUID.nameUUIDFromBytes((promptId + attachmentId).toByteArray()).toString())
 
-    fun stage(promptId: String, attachmentId: String, name: String, open: () -> InputStream?): File {
+    fun stage(promptId: String, attachmentId: String, name: String, write: (OutputStream) -> Unit): File {
         check(safeDirectory() && (directory.isDirectory || directory.mkdirs()))
         val target = destination(promptId, attachmentId)
         if (Files.isRegularFile(target.toPath(), NOFOLLOW_LINKS)) return target
         val temporary = File.createTempFile(target.name, ".tmp", directory)
         try {
-            open()?.use { input ->
-                temporary.outputStream().use { output ->
-                    input.copyTo(output, bufferSize = 8 * 1024)
-                    output.fd.sync()
-                }
-            } ?: error("Cannot save attachment $name")
+            temporary.outputStream().use { output ->
+                write(output)
+                output.fd.sync()
+            }
             check(temporary.renameTo(target)) { "Cannot commit attachment $name" }
             created += target
             return target
