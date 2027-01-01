@@ -52,8 +52,20 @@ class DispatchIndexTest {
         assertEquals(done.take(DispatchIndex.HISTORY) + paused, snapshot)
         val restored = DispatchIndex.restored(JSONArray(snapshot.map { it.json() }).toString())
         assertEquals(snapshot, restored)
-        assertNull(DispatchIndex.refusal(restored, pending("next"), 1))
-        val resumed = checkNotNull(restored.last().resumed(paused.sessionId, "run", 13L))
+        // Paused work releases execution occupancy but must retain bounded
+        // recovery evidence; admitting at capacity one would make it unbounded.
+        assertEquals(0, restored.count { it.outstanding })
+        assertEquals(1, restored.count { it.protectsMetadata })
+        assertEquals("dispatch_metadata_capacity", DispatchIndex.refusal(restored, pending("next"), 1))
+        assertNull(DispatchIndex.refusal(restored, pending("next"), 2))
+        assertEquals("parent_child_capacity", DispatchIndex.refusal(
+            restored, pending("next"), 2, newChild = true,
+        ))
+        val recoveredPause = restored.last()
+        assertTrue(recoveredPause.holdsPause)
+        assertNull(recoveredPause.resumed("other-child", "run", 13L))
+        assertNull(recoveredPause.resumed(paused.sessionId, "other-run", 13L))
+        val resumed = checkNotNull(recoveredPause.resumed(paused.sessionId, "run", 13L))
         assertEquals(paused.id, resumed.id)
         assertEquals("dispatch_nested", DispatchIndex.refusal(
             listOf(resumed), pending("nested").copy(parentId = resumed.sessionId), 2,
@@ -71,13 +83,17 @@ class DispatchIndexTest {
         assertEquals(done + listOf(paused, older, invalid, other), DispatchIndex.trim(done + listOf(paused, older, invalid, other)))
     }
 
-    @Test fun `cancelled or paused work has no successful answer and no capacity charge`() {
+    @Test fun `paused work reserves metadata but cancelled and failed work release capacity`() {
         for (s in listOf("Cancelled", "Paused", "Error")) {
             val ended = pending("d").settle(s, 11L, "u", "run", "a")
             assertNull(ended.assistantMessageId)
             assertFalse(ended.outstanding)
             assertEquals(ended, ended.settle("Completed", 13L))
-            assertNull(DispatchIndex.refusal(listOf(ended), pending("next"), 1))
+            assertEquals(s == "Paused", ended.protectsMetadata)
+            assertEquals(s == "Paused", ended.blocksChildAdmission)
+            val capacityOneRefusal = if (s == "Paused") "dispatch_metadata_capacity" else null
+            assertEquals(capacityOneRefusal, DispatchIndex.refusal(listOf(ended), pending("next"), 1))
+            assertNull(DispatchIndex.refusal(listOf(ended), pending("next"), 2))
         }
     }
 

@@ -137,26 +137,62 @@ class ToolPassTransitionPolicyTest {
 
     @Test
     fun `the queue cue is published before the dispatch flip, all before the call runs`() {
-        val engine = readRepoFile(sourcePath)
+        assertSequentialDispatchOrder(sequentialDispatchSlice(readRepoFile(sourcePath)))
+    }
+
+    @Test
+    fun `negative control - removing queue publish flip or deadline wrapper is rejected`() {
+        val sequential = sequentialDispatchSlice(readRepoFile(sourcePath))
+        for (token in listOf(
+            "ToolPassTransitionPolicy.QUEUE_CUE_TEXT",
+            "ToolPassTransitionPolicy.statusAtDispatch(",
+            "host.updateAssistantMessage(",
+            "resultsById[p.id] = executeWithinChildDeadline(childDeadline) {",
+        )) {
+            val mutated = sequential.replace(token, "REMOVED_SEQUENTIAL_DISPATCH_LINK")
+            assertTrue("mutation must change the sequential source: $token", mutated != sequential)
+            var rejected = false
+            try {
+                assertSequentialDispatchOrder(mutated)
+            } catch (_: AssertionError) {
+                rejected = true
+            }
+            assertTrue("missing queue/dispatch link must fail: $token", rejected)
+        }
+    }
+
+    private fun sequentialDispatchSlice(engine: String): String {
         val src = stripComments(engine)
         val cueCallAt = src.indexOf("ToolPassTransitionPolicy.sequentialQueueCueIndices(")
-        val executeAt = src.indexOf("resultsById[p.id] = host.executeTool(")
+        val nextPass = src.indexOf("val pass3Snapshot =", cueCallAt)
         assertTrue("sequential cue-index call not found", cueCallAt > 0)
-        assertTrue("sequential execute call not found", executeAt > cueCallAt)
-        val sequential = src.substring(cueCallAt, executeAt)
+        assertTrue("the sequential branch must end before Pass 3", nextPass > cueCallAt)
+        return src.substring(cueCallAt, nextPass)
+    }
+
+    private fun assertSequentialDispatchOrder(sequential: String) {
+        // The actual call is now inside the child-deadline wrapper; the result
+        // assignment is deliberately no longer directly adjacent to executeTool.
+        val executeCall = "host.executeTool(p.name, p.argsStr, p.id, loopState.allToolBlocks,"
+        val executeAt = sequential.indexOf(executeCall)
         val cueAt = sequential.indexOf("ToolPassTransitionPolicy.QUEUE_CUE_TEXT")
         val flipAt = sequential.indexOf("ToolPassTransitionPolicy.statusAtDispatch(")
+        val cuePublishAt = sequential.indexOf("host.updateAssistantMessage(")
+        val flipPublishAt = sequential.indexOf("host.updateAssistantMessage(", cuePublishAt + 1)
+        val wrappedAt = sequential.indexOf("resultsById[p.id] = executeWithinChildDeadline(childDeadline) {")
+        assertEquals("sequential dispatch has exactly one actual execution site", 1,
+            sequential.windowed(executeCall.length).count { it == executeCall })
         assertTrue("the sequential branch must publish a waiting cue", cueAt > 0)
-        assertTrue("the sequential branch must flip RUNNING at dispatch", flipAt > 0)
-        assertTrue(
-            "the cue must be published BEFORE the flip — publishing both in the same " +
-                "iteration leaves the cue unreadable",
-            cueAt < flipAt,
-        )
-        assertTrue(
-            "the cue may only annotate a block that has not started",
-            sequential.contains("ToolBlockStatus.PENDING"),
-        )
+        assertTrue("only a pending block may receive the queue cue",
+            sequential.indexOf("if (cueBlock.toolStatus != ToolBlockStatus.PENDING) continue") in 0 until cueAt)
+        assertTrue("the waiting cue must reach the UI before dispatch flips RUNNING",
+            cuePublishAt > cueAt && flipAt > cuePublishAt)
+        assertTrue("the dispatch flip must reach the UI before the tool runs",
+            flipPublishAt > flipAt && wrappedAt > flipPublishAt && executeAt > wrappedAt)
+        assertTrue("the dispatch flip must retire the waiting cue through the policy",
+            sequential.indexOf("ToolPassTransitionPolicy.contentAtDispatchFlip(") in flipAt until flipPublishAt)
+        assertTrue("the replay guard still decides before actual execution",
+            sequential.indexOf("ToolLoopScope.beforeCall(") in flipPublishAt until wrappedAt)
     }
 
     @Test

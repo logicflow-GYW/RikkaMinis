@@ -142,10 +142,73 @@ class R5C3EditToolGatesWiringTest {
             "dispatch must refuse past the run deadline before prompting",
             body.indexOf("activeRunBudget?.isExpired() == true") in 0 until call,
         )
-        assertTrue(
-            "what the child spends must be charged to THIS run's provider budget",
-            body.indexOf("DIMENSION_PROVIDER_ATTEMPTS") in 0 until call,
-        )
+        // The single dispatch charge moved to the common admission transaction:
+        // charging here would double-charge spawn and omit native CLI children.
+        assertTrue("the shared path must identify this exact parent run",
+            body.indexOf(".put(\"parentRunId\", traceObserver.activeRunId)") in 0 until call)
+        assertSharedDispatchCharge(dispatchChargeSources())
+    }
+
+    @Test
+    fun `negative control - losing any shared dispatch charge link is rejected`() {
+        val sources = dispatchChargeSources()
+        for ((file, token) in listOf(
+            "debug/ChatMutationMethods.kt" to "DispatchTasks.begin(",
+            "service/DispatchTasks.kt" to "ParentRunDispatches.admit(",
+            "agent/runtime/ChildDispatchPolicy.kt" to "return run.budget.admitChildDispatch(reserve)",
+            "agent/runtime/AgentExecutionBudget.kt" to "providerAttemptsUsed++",
+        )) {
+            val original = sources.getValue(file)
+            val mutated = original.replace(token, "REMOVED_DISPATCH_CHARGE_LINK")
+            assertTrue("mutation must change $file", original != mutated)
+            var rejected = false
+            try {
+                assertSharedDispatchCharge(sources + (file to mutated))
+            } catch (_: AssertionError) {
+                rejected = true
+            }
+            assertTrue("missing dispatch charge link must fail: $file", rejected)
+        }
+    }
+
+    private fun dispatchChargeSources(): Map<String, String> = listOf(
+        "debug/ChatMutationMethods.kt", "service/DispatchTasks.kt",
+        "agent/runtime/ChildDispatchPolicy.kt", "agent/runtime/AgentExecutionBudget.kt",
+    ).associateWith { readRepoFile(base + it) }
+
+    private fun assertSharedDispatchCharge(sources: Map<String, String>) {
+        val common = sources.getValue("debug/ChatMutationMethods.kt")
+            .substringAfter("    suspend fun prompt(")
+        val begin = common.indexOf("DispatchTasks.begin(")
+        val create = common.indexOf("HeadlessChatRunner.ensureSession(")
+        assertTrue("common admission must reserve before creating a child session",
+            begin >= 0 && create > begin)
+        assertTrue("admission refusal must return before starting a child",
+            common.substring(begin, create).contains("?.let { return refusal(it) }"))
+        val dispatch = sources.getValue("service/DispatchTasks.kt")
+            .substringAfter("    fun begin(").substringBefore("    fun bindPendingSend(")
+        assertTrue("new children must enter the exact parent-run budget transaction",
+            dispatch.contains("return ParentRunDispatches.admit(requireNotNull(task.parentId), parentRunId, verifyCaller) {"))
+        assertTrue("the admission transaction must durably reserve its receipt",
+            dispatch.contains("publish(context, listOf(task) + rows.value, sync = true)"))
+        val registry = sources.getValue("agent/runtime/ChildDispatchPolicy.kt")
+            .substringAfter("    fun admit(").substringBefore("    fun isChild(")
+        assertTrue("the registry must select this run rather than a replacement",
+            registry.contains("runs[sessionId]?.takeIf { it.id == runId }"))
+        assertTrue("the registry must spend that run's existing budget",
+            registry.contains("return run.budget.admitChildDispatch(reserve)"))
+        val budget = sources.getValue("agent/runtime/AgentExecutionBudget.kt")
+            .substringAfter("    internal fun admitChildDispatch(")
+            .substringBefore("    fun consumeTurn(")
+        val reserve = budget.indexOf("reserve()")
+        val charge = budget.indexOf("providerAttemptsUsed++")
+        val lease = budget.indexOf("childDispatchStarted = true")
+        assertTrue("dispatch reservation and charge must share the budget lock",
+            budget.contains("synchronized(lock)"))
+        assertTrue("provider refusal must precede durable reservation",
+            budget.indexOf("providerAttemptsUsed >= maxProviderAttempts") in 0 until reserve)
+        assertTrue("only a successful durable reservation may charge once and consume the child lease",
+            reserve >= 0 && charge > reserve && lease > charge)
     }
 
     // ── C-C-07②: provider-null fallback obeys the final-failure predicate ───

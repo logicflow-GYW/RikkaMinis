@@ -61,28 +61,53 @@ class ShellBudgetStopSymmetryTest {
     }
 
     @Test
-    fun `the new reason stays out of AgentLoopEngine - its four budget sites are pinned`() {
-        // AgentLoopBudgetStopExitTest pins EXACTLY four `t7BudgetStopReason = "…"`
-        // assignments in the engine (deadline + provider-attempt nested pair +
-        // the two gates). The shell budget reason therefore lives in
-        // ChatPromptAndTools — a copy in the engine would break that pin and
-        // would also mean a second gate for the same dimension.
-        val engine = readRepoFile(enginePath)
-        assertEquals(
-            "the shell budget reason must not be assigned in AgentLoopEngine",
-            0,
-            Regex("t7BudgetStopReason = \"shell_command_limit\"").findAll(engine).count(),
-        )
-        assertEquals(
-            "AgentLoopBudgetStopExitTest pins four engine assignments",
-            4,
-            Regex("""\bt7BudgetStopReason\s*=(?!=)\s*(?!null\b)\S""").findAll(engine).count(),
-        )
+    fun `the shell reason stays out of the four loop gates and child deadline helper`() {
+        assertEngineBudgetSites(readRepoFile(enginePath))
         assertEquals(
             "the shell budget reason must be assigned exactly once",
             1,
             Regex("t7BudgetStopReason = \"shell_command_limit\"").findAll(readRepoFile(toolsPath)).count(),
         )
+    }
+
+    @Test
+    fun `negative control - engine shell copy or missing child deadline reason is rejected`() {
+        val src = readRepoFile(enginePath)
+        val helperStart = src.indexOf("    private fun recordChildDeadlineReached() {")
+        assertTrue("child deadline helper missing", helperStart >= 0)
+        val reason = "traceObserver.t7BudgetStopReason = \"deadline_reached\""
+        val reasonAt = src.indexOf(reason, helperStart)
+        assertTrue("child deadline assignment missing", reasonAt > helperStart)
+        for (replacement in listOf("", "traceObserver.t7BudgetStopReason = \"shell_command_limit\"")) {
+            val mutated = src.replaceRange(reasonAt, reasonAt + reason.length, replacement)
+            var rejected = false
+            try {
+                assertEngineBudgetSites(mutated)
+            } catch (_: AssertionError) {
+                rejected = true
+            }
+            assertTrue("the changed child deadline assignment must be rejected", rejected)
+        }
+    }
+
+    private fun assertEngineBudgetSites(engine: String) {
+        // AgentLoopBudgetStopExitTest still inspects the four loop gates with
+        // breaks. The new operation-level child deadline callback is a fifth
+        // assignment outside those loops, and must not become a shell gate.
+        val helperStart = engine.indexOf("    private fun recordChildDeadlineReached() {")
+        val helperEnd = engine.indexOf("    private suspend fun executeWithinChildDeadline(", helperStart)
+        assertTrue("the separate child deadline callback must exist", helperStart >= 0 && helperEnd > helperStart)
+        val helper = engine.substring(helperStart, helperEnd)
+        val assignments = Regex("""\bt7BudgetStopReason\s*=(?!=)\s*(?!null\b)\S[^\n]*""")
+        assertEquals("the child deadline callback has one terminal reason", 1, assignments.findAll(helper).count())
+        assertTrue("the callback only records a deadline",
+            helper.contains("traceObserver.t7BudgetStopReason = \"deadline_reached\""))
+        assertTrue("the callback must also move the reducer out of execution",
+            helper.contains("traceObserver.t7Reduce(AgentRunEvent.DeadlineReached())"))
+        val loopSource = engine.removeRange(helperStart, helperEnd)
+        assertEquals("the four original loop gates remain pinned", 4, assignments.findAll(loopSource).count())
+        assertEquals("the shell budget reason must not be assigned in AgentLoopEngine", 0,
+            Regex("t7BudgetStopReason = \"shell_command_limit\"").findAll(engine).count())
     }
 
     @Test
