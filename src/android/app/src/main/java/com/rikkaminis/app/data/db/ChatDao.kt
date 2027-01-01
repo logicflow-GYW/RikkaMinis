@@ -463,6 +463,10 @@ interface ChatDao {
     @RawQuery
     suspend fun runMessageSearchQuery(query: SupportSQLiteQuery): List<MessageSearchRow>
 
+    /** Keep the count and all OFFSET pages on the same transcript, even across a rewind/import. */
+    @Transaction
+    suspend fun withTranscriptSnapshot(block: suspend () -> String): String = block()
+
     /**
      * Paginated message page for `minis-sessions-cli messages --offset --limit`.
      * Sorted by `sort_order ASC` (stable insertion order) with `created_at ASC`

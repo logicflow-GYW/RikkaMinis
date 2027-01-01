@@ -4,8 +4,10 @@ import android.net.Uri
 import com.rikkaminis.app.data.AgentRuntimeLimitsPrefs
 import com.rikkaminis.app.data.db.ContextPauseEntity
 import com.rikkaminis.app.data.db.DurableQueuedInputEntity
+import com.rikkaminis.app.data.db.MessageEntity
 import com.rikkaminis.app.data.model.AgentContentPart
 import com.rikkaminis.app.data.model.LLMMessage
+import com.rikkaminis.app.data.repository.ChatRepository
 import com.rikkaminis.app.provider.LLMProvider
 import com.rikkaminis.app.service.DispatchTasks
 import com.rikkaminis.app.service.SessionActivityTracker
@@ -314,17 +316,46 @@ internal suspend fun ChatViewModel.finishContextPauseRewrite(pause: ContextPause
 private fun contextDigest(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256")
     .digest(bytes).joinToString("") { "%02x".format(it) }
 
-private fun contextTranscriptFingerprint(rows: List<com.rikkaminis.app.data.db.MessageEntity>): String {
-    val digest = MessageDigest.getInstance("SHA-256")
-    // Summary notices/dividers do not change the model's saved transcript.
-    // A manual summary may finish after a pause and append such a system row.
-    rows.filter { it.role != "system" }.forEach { row ->
-        listOf(row.id, row.sortOrder.toString(), row.role, row.partsJson, row.reasoningContent.orEmpty()).forEach { value ->
-            val bytes = value.toByteArray(Charsets.UTF_8)
-            digest.update(bytes.size.toString().toByteArray()); digest.update(0); digest.update(bytes)
-        }
+private const val TRANSCRIPT_PAGE_SIZE = 64
+
+/** Version 1 hashes a single ordered stream of UTF-8 fields, without page boundaries. */
+private fun MessageDigest.updateTranscript(rows: List<MessageEntity>) {
+    fun field(value: String) {
+        val bytes = value.toByteArray(Charsets.UTF_8)
+        update(bytes.size.toString().toByteArray()); update(0); update(bytes)
     }
-    return digest.digest().joinToString("") { "%02x".format(it) }
+    for (row in rows) {
+        // A manual summary may append a notice/divider after a pause without changing the model input.
+        if (row.role == "system") continue
+        field(row.id); field(row.sortOrder.toString()); field(row.role)
+        field(row.partsJson); field(row.reasoningContent.orEmpty())
+    }
+}
+
+private fun MessageDigest.finishTranscript(): String = digest().joinToString("") { "%02x".format(it) }
+
+internal fun contextTranscriptFingerprint(rows: List<MessageEntity>): String =
+    MessageDigest.getInstance("SHA-256").apply { updateTranscript(rows) }.finishTranscript()
+
+internal suspend fun ChatRepository.contextTranscriptFingerprint(sessionId: String): String {
+    // Preserve loadMessages' crash-loop guard; the raw pager intentionally doesn't provide one.
+    if (com.rikkaminis.app.crash.CrashFrequencyDetector.isSafeMode()) return contextTranscriptFingerprint(emptyList())
+    val digest = MessageDigest.getInstance("SHA-256")
+    // The tolerant pager also handles oversized rows. Only the page walk belongs in the
+    // transaction: image hashing, snapshot serialization and AtomicFile sync must not block writers.
+    return dao.withTranscriptSnapshot {
+        val total = messageCount(sessionId)
+        var offset = 0
+        while (offset < total) {
+            currentCoroutineContext().ensureActive()
+            val limit = minOf(TRANSCRIPT_PAGE_SIZE, total - offset)
+            val page = loadMessagePageRaw(sessionId, offset, limit)
+            check(page.size == limit) { "Incomplete saved transcript page" }
+            digest.updateTranscript(page)
+            offset += limit // Includes system rows; sortOrder can have gaps.
+        }
+        digest.finishTranscript()
+    }
 }
 
 /** Rebuild request-only continuation intent from the current durable transcript,
@@ -353,7 +384,7 @@ internal fun ChatViewModel.discardContextWorkingHistory(pause: ContextPauseEntit
 internal suspend fun ChatViewModel.saveContextWorkingHistory(pause: ContextPauseEntity) {
     val directory = contextWorkingOperationDirectory(pause).apply { check(mkdirs() || isDirectory) }
     val snapshot = ContextWorkingHistory(pause.runId, pause.logicalRoundId,
-        contextTranscriptFingerprint(chatRepository.loadMessages(pause.sessionId)), agentHistory.toList())
+        chatRepository.contextTranscriptFingerprint(pause.sessionId), agentHistory.toList())
     val imageKeys = java.util.IdentityHashMap<ByteArray, String>()
     val imageReference: (ByteArray) -> String = { bytes ->
         imageKeys[bytes] ?: contextDigest(bytes).also { key ->
@@ -381,7 +412,7 @@ internal suspend fun ChatViewModel.saveContextWorkingHistory(pause: ContextPause
 /** Apply only to the exact saved transcript. Edits/imports trigger a fresh check. */
 internal suspend fun ChatViewModel.restoreContextWorkingHistory(
     pause: ContextPauseEntity,
-    rows: List<com.rikkaminis.app.data.db.MessageEntity>,
+    rows: List<MessageEntity>,
 ) {
     suspend fun requireManualRecheck() {
         // A missing or modified projection cannot authorize an automatic wake.
