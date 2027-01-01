@@ -1,72 +1,140 @@
 # 子任务可靠性实施记录（2027-01-01）
 
-## 授权范围与验收
+## 范围与版本
 
-用户要求执行 `/root/workspace/RikkaMinis-implementation-plan.md`，并明确授权接力完成。
-本轮实施阶段 0–2：复用真实 session 子代理，在已有派发链路增加 admission 与独立 child run ceilings，再增加当前聊天按需任务胶囊。阶段 3 只交 lineage/migration 设计，阶段 4 只做存储审计。
-不修改 DB schema、parent/child 删除语义、Storage UI 或清理行为；不添加 drawer、手工派发页或 token hard cap。
+用户授权执行 `/root/workspace/RikkaMinis-implementation-plan.md`，并明确工程接力完成。
+本轮实施阶段 0–2：沿用真实 session 子代理，补共用派发准入、独立 child 运行上限与当前聊天任务入口。
+阶段 3 只交 lineage/migration 设计，阶段 4 只做存储审计，见 [审计报告](subagent-lineage-storage-audit.md)。
+未修改 DB schema、parent/child 删除语义、Storage UI、用户资料清理策略或 native 源码；未添加 drawer、手工派发页或第二 runtime。
+Stop 的 durable context clear / working-history discard 顺序与失败处理属于本轮运行生命周期修复。
+不实现 token hard cap，不声称共享父子累计 token/call 总账；child 仍有普通完整工具权限。
 
-完成标准：共同入口覆盖 `spawn_agent` 和 CLI 新 child；同一 parent run 最多一次 admitted dispatch，parent session 最多一个未终结 child；拒绝发生在 child session/文件创建前；wait timeout/恢复 Unknown 不释放 gate；child enforced caps 走既有 budget 消费路径；父等待归槽受剩余 wall deadline 约束；胶囊只显示当前 parent 的活动／需处理任务并打开现有 Task Manager。实际检查结果和设备限制单独记录。
+- 基线：`cf4301d9f9f3a5d595c230120490135c322c7b1b`。
+- 分支：`feat/subagent-reliability-20270101`。
+- 实测代码：`6752939a983bfe1add1adf8e040d2dcf7a12abc3`；最终提交见本文件所属提交及交付 `manifest.json` 的 `finalCommit`。
+- 此代码之后仅更新本实施记录与审计文档末尾空行；交付脚本核对差异仅在 `docs/`，APK 对应上述实测代码。
 
-## 阶段 0：现场与现状
+## 阶段 0：现场、基线与复现
 
-- 原 checkout `/root/workspace/RikkaMinis` 位于干净的 `feat/context-controls-20261230`，HEAD `4942a1ae8fc7887e87bbfdaff32340f67a12e36a`，未改动该工作树。
-- `git fetch origin main` 核实公开 main 为计划基线 `cf4301d9f9f3a5d595c230120490135c322c7b1b`。
-- 新 worktree `/root/workspace/RikkaMinis-reliability`，分支 `feat/subagent-reliability-20270101`，从该 main 创建，初始工作树干净。
-- 已读 `CONTRIBUTING.md`、`BUILDING.md`、`docs/DESIGN_PHILOSOPHY.md`、`docs/stability/protocol-invariants.md` 和历史 `runtime-contract.md`。后者明确为历史快照，不作为当前实现证明。
-- 仓库中与本轮源码相关的嵌套 AGENTS 未发现；`deps/proot/AGENTS.md` 属于本轮不改动的 native 子模块。
+原 checkout `/root/workspace/RikkaMinis` 为干净的 `feat/context-controls-20261230` / `4942a1a`，本轮未改动。
+执行前 fetch 核实公开 main 为计划基线，从该基线创建 `/root/workspace/RikkaMinis-reliability` 独立 worktree。
+已读 `CONTRIBUTING.md`、`BUILDING.md`、设计哲学、protocol invariants；历史 runtime-contract 仅作背景。
+相关源码无额外嵌套 AGENTS；`deps/proot/AGENTS.md` 所属 native 子模块未改。
 
-### 可复查基线
-
-| 行为 | 当前决定点／缺口 |
+| 基线行为 | 复核出的缺口 |
 | --- | --- |
-| 创建／CLI 共用入口 | `debug/ChatMutationMethods.kt:106` 的 `prompt`；`DispatchTasks.begin` 在新建 session 前调用。 |
-| 递归／容量 | `service/DispatchTasks.kt` 的 `DispatchIndex.refusal` 仅按 active child 与全局 receipt 容量拒绝；无 parent session/run 一次 gate。 |
-| 等待／终态 | `BackgroundDispatch.attach/finish` 幂等结算；`DispatchTask.settle` 带 generation，Timeout 保持 outstanding，恢复 Running/Timeout 为 Unknown。 |
-| 恢复风险 | `DispatchTask.outstanding` 仅 Running/Timeout；Unknown 可被 trim 到历史之外，TaskListRows 将无 pause 的 Unknown 归 Recent，不满足新规格。 |
-| child ceiling | `AgentRunBudgetCeilings.Ceiling` 仅 deadline/turns/estimatedTokens；engine 已 min deadline/turns，provider/tool/shell/compaction/concurrent caps 尚未接入该 ceiling。 |
-| tool 并发 | `ChatPromptAndTools.executeTool` 忽略 `tryAcquireToolSlot` 拒绝；engine parallel batch 无有界调度。仅添加 ceiling 字段不足以声称强制并发限制。 |
-| parent 归槽 | `SessionConcurrencyManager.awaitingChild` 让槽后 finally 重新 FIFO acquire，当前无归槽 deadline。 |
-| stop | TaskManager 的确认框读取 live dispatch id+generation 后调用 `cancelDispatchIfOwned`；pause 使用 `TaskPause.canStop` 精确匹配。 |
-| UI | ChatHistoryDrawer 持有现有 TaskManagerSheet；ChatScreen 只有原有左历史 drawer，未有当前 parent 子任务胶囊。 |
-| 删除 | DispatchTasks.removeSession 保留 surviving child、将其 parentId 置空；本轮不改变该删除行为，长期 lineage 另行审查。 |
+| `ChatMutationMethods.prompt` / `DispatchTasks.begin` | 创建前已有入口，但缺同 parent run 一次及 parent session 未解决 child gate。 |
+| Timeout / restart / Paused | Timeout 保持 outstanding；恢复 Unknown 与 Paused 却可绕过新 child 拒绝并丢失保留证据。 |
+| Child ceiling | 原 ceiling 只接 deadline/turns；provider/tool/shell/compaction/concurrent caps 未完整进入 enforcement。 |
+| Tool 并发 | 实际执行忽略 tool-slot 拒绝，parallel batch 没有按 budget 有界调度。 |
+| Parent 归槽 | 等待 child 让槽后 FIFO reacquire 没有剩余 wall deadline。 |
+| UI | 仅现有 TaskManager 入口，无当前 parent 按需摘要；Unknown 可能落入 Recent。 |
+| 删除 / lineage | parent 删除只脱钩 surviving child receipt；无持久 lineage，本轮保持删除合同。 |
 
-## 接口与实现顺序
+基线相关 JVM 9 类 **108 tests、0 failures/errors/skipped**，exit0，779.71 秒；不是最终全量验收。
+同一旧行为 fixture 在基线生产代码上 **4 tests、3 failures、0 errors/skipped**：same-parent、Unknown、Paused 红，Completed 正控绿。
+证据为外部 `baseline-1798809934.log`、`baseline-results/`、`red-1798810777.log`、`red-results/` 与 `red-summary.json`。
+旧 fixture 保持原字节；最终全量中同 4 例均执行并通过，无跳过。
 
-### A：预算／admission（先实施）
+## 已实现：准入、预算与等待
 
-1. 在共用入口、新 child 创建之前作原子 admission。区分 receipt 的执行 outstanding、阻止新 child 的 unresolved 状态与 presentation 状态，避免直接扩大 `outstanding` 破坏原 settle/stop 合同。
-2. per-run 一次 gate 必须通过真实调用方关联到 parent run，不能只依赖 `CoroutineContext`：CLI bridge 的 `runBlocking` 会丢失该上下文。不能信任外部 JSON 自报的可变 budget 或伪造 run id。
-3. admission 拒绝不创建空 session 或新 receipt；同步回调、late callback 绑定 dispatch/generation。Timeout、Paused 与未核验 Unknown 保留 parent gate；parent finally 不释放 child gate；不得自动重放。
-4. child profile 集中定义：10 分钟、32 turns/provider attempts、48 tools、24 shell、4 compactions、2 concurrent tools；各项与用户全局实际配置取 min。immutable envelope 只约束最初 dispatched run，沿用 scheduled ceiling 捕获机制；不共享父 mutable budget，不实现 token hard cap。
-5. 并发工具必须在实际执行点有界，而非只增加字段；provider/tool/shell/compaction 沿用已有累计 budget consume/refuse 路径。
-6. wait 保持 900s cap + parent remaining deadline。归槽 deadline 单独约束 reacquire，不以外层取消整个 headless prompt 冒充普通 wait timeout，避免意外取消 child。
+`spawn_agent` 与 CLI 新 child 进入共同的 `ChatMutationMethods.prompt` / `DispatchTasks.begin`，先准入再创建 session/文件。
+`ParentRunDispatches` 核实真实 parent run；预算锁内原子消费一次 child quota 与原有 provider dispatch charge。
+同 parent run 最多一次 admitted child，同 parent session 最多一个未解决 child；拒绝不创建空 session、不消耗 child quota。
+Timeout、Paused、Unknown 保持 gate；parent finally 不终结 child；late callback 必须匹配 dispatch/generation。
+递归 child 拒绝同时覆盖 live parent-run 注册和 receipt child profile，parent 脱钩后仍保留未解决 child 的护栏。
+Protected metadata 与执行槽分开计量：保留中的恢复证据计容量，不能因为不占 execution 槽就无界积累。
 
-验证清单：同 parent run 双派发 race、session gate、拒绝无空资源、terminal 后下一 run、timeout 后完成、Unknown 恢复核验、generation mismatch、caps/min 值与真实消费、tool max concurrency、归槽 deadline、CLI 共用路径与递归 hard gate。
+`ChildDispatchPolicy` 集中定义独立 child 上限，各项与用户全局配置取较小值：
 
-### B：presentation（A 接口稳定后实施）
+| 限制 | Child profile |
+| --- | --- |
+| Wall operation deadline | 10 分钟 |
+| Turns / provider attempts | 各 32 |
+| Tool calls / shell commands | 48 / 24 |
+| Compactions / concurrent tools | 4 / 2 |
 
-- 源码范围：ChatScreen、TaskManagerSheet、TaskListRows、适当的独立 chat component/policy、七语言 strings、JVM/Compose tests。
-- 复用 DispatchTasks.tasks、SessionActivityTracker、SessionConcurrencyManager 与 durable pause 流；只读关联 receipt，不建立第二任务状态源。
-- pill 无任务不占空间，终态 Completed/Error/Cancelled 不常驻；Timeout 明示任务仍可能运行，Paused/Unknown 保持待处理语义。
-- 点击打开已有 TaskManagerSheet，增加可选初始 parent focus 参数，保持 drawer 原入口行为；任务行仍走 `open(sessionId, assistantMessageId?)`。
-- stop 复用现有精确 ownership 校验，不新增重跑、强制解锁或派发按钮。
-- 测试：零活动／无关 parent／计数／Timeout／Paused／Unknown／live refresh；Compose 点击 parent group、重复 tap、陈旧 stop generation、TalkBack；保持短屏 composer 和原 drawer 手势。
+这些限制进入既有 engine budget consume/refuse 路径；工具实际执行点处理 slot 拒绝，parallel batch 有界。
+同步 wait 保留 900 秒 cap，并受 parent 剩余 deadline 限制；parent FIFO 归槽包含 queue / memory admission 等待。
+归槽超时暂停 parent，不误停独立 child；不增加默认全局并发，不降低 MemoryPressureGate 阈值。
+Operation deadline 触发取消并保存可恢复进度；清理/持久化可追加时间，不是精确物理杀进程时限。
 
-## 检查与证据位置
+CLI 从 socket kernel peer 经 PersistentShell owner 关联原 run，共同入口再次核验 owner 未替换；不信任 guest 自报 parent 身份。
+新 child 必须有可验证原 run；`send --session` 普通续聊不套新 child profile / once quota，但仍需来源核实。
+无法核实来源时拒绝，纯交互 TerminalSession 无映射时不保证支持 send；未添加宽松回退。
 
-外部检查目录 `/root/workspace/rikka-reliability-checks/`；`checks.py` 记录 HEAD、工作树、精确命令、日志、退出码。baseline 是修改源码前启动的相关 JVM 用例，不代表最终全量验收。
+## 已实现：Stop、恢复与精确身份
 
-最终按 BUILDING/CI 执行 `testReleaseUnitTest`、`compileDebugAndroidTestKotlin`、scan、lint、`assembleRelease`；instrumentation 编译与设备执行分别报告。主集成者串行统筹 Gradle，不并发重型构建。
+Stop 在同一 claim monitor 内捕获 preparing/pause、准确 receipt 与 stream/send/compact writers，再撤销 claim。
+等待 captured writers cancel+join 后才最终 clear/discard；durable ACK 与 attached job 完成均成立才发布 Cancelled。
+clear/discard/receipt 持久化失败保留恢复数据并结算 Unknown，不以 cancellation requested 冒充停止证明。
+Preparing intent 发布后，同锁绑定 exact dispatch/session/user/preparing key，早于任何 history/Room durable 写。
 
-当前宿主为 aarch64、Java 17；本机 SDK 的 adb 为不兼容架构，直接执行返回 Exec format error，因此尚无设备运行证据。外部 ARM64 aapt2 和运行参数只用于本机验证，不改工程构建配置。native 构建／APK 内容需另按 BUILDING 验证，不能把缺少正确 native 组件的 APK 称为完整交付。
+独立复审还发现 actual engine pause 的跨存储窗口：Room 已提交新实际 run pause，receipt 却仍只记旧 preparing/resume key。
+`6c35c24` 在 engine entry 同步绑定实际 key，保留旧仍可能 durable 的 key，先完成绑定再允许新 pause 提交。
+Unknown 仅接受同 receipt 该代两个精确恢复 key；正常 Paused 只接受实际 key，下一代不累计历史 key。
+绑定回调失败先结算 Unknown 保 gate；失配的 protected child pause 在 claim monitor 内拒绝退回普通无 cap resume。
+Resume、UI pause 识别与 Stop 共用 exact 匹配；恢复 child profile 与 ceiling，parentless 证据仍计 metadata 容量。
+回归新增同进程/两次重启、两种 crash 顺序、wrong session/key/generation、parentless metadata 与 production wiring 场景。
 
-阶段 3/4 审计报告、最终检查结果和未验证项将在后续阶段补入；本文件中未列出实际结果的检查均不得视为已通过。
+## 已实现：当前聊天任务入口
 
-### 阶段 0 实测结果
+ChatScreen 按需显示当前 parent 的 child 胶囊，无关联活动/需处理任务时不占空间；终态不常驻。
+摘要区分 Queued、Running、Paused、Timeout、Unknown；Timeout 明示可能仍运行，不提供默认重派或强制解锁。
+点击打开已有 TaskManager 并定位 parent group；进入子会话仍走已有 open 路径，Stop 沿用 exact generation ownership。
+入口只读既有 receipt / queue / pause flows，不创建第二任务状态源、不添加 dispatch API；七语言 strings 同步。
+已添加 JVM 摘要/任务行测试，Compose entry 3 场景与真实 TaskManager parent focus 1 场景；执行状态见下表。
 
-- 在基线 cf4301d、生产源码未改变时，相关 JVM baseline **9 类、108 tests、0 failures、0 errors、0 skipped**，Gradle 退出 0，耗时 779.71 秒。精确命令及输出：外部检查目录 `baseline-1798809934.log`；XML 副本 `baseline-results/`；机器记录 `results.jsonl`。
-- 用例覆盖既有 DispatchIndex/DispatchResume、SessionConcurrencyManager/Lock、BackgroundDispatch、TaskListRows、SubagentBudgetGate、SubagentSkill 和 AgentExecutionBudget。此结果不是完整全量 tests、UI 设备验收或新规格已满足的证明。
-- 已用 `verify-native-reuse.py` 核对缓存 source-built native 的 30 个 native/script 输入与 399 个 proot 跟踪输入、proot pin 以及 9 个库哈希。输入与当前基线一致，可供后续本地 release build 复用；本轮未重新构建 native，尚无 APK 输出。
+## 关键失败与修复记录
 
-- 旧行为复现已实测：同一份 `ChildDispatchBaselineReproductionTest` 在基线生产代码上 **4 tests、3 failures、0 errors、0 skipped**，恰为 same-parent、restored Unknown、Paused 三项未拒绝；Completed 正控通过。外部证据 `red-1798810777.log`、`red-results/`、`red-summary.json`，退出 1。测试 fixture 保持原字节以供集成后同例复测。
+首轮 runtime 编译报 JVM Method too large，已将 engine 终态持久化收尾拆成成员 helper；失败不算 tests 执行。
+第三棒全 tests 因 client disconnect 被 Gradle 取消，无最终退出/XML；7008 PASSED markers 不计完整通过。
+旧 metadata-cap 断言先实测 8 tests / 1 failure，再改为 cap1 拒绝、cap2 允许，不放宽生产容量。
+`3448239` recovery 实测 **27 tests、0 failures/errors/skipped**，exit0；其后全 tests 因发现上述 P1 主动终止。
+该结果只证明旧代码定向回归；下表使用 `6c35c24` 新增 model/callback/wiring 回归及全量验收的新结果。
+旧全 fixtures 417/0 exit0，但运行末尾 Kotlin 已变化，只作 scanner fixture 历史证据，不作最终冻结源码验收。
+
+首次 lint 与后续首轮 release build 分别在会话中断后无退出结果。每次均确认进程已退出及输入未变，仅恢复未完成步骤，保留已有完整成功记录。两次中断记录为 GRADLE6-INTERRUPTION.json 与 GRADLE7-BUILD-INTERRUPTION.json。
+
+第六棒首轮全量实测 11915 tests、5 failures、0 errors、1 skipped。5红来自旧容量与源码接线合同断言；核对真实决定点后只修订4个JVM测试文件，未改生产逻辑。唯一skip为FastioCopyTest的不可读目录测试，既有assume在root宿主跳过；该文件未改。修订理由和负控见外部TEST6-METADATA.md / TEST6-WIRING.md，最终复验如下。
+
+初次汇总错误地将9个staging库当成APK全部JNI库。实际还有既有terminal-emulator:0.118.0依赖的libtermux.so。已核基线依赖及APK/AAR逐字节相同，修正外部验收脚本并重新通过完整10库集合校验，APK字节未变。详见外部NATIVE7-COMPLETE-SET.md。
+
+## 最终验证与交付
+
+检查目录 `/root/workspace/rikka-reliability-checks/`；`results.jsonl` 与 `SCAN6-RESULTS.jsonl` 保存版本、精确命令、UTC、退出码。
+全部实测目标为 `6752939a983bfe1add1adf8e040d2dcf7a12abc3`；最终 `GRADLE6-EXIT.json` 为 exit0。
+全量 JVM 使用无 filter 的 `:app:testReleaseUnitTest`，已核对新 XML 时间戳、实际 testcase 与完整退出，过滤 recovery 未替代全量。
+
+| 检查 | 冻结代码最终结果 / 证据 |
+| --- | --- |
+| `旧合同断言 / 决定点负控` | exit 0；5 类、44 tests、0 failures、0 errors、0 skipped；XML `contracts-results-1798816860/`；305.52 秒；`contracts-1798816860.log` |
+| `Recovery / 新身份回归` | exit 0；4 类、33 tests、0 failures、0 errors、0 skipped；XML `recovery-results-1798817166/`；13.34 秒；`recovery-1798817166.log` |
+| `全量 release JVM / 原4例复测` | exit 0；1181 类、11918 tests、0 failures、0 errors、1 skipped；XML `tests-results-1798817179/`；279.77 秒；`tests-1798817179.log` |
+| `全 scan` | exit 0；122 门、含 host C++ 实际 ALL PASS，无 C++ skip；207.6 秒；`scan6-scan-1798816860.log` |
+| `完整 scanner fixtures` | exit 0；417 pass / 0 fail；起止 HEAD/工作树冻结；685.76 秒；`scan6-fixtures-1798817068.log` |
+| `:app:compileDebugAndroidTestKotlin` | exit 0；仅编译，未在设备执行；495.23 秒；`instrumentation-1798817459.log` |
+| `:app:lintDebug` | exit 0；Lint 8.9.0，与 CI 一致；报告项 {'Information': 2, 'Warning': 63}，无 Error/Fatal；报告 `lint6-lint-results-debug.*`；1141.21 秒；`lint-1798818360.log` |
+| `:app:assembleRelease` | exit 0；下述 APK verifier 另行核验通过；1285.68 秒；`build-1798819797.log` |
+
+最终 APK 大小 **14720703 bytes**，SHA256 `18adc0747f76b8d4c9a3ad8cff688efb14398448214749411f0cad911a458f7d`。
+`apk-verification.json` / `.log` 核验全部 10 个 JNI 库的完整集合与 ELF：9 个 staging 库与缓存 hash 相同，另一个既有 Termux 依赖库与 resolved AAR 字节相同，rootfs、退休重复 asset 缺席、debug leak guard、证书、apksigner 与 aapt2 badging；四项外部校验均 exit0。
+实际签名为本地 Android Debug 证书，不能更新公开 release。
+
+`FINAL6-VERIFICATION.json` 汇总新结果。基线 fixture 4 例（旧版 3 个失败与 1 个正控）、DispatchResume 13 例、ChildStopCommitRace 4 例、ChildEngineIdentity 3 例均在最终全量执行、通过且无 skip。
+新增 Compose entry 3 场景与真实 TaskManager parent focus 1 场景只完成仪器测试源码编译，未声称设备执行。
+
+交付目录命名为 `/root/workspace/rikka-reliability-delivery-<finalCommit前7位>/`，具体最终 SHA 与绝对路径见外部 `FINAL-REPORT.md` / 交付 `manifest.json`。
+交付包含本地签名 APK、基线到最终提交的完整 binary patch、报告、无 keystore 证据包和 `SHA256SUMS`。
+打包器在独立临时 Git index 应用 patch 并比较 final tree，复算 APK 副本与全部交付文件 hash；核验结果记录在交付 manifest 与最终报告。
+
+## 环境与未验证边界
+
+宿主 aarch64 / Java17；外部 ARM64 aapt2、内存参数与 native staging 为本机适配，工程构建配置未因此修改。
+Lint 使用 `android.experimental.lint.version=8.9.0`，与 `.github/workflows/build-apk.yml` 相同。
+Native 复用本机此前 source-built/staged 缓存，本轮未重建；build前核对30 native/script输入、399 proot输入、pin与9库hash。
+APK内另验完整10库（9个staging库与1个既有Termux AAR库）/rootfs/debug leak/证书；单有 Gradle build exit0 不足，须核 verifier 与最终 wrapper 退出。
+本地 release 使用 Android Debug 证书，不能更新公开 release；未 push、merge main、发布或安装。
+SDK adb 架构不兼容，无设备 instrumentation、TalkBack、旋转、短屏截图/录屏、live stale-stop 或 kernel owner映射实测。
+无1/2 session槽 Normal/Elevated真实 queue latency、terminal rate、RSS/OOM或系统强杀试点；JVM不替代设备压力验证。
+阶段3未实施DB迁移/round-trip，阶段4未实施Storage整改/性能验收；审计建议保留为未来独立批准事项。
