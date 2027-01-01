@@ -429,12 +429,16 @@ class ContextPauseLifecycleInstrumentedTest {
             providerType = ProviderType.openAI, credentialType = ProviderCredential.apiKey,
         )
         vm.currentModel = model.model
+        // A single repeated character stops the loop at the repetition guard.
+        // Keep the same CJK token estimate and reach the next request's capacity check.
+        val answer = CharArray(200_000) { '一' + (it % 1_024) }.concatToString()
+        assertFalse("The fixture must permit a length continuation", isRepetitionDominated(answer))
         mailboxResponder = { directory, request ->
             check(request.getBoolean("streaming"))
             check(workerRequests.size == 1) { "A known oversized continuation must not dispatch" }
             File(directory, ModelExecutionService.STREAM_FILE).appendText(listOf(
                 ChatStreamJsonl.encode(LLMStreamChunk.Started),
-                ChatStreamJsonl.encode(LLMStreamChunk.Text("中".repeat(200_000))),
+                ChatStreamJsonl.encode(LLMStreamChunk.Text(answer)),
                 ChatStreamJsonl.encode(LLMStreamChunk.Finished(stopReason = "length", truncated = false)),
                 ChatStreamJsonl.DONE_LINE,
             ).joinToString("\n", postfix = "\n"))
@@ -496,9 +500,10 @@ class ContextPauseLifecycleInstrumentedTest {
 
     @Test fun post_dispatch_pause_save_failure_clears_only_its_temporary_pending_intent() = runBlocking {
         val generated = database.chatExecutionDao()
+        val injectedFailure = "Injected context-pause save failure"
         val gated = object : ChatExecutionDao by generated {
             override suspend fun putPause(pause: ContextPauseEntity) {
-                if (pause.reason == ContextPauseDescriptor.CONTEXT_LIMIT) error("Injected context-pause save failure")
+                if (pause.reason == ContextPauseDescriptor.CONTEXT_LIMIT) error(injectedFailure)
                 generated.putPause(pause)
             }
         }
@@ -510,7 +515,10 @@ class ContextPauseLifecycleInstrumentedTest {
             vm.sendMessage("Keep the response if pause metadata cannot be saved")
         }
         withTimeout(15_000) { vm.isStreaming.first { !it } }
-        assertNotNull(vm.error.value)
+        // A response already exists, so reportAgentLoopError displays the failure on that row.
+        val assistant = vm.messages.value.single { it.role == "assistant" }
+        assertEquals(injectedFailure, assistant.error)
+        assertEquals(200_000, assistant.content.length)
         assertEquals(null, vm.contextPause.value)
         assertEquals(null, vm.pendingContextSend)
         assertEquals(null, generated.pause(sid))
