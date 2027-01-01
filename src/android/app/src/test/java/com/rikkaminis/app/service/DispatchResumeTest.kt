@@ -1,9 +1,12 @@
 package com.rikkaminis.app.service
 
 import com.rikkaminis.app.ui.chat.BackgroundDispatch
+import com.rikkaminis.app.ui.chat.resumedBackgroundDispatch
+import com.rikkaminis.app.agent.runtime.ChildDispatchPolicy
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -13,6 +16,50 @@ class DispatchResumeTest {
 
     private fun restart(rows: List<DispatchTask>) =
         DispatchIndex.restored(JSONArray(rows.map { it.storageJson() }).toString())
+
+    @Test fun legacyLinkedPauseReceiptsKeepTheChildCeilingThroughTheProductionResumeFactory() {
+        for (status in listOf("Paused", "Unknown")) {
+            // Persisted before child_profile existed: parent linkage is still child identity.
+            val json = JSONObject().put("dispatch_id", "legacy-$status")
+                .put("parent_session_id", "parent").put("session_id", "child")
+                .put("status", status).put("updated_at", 1L).put("generation", 2L)
+                .put("user_message_id", "user").put("run_id", "paused-run")
+            assertFalse(json.has("child_profile"))
+            val restored = DispatchIndex.restored(JSONArray().put(json).toString()).single()
+            assertFalse(restored.childProfile)
+            assertNull(restored.resumed("foreign", "paused-run", 2))
+            assertNull(restored.resumed("child", "foreign-run", 2))
+            val resumed = checkNotNull(restored.resumed("child", "paused-run", 2))
+            val entered = mutableListOf<String>()
+            val background = resumed.resumedBackgroundDispatch(onEnterRun = { entered += it }) {}
+            assertEquals(resumed.id, background.id)
+            assertEquals(3L, background.generation)
+            assertEquals("user", background.userMessageId)
+            assertTrue(background.isChild)
+            assertTrue(background.hasChildCeiling)
+            assertNull(background.ceilingFor("paused-run"))
+            background.enterRun("actual-run")
+            assertEquals(listOf("actual-run"), entered)
+            assertEquals(ChildDispatchPolicy.ceiling, background.ceilingFor("actual-run"))
+            assertNull(background.ceilingFor("unrelated-run"))
+        }
+    }
+
+    @Test fun explicitChildProfileRetainsResumeLimitsWithoutAParentWhileOrdinaryReceiptsStayOrdinary() {
+        for (status in listOf("Paused", "Unknown")) {
+            for (profiledChild in listOf(false, true)) {
+                val detached = paused.copy(parentId = null, childProfile = profiledChild, status = status)
+                val restored = restart(listOf(detached)).single()
+                val resumed = checkNotNull(restored.resumed("child", "old", 30))
+                val background = resumed.resumedBackgroundDispatch(onEnterRun = {}) {}
+                assertEquals(profiledChild, background.isChild)
+                assertEquals(profiledChild, background.hasChildCeiling)
+                background.enterRun("actual-run")
+                assertEquals(if (profiledChild) ChildDispatchPolicy.ceiling else null,
+                    background.ceilingFor("actual-run"))
+            }
+        }
+    }
 
     @Test fun firstSendSurvivesRestartWithoutExecutionOccupancyButRetainsMetadataCapacity() {
         val queued = initial.withPendingSend("id", "child", "user", "pending")
@@ -58,9 +105,7 @@ class DispatchResumeTest {
             assertEquals("user", resumed.userMessageId)
             assertEquals(1L, resumed.generation)
             assertTrue(resumed.childProfile)
-            val background = BackgroundDispatch(resumed.id, generation = resumed.generation,
-                isChild = true,
-                childCeiling = com.rikkaminis.app.agent.runtime.ChildDispatchPolicy.ceiling.takeIf { resumed.childProfile }) {}
+            val background = resumed.resumedBackgroundDispatch(onEnterRun = {}) {}
             assertNull(background.ceilingFor("pending"))
             background.enterRun("actual-engine-run")
             assertEquals(32, background.ceilingFor("actual-engine-run")?.maxProviderAttempts)
@@ -152,14 +197,12 @@ class DispatchResumeTest {
         assertTrue(receipt.protectsMetadata)
         assertTrue(DispatchIndex.isActiveChild(listOf(receipt), "child"))
         val nested = DispatchTask("nested", "child", "grandchild", "Running", 40, childProfile = true)
-        assertEquals("dispatch_nested", DispatchIndex.refusal(listOf(receipt), nested, 8, newChild = true))
+        assertEquals("dispatch_nested", DispatchIndex.refusal(listOf(receipt), nested, 8, childDispatch = true))
         val resumed = checkNotNull(receipt.resumed("child", roomKey, 50))
         assertEquals(nextGeneration, resumed.generation)
         assertEquals("id", resumed.id)
         assertEquals("user", resumed.userMessageId)
-        val background = BackgroundDispatch(resumed.id, generation = resumed.generation,
-            isChild = resumed.parentId != null || resumed.childProfile,
-            childCeiling = com.rikkaminis.app.agent.runtime.ChildDispatchPolicy.ceiling.takeIf { resumed.childProfile }) {}
+        val background = resumed.resumedBackgroundDispatch(onEnterRun = {}) {}
         assertNull(background.ceilingFor(roomKey))
         background.enterRun("resumed-engine")
         assertEquals(com.rikkaminis.app.agent.runtime.ChildDispatchPolicy.ceiling,

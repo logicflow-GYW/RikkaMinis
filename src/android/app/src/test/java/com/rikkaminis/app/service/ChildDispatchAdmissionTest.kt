@@ -41,10 +41,12 @@ class ChildDispatchAdmissionTest {
         assertTrue(unresolved.none { it.outstanding })
     }
 
-    @Test fun ordinaryExistingSessionSendHasNoNewChildProfileOrPerParentNewChildGate() {
+    @Test fun unparentedOrdinaryContinuationDoesNotConsumeTheParentsOutstandingChildGate() {
         val running = child("running")
-        assertNull(DispatchIndex.refusal(listOf(running), child("ordinary"), 10, false))
-        assertEquals("dispatch_nested", DispatchIndex.refusal(listOf(running), child("nested", running.sessionId), 10, false))
+        val ordinary = DispatchTask("ordinary", null, "ordinary-session", "Running", 2L)
+        assertNull(DispatchIndex.refusal(listOf(running), ordinary, 10))
+        assertFalse(ordinary.childProfile)
+        assertEquals("dispatch_nested", DispatchIndex.refusal(listOf(running), child("nested", running.sessionId), 10))
     }
 
     @Test fun detachedUnresolvedChildrenRetainEvidenceAndConsumeMetadataCapacity() {

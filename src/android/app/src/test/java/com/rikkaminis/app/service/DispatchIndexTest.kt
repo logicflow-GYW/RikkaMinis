@@ -59,7 +59,7 @@ class DispatchIndexTest {
         assertEquals("dispatch_metadata_capacity", DispatchIndex.refusal(restored, pending("next"), 1))
         assertNull(DispatchIndex.refusal(restored, pending("next"), 2))
         assertEquals("parent_child_capacity", DispatchIndex.refusal(
-            restored, pending("next"), 2, newChild = true,
+            restored, pending("next"), 2, childDispatch = true,
         ))
         val recoveredPause = restored.last()
         assertTrue(recoveredPause.holdsPause)

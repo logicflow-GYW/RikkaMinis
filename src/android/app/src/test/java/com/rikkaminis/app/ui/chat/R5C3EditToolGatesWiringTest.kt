@@ -140,12 +140,19 @@ class R5C3EditToolGatesWiringTest {
         assertTrue("the dispatch call site is gone", call > 0)
         assertTrue(
             "dispatch must refuse past the run deadline before prompting",
-            body.indexOf("activeRunBudget?.isExpired() == true") in 0 until call,
+            body.indexOf("parentBudget?.isExpired() == true") in 0 until call,
         )
         // The single dispatch charge moved to the common admission transaction:
         // charging here would double-charge spawn and omit native CLI children.
         assertTrue("the shared path must identify this exact parent run",
-            body.indexOf(".put(\"parentRunId\", traceObserver.activeRunId)") in 0 until call)
+            body.indexOf(".put(\"parentRunId\", parentRunId)") in 0 until call)
+        assertTrue("the frozen run must originate in the active engine turn",
+            body.indexOf("val parentRunId = traceObserver.activeRunId") in 0 until call)
+        assertTrue("both initial and atomic admission must recheck this caller",
+            body.contains("verifyCaller = verifyParent"))
+        assertTrue(body.contains("streamingClaimToken === parentClaimToken"))
+        assertTrue(body.contains("streamingClaimEpoch == parentClaimEpoch"))
+        assertTrue(body.contains("traceObserver.activeRunBudget === parentBudget"))
         assertSharedDispatchCharge(dispatchChargeSources())
     }
 
@@ -154,7 +161,9 @@ class R5C3EditToolGatesWiringTest {
         val sources = dispatchChargeSources()
         for ((file, token) in listOf(
             "debug/ChatMutationMethods.kt" to "DispatchTasks.begin(",
+            "service/DispatchTasks.kt" to "DispatchAdmission.reserve(",
             "service/DispatchTasks.kt" to "ParentRunDispatches.admit(",
+            "service/DispatchTasks.kt" to "publish(true)",
             "agent/runtime/ChildDispatchPolicy.kt" to "return run.budget.admitChildDispatch(reserve)",
             "agent/runtime/AgentExecutionBudget.kt" to "providerAttemptsUsed++",
         )) {
@@ -185,12 +194,22 @@ class R5C3EditToolGatesWiringTest {
             begin >= 0 && create > begin)
         assertTrue("admission refusal must return before starting a child",
             common.substring(begin, create).contains("?.let { return refusal(it) }"))
-        val dispatch = sources.getValue("service/DispatchTasks.kt")
-            .substringAfter("    fun begin(").substringBefore("    fun bindPendingSend(")
-        assertTrue("new children must enter the exact parent-run budget transaction",
-            dispatch.contains("return ParentRunDispatches.admit(requireNotNull(task.parentId), parentRunId, verifyCaller) {"))
-        assertTrue("the admission transaction must durably reserve its receipt",
-            dispatch.contains("publish(context, listOf(task) + rows.value, sync = true)"))
+        assertTrue("creation and child policy must come from the tested mode",
+            common.contains("val mode = PromptDispatchMode(existingId, parentId)"))
+        assertTrue(common.contains("sessionId, mode.childDispatch, parentRunId, verifyCaller)"))
+        assertTrue(common.contains("val dispatch = mode.background(dispatchId,"))
+        val source = sources.getValue("service/DispatchTasks.kt")
+        val dispatch = source.substringAfter("    fun begin(").substringBefore("    fun bindPendingSend(")
+        assertTrue("all prompt modes must enter the tested admission transaction",
+            dispatch.contains("DispatchAdmission.reserve({ rows.value }, task, capacity, parentRunId, verifyCaller)"))
+        assertTrue("the admission transaction must durably publish the actual receipt",
+            dispatch.contains("publish(context, listOf(task) + rows.value, sync)"))
+        val admission = source.substringAfter("internal object DispatchAdmission {")
+            .substringBefore("internal object DispatchTasks {")
+        assertTrue("children must enter the exact parent-run budget transaction",
+            admission.contains("return ParentRunDispatches.admit(requireNotNull(task.parentId), parentRunId, verifyCaller) {"))
+        assertTrue("only the child transaction requests synchronous publication",
+            admission.substringAfter("ParentRunDispatches.admit(").contains("publish(true)"))
         val registry = sources.getValue("agent/runtime/ChildDispatchPolicy.kt")
             .substringAfter("    fun admit(").substringBefore("    fun isChild(")
         assertTrue("the registry must select this run rather than a replacement",

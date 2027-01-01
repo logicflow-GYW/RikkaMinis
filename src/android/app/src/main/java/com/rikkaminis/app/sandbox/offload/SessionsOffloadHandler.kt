@@ -370,14 +370,16 @@ class SessionsOffloadHandler(
     private fun cmdSend(args: OffloadArgs, request: NativeOffloadRequest): NativeOffloadResult {
         val owner = request.hostOwner?.takeIf { it.isCurrent() }
         val caller = owner?.sessionId?.let(ChatViewModelStore::resolveSessionId)
-        val parentRunId = owner?.runId
+        val parentRunId = owner?.runId?.takeIf { it.isNotBlank() }
         // A child cannot erase or forge its parent by changing guest environment.
-        // Existing-session sends need a verified shell, but do not require an
-        // active agent run or receive the new-child quota/profile.
-        val newChild = (args.get("session") ?: args.get("id")).isNullOrBlank()
+        // An active parent run owns either target form. A shell without a run
+        // may continue an existing session without linking a parent receipt.
+        val createSession = (args.get("session") ?: args.get("id")).isNullOrBlank()
+        val childDispatch = parentRunId != null
+        val envRunId = request.env["MINIS_AGENT_RUN_ID"]?.takeIf { it.isNotBlank() }
         val ownerProblem = when {
             caller == null -> "dispatch_owner_unavailable"
-            newChild && (parentRunId == null || request.env["MINIS_AGENT_RUN_ID"] != parentRunId) -> "parent_run_unavailable"
+            envRunId != parentRunId || (createSession && !childDispatch) -> "parent_run_unavailable"
             else -> null
         }
         if (!com.rikkaminis.app.data.SubagentPrefs.isEnabled(context)) {
@@ -417,10 +419,9 @@ class SessionsOffloadHandler(
 
         val params = org.json.JSONObject()
             .put("prompt", prompt)
-            .put("parentSessionId", caller)
-            .put("parentRunId", parentRunId)
             .put("wait", !async)
             .put("waitTimeout", waitTimeoutSec)
+        if (childDispatch) params.put("parentSessionId", caller).put("parentRunId", parentRunId)
         if (!sessionId.isNullOrBlank()) params.put("sessionId", sessionId)
 
         return try {

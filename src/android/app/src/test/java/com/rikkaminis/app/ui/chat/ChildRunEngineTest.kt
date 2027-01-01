@@ -21,6 +21,8 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
+import com.rikkaminis.app.service.DispatchIndex
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.*
@@ -68,6 +70,61 @@ class ChildRunEngineTest {
         assertEquals(minOf(2, AgentRuntimeLimitsPrefs.maxConcurrentTools()), b.maxConcurrentTools)
         assertEquals(600_000L, b.deadlineMonotonicMs - b.startedAtMonotonicMs)
         assertNull(b.maxEstimatedTokens)
+    }
+
+    private fun restoredChild(status: String, profileOnly: Boolean = false): BackgroundDispatch {
+        val json = JSONObject().put("dispatch_id", "restored-$status-$profileOnly")
+            .put("session_id", "restored-child").put("status", status).put("updated_at", 1L)
+            .put("user_message_id", "restored-user").put("run_id", "exact-pause")
+        if (profileOnly) json.put("child_profile", true)
+        else json.put("parent_session_id", "restored-parent") // legacy: no child_profile
+        val receipt = DispatchIndex.restored(JSONArray().put(json).toString()).single()
+        return checkNotNull(receipt.resumed("restored-child", "exact-pause", 2L))
+            .resumedBackgroundDispatch(onEnterRun = {}) {}
+    }
+
+    @Test fun restoredLegacyAndProfileOnlyChildrenApplyEveryCapToTheRealEngineBudget() = runTest(dispatcher) {
+        for (status in listOf("Paused", "Unknown")) for (profileOnly in listOf(false, true)) {
+            val dispatch = restoredChild(status, profileOnly)
+            val h = FakeAgentLoopHost()
+            val o = observer()
+            var captured: AgentExecutionBudget? = null
+            h.streamAction = { captured = o.activeRunBudget }
+            h.scripts.add(answer())
+            withContext(dispatch) { engine(h, o).runAgentLoop(provider(), null) }
+            assertTrue(dispatch.isChild)
+            assertTrue(dispatch.hasChildCeiling)
+            val b = checkNotNull(captured)
+            assertEquals(minOf(32, AgentRuntimeLimitsPrefs.maxTurns()), b.maxTurns)
+            assertEquals(minOf(32, AgentRuntimeLimitsPrefs.maxProviderAttempts()), b.maxProviderAttempts)
+            assertEquals(minOf(48, AgentRuntimeLimitsPrefs.maxToolCalls()), b.maxToolCalls)
+            assertEquals(minOf(24, AgentRuntimeLimitsPrefs.maxShellCommands()), b.maxShellCommands)
+            assertEquals(minOf(4, AgentRuntimeLimitsPrefs.maxCompactionCalls()), b.maxCompactionCalls)
+            assertEquals(minOf(2, AgentRuntimeLimitsPrefs.maxConcurrentTools()), b.maxConcurrentTools)
+            assertEquals(600_000L, b.deadlineMonotonicMs - b.startedAtMonotonicMs)
+            assertNull(b.maxEstimatedTokens)
+        }
+    }
+
+    @Test fun restoredLegacyAndProfileOnlyChildrenInterruptSlowProviderAtTheirDeadline() = runTest(dispatcher) {
+        for (status in listOf("Paused", "Unknown")) for (profileOnly in listOf(false, true)) {
+            val h = FakeAgentLoopHost().apply { budgetClock = { testScheduler.currentTime } }
+            var providerCancelled = false
+            h.scripts.add(TurnScript(afterChunks = {
+                try { delay(700_000) } finally { providerCancelled = true }
+            }))
+            val start = testScheduler.currentTime
+            val result = withContext(restoredChild(status, profileOnly)) {
+                engine(h).runAgentLoop(provider(), null)
+            }
+            assertTrue(result is AgentLoopRunResult.ContextPaused)
+            assertTrue(providerCancelled)
+            assertEquals(600_000L, testScheduler.currentTime - start)
+            assertEquals("run_budget_deadline_reached", h.contextPauses.single().reason)
+            assertEquals(1, h.streamRequests.size)
+            assertTrue(h.autoRetryCalls.isEmpty())
+            assertTrue(h.fallbackTriggers.isEmpty())
+        }
     }
 
     @Test fun largerEnvelopeNeverRaisesUserGlobalLimits() = runTest(dispatcher) {

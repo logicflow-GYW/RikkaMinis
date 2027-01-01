@@ -124,7 +124,7 @@ internal object DispatchIndex {
         rows.any { it.sessionId == sessionId && ((it.parentId != null || it.childProfile) &&
             it.status in setOf("Running", "Timeout", "Paused", "Unknown")) }
 
-    fun refusal(rows: List<DispatchTask>, row: DispatchTask, capacity: Int, newChild: Boolean = false): String? = when {
+    fun refusal(rows: List<DispatchTask>, row: DispatchTask, capacity: Int, childDispatch: Boolean = row.childProfile): String? = when {
         row.id.isBlank() || row.sessionId.isBlank() || row.id.length > 128 -> "dispatch_invalid_id"
         rows.any { it.id == row.id } -> "dispatch_duplicate"
         row.sessionId.startsWith("__new__") -> "session_is_draft"
@@ -132,7 +132,7 @@ internal object DispatchIndex {
         row.parentId != null && isActiveChild(rows, row.parentId) -> "dispatch_nested"
         rows.any { it.sessionId == row.sessionId && it.outstanding } -> "session_busy"
         rows.count { it.outstanding } >= capacity -> "dispatch_capacity"
-        newChild && rows.any { it.parentId == row.parentId && it.blocksChildAdmission } -> "parent_child_capacity"
+        childDispatch && rows.any { it.parentId == row.parentId && it.blocksChildAdmission } -> "parent_child_capacity"
         rows.count { it.protectsMetadata } >= capacity -> "dispatch_metadata_capacity"
         else -> null
     }
@@ -181,6 +181,31 @@ internal object DispatchIndex {
     }
 }
 
+/** Admission and durable publication share one lock, including existing-session children. */
+internal object DispatchAdmission {
+    @Synchronized
+    fun reserve(
+        receipts: () -> List<DispatchTask>, task: DispatchTask, capacity: Int,
+        parentRunId: String?, verifyCaller: (() -> Boolean)?, publish: (Boolean) -> Unit,
+    ): String? {
+        if (task.parentId != null && !task.childProfile) return "dispatch_child_required"
+        if ((task.childProfile && task.parentId.isNullOrBlank()) ||
+            (task.childProfile && parentRunId.isNullOrBlank()) ||
+            (!task.childProfile && parentRunId != null)) return "parent_run_unavailable"
+        if (task.childProfile && verifyCaller == null) return "dispatch_owner_changed"
+        if (verifyCaller?.invoke() == false) return "dispatch_owner_changed"
+        if (task.parentId != null && ParentRunDispatches.isChild(task.parentId, parentRunId)) return "dispatch_nested"
+        DispatchIndex.refusal(receipts(), task, capacity)?.let { return it }
+        if (task.childProfile) {
+            return ParentRunDispatches.admit(requireNotNull(task.parentId), parentRunId, verifyCaller) {
+                publish(true)
+            }
+        }
+        publish(false)
+        return null
+    }
+}
+
 internal object DispatchTasks {
     private const val PREFS = "dispatch_tasks"
     private const val KEY = "recent"
@@ -211,22 +236,15 @@ internal object DispatchTasks {
     @Synchronized
     fun begin(
         context: Context, id: String, parentId: String?, sessionId: String,
-        newChild: Boolean = false, parentRunId: String? = null, verifyCaller: (() -> Boolean)? = null,
+        childDispatch: Boolean = parentId != null, parentRunId: String? = null, verifyCaller: (() -> Boolean)? = null,
     ): String? {
         load(context)
         val task = DispatchTask(id, parentId?.takeIf { it.isNotBlank() }, sessionId,
-            "Running", System.currentTimeMillis(), childProfile = newChild)
+            "Running", System.currentTimeMillis(), childProfile = childDispatch)
         val capacity = SessionConcurrencyManager.effectiveMax + AgentRuntimeLimitsPrefs.queueAdmission()
-        if (verifyCaller?.invoke() == false) return "dispatch_owner_changed"
-        if (task.parentId != null && ParentRunDispatches.isChild(task.parentId, parentRunId)) return "dispatch_nested"
-        DispatchIndex.refusal(rows.value, task, capacity, newChild)?.let { return it }
-        if (newChild) {
-            return ParentRunDispatches.admit(requireNotNull(task.parentId), parentRunId, verifyCaller) {
-                publish(context, listOf(task) + rows.value, sync = true)
-            }
+        return DispatchAdmission.reserve({ rows.value }, task, capacity, parentRunId, verifyCaller) { sync ->
+            publish(context, listOf(task) + rows.value, sync)
         }
-        publish(context, listOf(task) + rows.value)
-        return null
     }
 
     /** Bind under the send claim monitor, before its preparing pause can become durable. */

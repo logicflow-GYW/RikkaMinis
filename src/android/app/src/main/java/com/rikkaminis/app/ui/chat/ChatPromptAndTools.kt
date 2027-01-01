@@ -543,6 +543,19 @@ internal suspend fun ChatViewModel.executeSpawnAgentTool(argsJson: String): Tool
     // carry it, and replaying one must not dead-end on a missing `task`.
     val task = args.optString("task", "").trim().ifBlank { args.optString("query", "").trim() }
     val title = args.optString("tool_title", "Sub-agent").ifBlank { "Sub-agent" }
+    // Carry this turn's authority across pin/slot suspension. A stopped or
+    // replaced parent must not lend the replacement turn's dispatch allowance.
+    val parentSessionId = activeSessionId
+    val parentRunId = traceObserver.activeRunId
+    val parentBudget = traceObserver.activeRunBudget
+    val parentClaimToken = streamingClaimToken
+    val parentClaimEpoch = streamingClaimEpoch
+    val verifyParent: () -> Boolean = {
+        _isStreaming.value && activeSessionId == parentSessionId &&
+            !parentRunId.isNullOrBlank() && traceObserver.activeRunId == parentRunId &&
+            parentBudget != null && traceObserver.activeRunBudget === parentBudget &&
+            streamingClaimToken === parentClaimToken && streamingClaimEpoch == parentClaimEpoch
+    }
 
     // [INCR-1117 A-F06] The switch is a hard gate, not only a schema/prompt
     // filter. Reading `SubagentPrefs` at schema/prompt build time leaves a
@@ -559,7 +572,7 @@ internal suspend fun ChatViewModel.executeSpawnAgentTool(argsJson: String): Tool
 
     // Avoid charging an attempt, pinning or lending the slot for a known
     // nested call. DispatchTasks.begin repeats this under its admission lock.
-    if (com.rikkaminis.app.service.DispatchTasks.isActiveChild(activeSessionId)) {
+    if (com.rikkaminis.app.service.DispatchTasks.isActiveChild(parentSessionId)) {
         return ToolExecutionResult(
             "Error: dispatch_nested. A child task cannot delegate. Return the remaining steps to its parent.",
             false, toolTitle = title,
@@ -576,7 +589,7 @@ internal suspend fun ChatViewModel.executeSpawnAgentTool(argsJson: String): Tool
 
     // Dispatch deadline. The common admission transaction charges the existing
     // provider counter only after all child gates and durable reservation succeed.
-    if (traceObserver.activeRunBudget?.isExpired() == true) {
+    if (parentBudget?.isExpired() == true) {
         return ToolExecutionResult(
             "Error: run deadline reached — sub-agent dispatch refused",
             false, toolTitle = title,
@@ -601,14 +614,14 @@ internal suspend fun ChatViewModel.executeSpawnAgentTool(argsJson: String): Tool
     // value is used in the timeout envelope below, so the message the caller
     // reads names the wait it actually experienced.
     val waitSeconds = SubagentSkill.effectiveWaitSeconds(
-        budgetRemainingMs = traceObserver.activeRunBudget?.remaining()?.millisRemaining,
+        budgetRemainingMs = parentBudget?.remaining()?.millisRemaining,
         capSeconds = SubagentSkill.WAIT_TIMEOUT_SECONDS,
     )
 
     val params = JSONObject()
         .put("prompt", SubagentSkill.buildTaskPrompt(task))
-        .put("parentSessionId", activeSessionId)
-        .put("parentRunId", traceObserver.activeRunId)
+        .put("parentSessionId", parentSessionId)
+        .put("parentRunId", parentRunId)
         .put("dispatchId", java.util.UUID.randomUUID().toString())
         .put("wait", true)
         .put("waitTimeout", waitSeconds)
@@ -631,7 +644,7 @@ internal suspend fun ChatViewModel.executeSpawnAgentTool(argsJson: String): Tool
     // cancellation land between the pin WRITE and its bookkeeping, and let a
     // new window read a pin that the previous window was about to undo.
     com.rikkaminis.app.data.SubagentDispatchPin.begin(
-        sessionId = activeSessionId,
+        sessionId = parentSessionId,
         readPinnedAt = { chatRepository.getSession(it)?.pinnedAt },
         pin = { chatRepository.pinSession(it, true) },
     )
@@ -642,10 +655,11 @@ internal suspend fun ChatViewModel.executeSpawnAgentTool(argsJson: String): Tool
             // Same audited headless-session chain ScheduledTaskRunner and
             // `minis-sessions-cli send` already use in release (both product
             // features); sinking it out of the debug package is backlog HEADLESS-SINK.
-            com.rikkaminis.app.service.SessionConcurrencyManager.awaitingChild(activeSessionId,
-                remainingMs = traceObserver.activeRunBudget?.let { budget -> { budget.remaining().millisRemaining } }) {
+            com.rikkaminis.app.service.SessionConcurrencyManager.awaitingChild(parentSessionId,
+                remainingMs = parentBudget?.let { budget -> { budget.remaining().millisRemaining } }) {
                 // debug-ok: sub-agent dispatch reuses the existing headless-session sink
-                com.rikkaminis.app.debug.ChatMutationMethods.prompt(context, params).also { childReply = it }
+                com.rikkaminis.app.debug.ChatMutationMethods.prompt(context, params,
+                    verifyCaller = verifyParent).also { childReply = it }
             }
         } catch (deadline: com.rikkaminis.app.service.ParentSlotDeadlineExceeded) {
             traceObserver.t7BudgetStopReason = "deadline_reached"
@@ -671,7 +685,7 @@ internal suspend fun ChatViewModel.executeSpawnAgentTool(argsJson: String): Tool
         // then the Room calls) is what let a new window slip in between and be
         // unpinned by this one.
         val restored = com.rikkaminis.app.data.SubagentDispatchPin.end(
-            sessionId = activeSessionId,
+            sessionId = parentSessionId,
             readPinnedAt = { chatRepository.getSession(it)?.pinnedAt },
             unpin = { chatRepository.pinSession(it, false) },
         )
@@ -679,7 +693,7 @@ internal suspend fun ChatViewModel.executeSpawnAgentTool(argsJson: String): Tool
             AppLogger.warning(
                 ChatViewModel.TAG,
                 "SubagentDispatchPin: could not restore the parent's pin for " +
-                    "session=$activeSessionId; the record is kept for a later window",
+                    "session=$parentSessionId; the record is kept for a later window",
             )
         }
     }

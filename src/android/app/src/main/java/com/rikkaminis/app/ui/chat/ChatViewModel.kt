@@ -50,6 +50,7 @@ import com.rikkaminis.app.tools.ToolExecutionResult
 import com.rikkaminis.app.tools.ToolFailureHook
 import com.rikkaminis.app.offload.OffloadPermissionManager
 import com.rikkaminis.app.service.SessionActivityTracker
+import com.rikkaminis.app.service.DispatchTask
 import com.rikkaminis.app.service.DispatchTasks
 import com.rikkaminis.app.service.SessionConcurrencyManager
 import com.rikkaminis.app.util.Utf16Sanitizer
@@ -103,6 +104,20 @@ internal enum class SendAdmission {
     STARTED,
     QUEUED,
     CONTEXT_PAUSED,
+}
+
+/** Keep legacy linked receipts and explicitly profiled children under the same resume limits. */
+internal fun DispatchTask.resumedBackgroundDispatch(
+    onEnterRun: BackgroundDispatch.(String) -> Unit,
+    onFinish: BackgroundDispatch.(String) -> Unit,
+): BackgroundDispatch {
+    val isChildDispatch = parentId != null || childProfile
+    val resumedUserId = requireNotNull(userMessageId)
+    return BackgroundDispatch(id, generation = generation,
+        isChild = isChildDispatch,
+        childCeiling = com.rikkaminis.app.agent.runtime.ChildDispatchPolicy.ceiling.takeIf { isChildDispatch },
+        onEnterRun = onEnterRun, onFinish = onFinish,
+    ).apply { persistedUser(resumedUserId) }
 }
 
 class ChatViewModel(
@@ -5074,15 +5089,13 @@ class ChatViewModel(
             }
             claimStreamingSlot(_isStreaming) {
                 if (receipt != null) {
-                    claimToken = BackgroundDispatch(receipt.id, generation = receipt.generation,
-                        isChild = receipt.parentId != null || receipt.childProfile,
-                        childCeiling = com.rikkaminis.app.agent.runtime.ChildDispatchPolicy.ceiling.takeIf { receipt.childProfile },
+                    claimToken = receipt.resumedBackgroundDispatch(
                         onEnterRun = { actualRun ->
                             DispatchTasks.bindEnteredRun(context, id, receipt.sessionId,
                                 requireNotNull(userMessageId), actualRun, generation)
                         }) { status ->
                         DispatchTasks.finish(context, id, status, userMessageId, runId, assistantMessageId, receipt.generation)
-                    }.apply { persistedUser(requireNotNull(receipt.userMessageId)) }
+                    }
                 }
                 streamingClaimToken = claimToken
                 streamEpoch++

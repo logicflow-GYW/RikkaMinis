@@ -60,7 +60,8 @@ Protected metadata 与执行槽分开计量：保留中的恢复证据计容量�
 Operation deadline 触发取消并保存可恢复进度；清理/持久化可追加时间，不是精确物理杀进程时限。
 
 CLI 从 socket kernel peer 经 PersistentShell owner 关联原 run，共同入口再次核验 owner 未替换；不信任 guest 自报 parent 身份。
-新 child 必须有可验证原 run；`send --session` 普通续聊不套新 child profile / once quota，但仍需来源核实。
+经核实的 active parent run 发起 `send --session` 也属于 child dispatch：复用 session 只影响是否创建会话，不豁免 parent run 一次准入、parent session outstanding gate 或 child hard ceiling。
+没有 parent run 的普通 existing-session continuation 保持普通预算，仍需来源核实，且不写入 parent-linked receipt。
 无法核实来源时拒绝，纯交互 TerminalSession 无映射时不保证支持 send；未添加宽松回退。
 
 ## 已实现：Stop、恢复与精确身份
@@ -134,7 +135,16 @@ ChatScreen 按需显示当前 parent 的 child 胶囊，无关联活动/需处�
 Lint 使用 `android.experimental.lint.version=8.9.0`，与 `.github/workflows/build-apk.yml` 相同。
 Native 复用本机此前 source-built/staged 缓存，本轮未重建；build前核对30 native/script输入、399 proot输入、pin与9库hash。
 APK内另验完整10库（9个staging库与1个既有Termux AAR库）/rootfs/debug leak/证书；单有 Gradle build exit0 不足，须核 verifier 与最终 wrapper 退出。
-本地 release 使用 Android Debug 证书，不能更新公开 release；未 push、merge main、发布或安装。
-SDK adb 架构不兼容，无设备 instrumentation、TalkBack、旋转、短屏截图/录屏、live stale-stop 或 kernel owner映射实测。
+本地 release 使用 Android Debug 证书，不能更新公开 release。基线 feature tip `a55dd30355e64dc49a3fe78c9a648ce8e3509f58` 已推送，并通过云端 [run #3808](https://github.com/logicflow-GYW/RikkaMinis/actions/runs/53168622451) 编译与正式签名校验；该结果仅覆盖基线。未 merge main、公开发布或安装。
+本次复审修复保留在独立分支 `test/reliability-ui-acceptance-20270102`，未推送或触发 CI；新增验证证据与设备限制见后续复审记录。
+原本地交付时 SDK adb 架构不兼容；本次复审可运行宿主 adb，但 `adb devices -l` 无已连接设备。无设备 instrumentation、TalkBack、旋转、短屏截图/录屏、live stale-stop 或 kernel owner 映射实测。
 无1/2 session槽 Normal/Elevated真实 queue latency、terminal rate、RSS/OOM或系统强杀试点；JVM不替代设备压力验证。
 阶段3未实施DB迁移/round-trip，阶段4未实施Storage整改/性能验收；审计建议保留为未来独立批准事项。
+
+## 复审修复：既有会话派发、旧 receipt 恢复与 UI 连通
+
+在 `a55dd30` 基线上补齐两个运行路径：是否创建 ChatSession 与是否为 parent-originated child dispatch 分开决定；已核实 parent run 向既有会话派发也经过同一原子 admission，保留 child profile 和运行上限。普通无 parent run 的续聊不写 parent lineage，无法验证来源或试图降级 child profile 时结构化拒绝。
+
+恢复时统一以 `parentId != null || childProfile` 决定 child 身份和 ceiling；因此旧格式未存 `child_profile` 但仍有 parent 的 Paused / Unknown receipt，在精确 pause resume 后仍有 child limits 和 deadline。新格式中 parent 脱钩但 profile 保留的 receipt 也继续受限；没有修改序列化迁移或删除语义。
+
+新增真实 `ChildTaskEntry` → `TaskManagerSheet` 聚焦测试，以及 Stop 确认期间 receipt generation 更换 / 原 receipt 终结后 replacement 运行的测试；确认 identity 未变确实会 cancel 的正控同时保留。设备执行状态和实际 JVM / instrumentation 编译结果以外部 `/root/workspace/rikka-ui-acceptance-checks/REPORT.md` 为准，不以源码存在冒充设备验证。
