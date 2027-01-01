@@ -75,4 +75,34 @@ class BackgroundDispatchTest {
         assertEquals("Paused", paused.await())
         assertEquals("run_budget_turns", paused.pauseReason)
     }
+
+    @Test fun `cancelled generation stays unresolved until both its job and durable stop ack finish`() = runBlocking {
+        val updates = mutableListOf<String>()
+        val request = BackgroundDispatch("d", generation = 7, isChild = true) { updates += it }
+        val job = Job()
+        request.attach(job)
+        request.requireStopAcknowledgement()
+        job.cancel()
+        assertTrue(updates.isEmpty())
+        assertNull(withTimeoutOrNull(1) { request.await() })
+        request.acknowledgeStop()
+        request.acknowledgeStop()
+        assertEquals("Cancelled", request.await())
+        assertEquals(listOf("Cancelled"), updates)
+        assertEquals(7L, request.generation)
+    }
+
+    @Test fun `durable ack alone cannot terminate a still running child`() = runBlocking {
+        val updates = mutableListOf<String>()
+        val request = BackgroundDispatch("d") { updates += it }
+        val job = Job()
+        request.attach(job)
+        request.requireStopAcknowledgement()
+        request.acknowledgeStop()
+        assertTrue(updates.isEmpty())
+        assertTrue(job.isActive)
+        job.cancel()
+        assertEquals("Cancelled", request.await())
+        assertEquals(listOf("Cancelled"), updates)
+    }
 }

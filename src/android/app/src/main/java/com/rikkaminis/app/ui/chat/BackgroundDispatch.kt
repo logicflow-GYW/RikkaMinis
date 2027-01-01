@@ -36,11 +36,26 @@ internal fun backgroundBusyReason(
  */
 internal class BackgroundDispatch(
     val id: String,
+    val generation: Long = 0,
+    val isChild: Boolean = false,
+    private val childCeiling: AgentRunBudgetCeilings.Ceiling? = null,
     private val onFinish: BackgroundDispatch.(String) -> Unit,
 ) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<BackgroundDispatch>
 
     private val terminal = CompletableDeferred<String>()
+    private var needsStopAcknowledgement = false
+    private var stopAcknowledged = false
+    private var deferredCancellation = false
+
+    @Synchronized
+    fun requireStopAcknowledgement() { needsStopAcknowledgement = true }
+
+    @Synchronized
+    fun acknowledgeStop() {
+        stopAcknowledged = true
+        if (deferredCancellation) finish("Cancelled")
+    }
     @Volatile var userMessageId: String? = null
         private set
     @Volatile var runId: String? = null
@@ -59,7 +74,9 @@ internal class BackgroundDispatch(
         scheduledCeiling = AgentRunBudgetCeilings.lookup(sessionId)
     }
 
-    fun ceilingFor(run: String) = scheduledCeiling?.takeIf { run == runId }
+    val hasChildCeiling: Boolean get() = childCeiling != null
+
+    fun ceilingFor(run: String) = (childCeiling ?: scheduledCeiling)?.takeIf { run == runId }
 
     fun persistedUser(messageId: String) {
         userMessageId = messageId
@@ -102,7 +119,12 @@ internal class BackgroundDispatch(
         }
     }
 
+    @Synchronized
     fun finish(status: String) {
+        if (status == "Cancelled" && needsStopAcknowledgement && !stopAcknowledged) {
+            deferredCancellation = true
+            return
+        }
         if (terminal.complete(status)) onFinish(status)
     }
 

@@ -62,13 +62,13 @@ class DispatchIndexTest {
         assertEquals(done.take(DispatchIndex.HISTORY), DispatchIndex.trim(done + cancelled))
     }
 
-    @Test fun `only the newest valid pause per chat is exempt from history rotation`() {
+    @Test fun `all unresolved child gates survive rotation even without a resumable pause key`() {
         val paused = pending("held").settle("Paused", 11L, "user", "run")
         val older = paused.copy(id = "old", runId = "old-run")
         val invalid = pending("invalid").settle("Paused", 10L)
         val other = pending("other").settle("Paused", 10L, "other-user", "other-run")
         val done = List(DispatchIndex.HISTORY) { pending("done-$it").settle("Error", 12L) }
-        assertEquals(done + paused + other, DispatchIndex.trim(done + listOf(paused, older, invalid, other)))
+        assertEquals(done + listOf(paused, older, invalid, other), DispatchIndex.trim(done + listOf(paused, older, invalid, other)))
     }
 
     @Test fun `cancelled or paused work has no successful answer and no capacity charge`() {

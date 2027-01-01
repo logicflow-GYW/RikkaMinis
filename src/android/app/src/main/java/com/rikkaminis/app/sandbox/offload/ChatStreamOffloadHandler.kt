@@ -528,14 +528,15 @@ object ChatStreamOffloadHandler {
                 // after this collector returns, so the ACK/delete must wait
                 // for its explicit commit. Captured here because the
                 // NonCancellable cleanup cannot ask the job afterwards.
-                val userCancelled = !currentCoroutineContext().isActive
+                val childDeadline = currentCoroutineContext()[com.rikkaminis.app.agent.runtime.ChildOperationDeadline]?.expired == true
+                val userCancelled = !currentCoroutineContext().isActive && !childDeadline
                 internalRunCancelCleanup(
                     writeCancel = {
                         // Signal a cancel ONLY if we have not yet seen a terminal
                         // state (normal DONE / error must NOT get a cancel shoved
                         // at it).
                         if (!terminalSeen) {
-                            if (deathCleanup) {
+                            if (deathCleanup || childDeadline) {
                                 // [LOOP-1030 R2 M2] This cancel was written by the
                                 // death cleanup, not by the user. `cancel.death`
                                 // marks it so recovery treats stream.jsonl as
@@ -555,7 +556,7 @@ object ChatStreamOffloadHandler {
                         // tombstone for a late intent; do not append cleanup time to the budget.
                         if (!acceptExpired) awaitTerminalAndWorkerExitThenDelete(
                             context, dir, runId,
-                            requireTranscriptCommit = doneSeen && !userCancelled &&
+                            requireTranscriptCommit = (doneSeen || childDeadline) && !userCancelled &&
                                 commitHandle != null,
                             commitHandle = commitHandle,
                         )

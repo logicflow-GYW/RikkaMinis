@@ -73,6 +73,14 @@ class PersistentShell(
     @Volatile
     private var process: Process? = null
 
+    /** Kernel SO_PEERCRED identifies the tracer that owns native-offload sockets. */
+    internal fun captureOffloadProcess(peerPid: Int): Any? {
+        val captured = process ?: return null
+        return captured.takeIf { it.isAlive && processPid(it) == peerPid }
+    }
+    internal val offloadProcessIdentity: Any? get() = process?.takeIf { it.isAlive }
+    @Volatile internal var commandAgentRunId: String? = null
+
     @Volatile
     private var stdinWriter: BufferedWriter? = null
 

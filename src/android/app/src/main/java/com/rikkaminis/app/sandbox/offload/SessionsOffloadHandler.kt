@@ -95,7 +95,7 @@ class SessionsOffloadHandler(
                 "list" -> cmdList(args)
                 "search" -> cmdSearch(args)
                 "messages" -> cmdMessages(args)
-                "send" -> cmdSend(args, request.sessionId?.let(ChatViewModelStore::resolveSessionId))
+                "send" -> cmdSend(args, request)
                 "status" -> cmdStatus(args, request)
                 else -> {
                     // [da1032-C] ISSUE-08: the list is built from SUBCOMMANDS —
@@ -367,7 +367,19 @@ class SessionsOffloadHandler(
      * blocks for the final assistant text, `--async` returns immediately with
      * the session id so the caller can poll via `messages`.
      */
-    private fun cmdSend(args: OffloadArgs, caller: String?): NativeOffloadResult {
+    private fun cmdSend(args: OffloadArgs, request: NativeOffloadRequest): NativeOffloadResult {
+        val owner = request.hostOwner?.takeIf { it.isCurrent() }
+        val caller = owner?.sessionId?.let(ChatViewModelStore::resolveSessionId)
+        val parentRunId = owner?.runId
+        // A child cannot erase or forge its parent by changing guest environment.
+        // Existing-session sends need a verified shell, but do not require an
+        // active agent run or receive the new-child quota/profile.
+        val newChild = (args.get("session") ?: args.get("id")).isNullOrBlank()
+        val ownerProblem = when {
+            caller == null -> "dispatch_owner_unavailable"
+            newChild && (parentRunId == null || request.env["MINIS_AGENT_RUN_ID"] != parentRunId) -> "parent_run_unavailable"
+            else -> null
+        }
         if (!com.rikkaminis.app.data.SubagentPrefs.isEnabled(context)) {
             val err = errorEnvelope(
                 "send",
@@ -380,6 +392,8 @@ class SessionsOffloadHandler(
                 OffloadOutput.formatBody(err.toString(2), args) + "\n",
             )
         }
+        if (ownerProblem != null) return NativeOffloadResult(EXIT_INVALID_ARGS,
+            OffloadOutput.formatBody(errorEnvelope("send", "SEND_REFUSED", ownerProblem).toString(2), args) + "\n")
         val prompt = args.get("prompt")
         if (prompt.isNullOrBlank()) {
             val err = errorEnvelope(
@@ -404,13 +418,14 @@ class SessionsOffloadHandler(
         val params = org.json.JSONObject()
             .put("prompt", prompt)
             .put("parentSessionId", caller)
+            .put("parentRunId", parentRunId)
             .put("wait", !async)
             .put("waitTimeout", waitTimeoutSec)
         if (!sessionId.isNullOrBlank()) params.put("sessionId", sessionId)
 
         return try {
             val result = runBlocking {
-                com.rikkaminis.app.debug.ChatMutationMethods.prompt(context, params)
+                com.rikkaminis.app.debug.ChatMutationMethods.prompt(context, params, verifyCaller = { owner?.isCurrent() == true })
             }
             // [deep-audit-1044 A-04] `ChatMutationMethods.prompt` does NOT throw
             // for a dropped send — it answers with a structured `status`

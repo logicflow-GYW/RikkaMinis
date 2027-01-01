@@ -17,6 +17,13 @@ import kotlinx.coroutines.ensureActive
 import com.rikkaminis.app.agent.runtime.AgentExecutionBudget
 import com.rikkaminis.app.agent.runtime.BudgetExhaustedReason
 import com.rikkaminis.app.agent.runtime.AgentRunBudgetCeilings
+import com.rikkaminis.app.agent.runtime.ChildDispatchPolicy
+import com.rikkaminis.app.agent.runtime.ChildRunDeadline
+import com.rikkaminis.app.agent.runtime.ChildRunDeadlineExceeded
+import com.rikkaminis.app.agent.runtime.withinChildDeadline
+import com.rikkaminis.app.agent.runtime.ParentRunDispatches
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import com.rikkaminis.app.agent.runtime.AgentRunEvent
 import com.rikkaminis.app.agent.runtime.AgentRunPhase
 import com.rikkaminis.app.agent.runtime.AgentRunState
@@ -518,6 +525,23 @@ internal class AgentLoopEngine(
         withContext(Dispatchers.IO) { handle.discard() }
     }
 
+    private fun recordChildDeadlineReached() {
+        traceObserver.t7BudgetStopReason = "deadline_reached"
+        traceObserver.t7Reduce(AgentRunEvent.DeadlineReached())
+    }
+
+    private suspend fun executeWithinChildDeadline(
+        deadline: ChildRunDeadline?, block: suspend () -> ToolExecutionResult,
+    ): ToolExecutionResult = try {
+        deadline.withinChildDeadline(block)
+    } catch (expired: ChildRunDeadlineExceeded) {
+        recordChildDeadlineReached()
+        ToolExecutionResult(
+            "Child run deadline reached. Tool outcome is unknown; inspect existing work before continuing.",
+            success = false, timedOut = true, outcomeKnown = false,
+        )
+    }
+
     /** Verbatim lift of ChatViewModel.runAgentLoop entry (FE-5 route C step 3). */
     internal suspend fun runAgentLoop(
         provider: LLMProvider,
@@ -568,14 +592,15 @@ internal class AgentLoopEngine(
             maxTurns = runtimeLimits.maxTurns().let { user ->
                 if (ceiling != null) minOf(user, ceiling.maxTurns) else user
             },
-            maxProviderAttempts = runtimeLimits.maxProviderAttempts(),
-            maxToolCalls = runtimeLimits.maxToolCalls(),
-            maxShellCommands = runtimeLimits.maxShellCommands(),
-            maxCompactionCalls = runtimeLimits.maxCompactionCalls(),
-            maxConcurrentTools = runtimeLimits.maxConcurrentTools(),
+            maxProviderAttempts = ChildDispatchPolicy.cap(runtimeLimits.maxProviderAttempts(), ceiling?.maxProviderAttempts),
+            maxToolCalls = ChildDispatchPolicy.cap(runtimeLimits.maxToolCalls(), ceiling?.maxToolCalls),
+            maxShellCommands = ChildDispatchPolicy.cap(runtimeLimits.maxShellCommands(), ceiling?.maxShellCommands),
+            maxCompactionCalls = ChildDispatchPolicy.cap(runtimeLimits.maxCompactionCalls(), ceiling?.maxCompactionCalls),
+            maxConcurrentTools = ChildDispatchPolicy.cap(runtimeLimits.maxConcurrentTools(), ceiling?.maxConcurrentTools),
             maxEstimatedTokens = ceiling?.maxEstimatedTokens, // token 计数不稳定，观察期不强制
             monotonicClock = host::budgetClockMs,
         )
+        val childDeadline = ChildRunDeadline(observeBudget).takeIf { dispatch?.hasChildCeiling == true }
         traceObserver.activeRunBudget = observeBudget
         traceObserver.traceRunFile = traceObserver.newTraceFile(host.activeSessionId)
         traceObserver.releaseSessionId = host.activeSessionId
@@ -681,6 +706,7 @@ internal class AgentLoopEngine(
         }
 
         try {
+        ParentRunDispatches.register(guardSessionId, runId, observeBudget, dispatch?.isChild == true)
         // Count the same turns as consumeTurn, including any scheduled-run ceiling.
         val maxTurnsThisRun = observeBudget.maxTurns
         // [incr1113 F-03] One-shot capacity recovery for the USER TURN.
@@ -947,12 +973,68 @@ internal class AgentLoopEngine(
                     retryLogicalRoundId = logicalRoundId
                     break@turnLoop
                 }
+                suspend fun retainInterruptedProviderAttempt(): List<AgentContentPart> {
+                    materializeActiveTextBlock()
+                    loopState.pendingChunkSb.setLength(0)
+                    flushThinkingTailIfPending(loopState, turn, turnThinking, turnTextSb)
+                    loopState.finishThinkingBlock(turn)
+                    loopState.resetStreamThrottle()
+                    // Calls collected in this failed attempt have never
+                    // reached tool execution. Keep the received prose,
+                    // without saving orphan calls or inventing results.
+                    for (index in loopState.allToolBlocks.lastIndex downTo turnStartBlockIndex) {
+                        val block = loopState.allToolBlocks[index]
+                        if (block.kind == "tool_use") {
+                            loopState.allToolBlocks.removeAt(index)
+                            loopState.allToolInputs.remove(block.id)
+                            loopState.toolInputChunkRings.remove(block.id)
+                        }
+                    }
+                    attemptIds.rollback()
+                    toolCalls.clear()
+                    var savedReasoning = turnReasoningBlob
+                        ?: turnThinking.toString().takeIf { it.isNotEmpty() }
+                    val partialParts = host.buildTurnParts(
+                        loopState.allToolBlocks, loopState.unpersistedBlockStart, loopState.allToolInputs,
+                    ).ifEmpty {
+                        if (savedReasoning != null) listOf(AgentContentPart.Text("")) else emptyList()
+                    }
+                    if (partialParts.isNotEmpty()) {
+                        // Kept continuation segments share this row.
+                        // Replace only their still-uncommitted history
+                        // entries after the write receives a real receipt.
+                        var replaceFrom = host.agentHistory.size
+                        while (replaceFrom > 0) {
+                            val previous = host.agentHistory[replaceFrom - 1]
+                            if (previous.role == LLMMessage.Role.ASSISTANT && previous.dbMessageId == null) {
+                                savedReasoning = previous.reasoningContent?.let { it + savedReasoning.orEmpty() }
+                                    ?: savedReasoning
+                            } else if (!ContinuationHistoryMerge.isContinuationReminder(previous)) break
+                            replaceFrom--
+                        }
+                        val rowId = checkNotNull(persistTranscriptRow(
+                            loopState, partialParts, lastUsage, savedReasoning,
+                            turnBlockMeta(loopState), loopState.currentProvider.model.id, host.activeEntryId,
+                        )) { "Failed to save capacity-paused response" }
+                        while (host.agentHistory.size > replaceFrom) host.agentHistory.removeAt(host.agentHistory.lastIndex)
+                        host.agentHistory.add(LLMMessage(
+                            role = LLMMessage.Role.ASSISTANT,
+                            content = partialParts.filterIsInstance<AgentContentPart.Text>().joinToString("") { it.text },
+                            contentParts = partialParts,
+                            dbMessageId = rowId,
+                            reasoningContent = savedReasoning,
+                        ))
+                        markTurnPersisted(loopState, rowId)
+                    }
+                    loopState.accumulatedText += turnTextSb.toString()
+                    return partialParts
+                }
                 var priorCooldown = host.groupRouter.activeCooldown(routeEntryId)
                 try {
                     // Applies to direct picks and already-bound sessions too.
                     priorCooldown?.let { throw it.asRateLimit(System.currentTimeMillis()) }
                     val capacityKey = loopState.currentProvider.contextWindowScope()
-                    when (val prepared = requestPreparer.prepare(
+                    when (val prepared = childDeadline.withinChildDeadline { requestPreparer.prepare(
                         provider = loopState.currentProvider,
                         systemPrompt = systemPrompt,
                         requestedMaxTokens = maxTokens,
@@ -960,7 +1042,7 @@ internal class AgentLoopEngine(
                         calibrationPercent = calibrationRatioFor(loopState.currentProvider),
                         reminder = continuationRequestReminder,
                         windowOverride = correctedWindows[capacityKey],
-                    )) {
+                    ) }) {
                         is PrepareContextResult.Ready -> {
                             preflightMessages = prepared.messages
                             rawEstimate = prepared.rawEstimate
@@ -1055,6 +1137,7 @@ internal class AgentLoopEngine(
                         host.addAssistantPlaceholder(loopState.assistantId, requestThinkingLevel)
                         placeholderCreated = true
                     }
+                    childDeadline.withinChildDeadline {
                     host.streamChatTurnOffloaded(
                         provider = loopState.currentProvider,
                         messages = preflightMessages,
@@ -1473,6 +1556,7 @@ internal class AgentLoopEngine(
                     }
                 }
                     }  // end collect
+                    }  // end child deadline scope
                     currentCoroutineContext().ensureActive()
                     turnReplay = replayAttempt.finish(toolCalls)
                     // [stream-timing 2026-09-14] Summary for the consumer-visible
@@ -1526,6 +1610,13 @@ internal class AgentLoopEngine(
                         host.resetAutoRetry()
                     }
                 } catch (e: Exception) {
+                    if (e is ChildRunDeadlineExceeded) {
+                        currentCoroutineContext().ensureActive()
+                        recordChildDeadlineReached()
+                        retainInterruptedProviderAttempt()
+                        retryLogicalRoundId = logicalRoundId
+                        break@turnLoop
+                    }
                     turnReplay = null
                     currentCoroutineContext().ensureActive()
                     if (e is CancellationException && e.cause == null) throw e  // real job cancellation
@@ -1600,11 +1691,18 @@ internal class AgentLoopEngine(
                         // capacity even when every history action is disabled.
                         // One output-only retry is legal; history recovery still
                         // goes through the same bounded, policy-aware preparer.
-                        val prepared = requestPreparer.prepare(
-                            loopState.currentProvider, systemPrompt, MIN_MAX_TOKENS_CONST,
-                            MIN_MAX_TOKENS_CONST, calibrationRatioFor(loopState.currentProvider),
-                            continuationRequestReminder, calibratedWindow,
-                        )
+                        val prepared = try {
+                            childDeadline.withinChildDeadline { requestPreparer.prepare(
+                                loopState.currentProvider, systemPrompt, MIN_MAX_TOKENS_CONST,
+                                MIN_MAX_TOKENS_CONST, calibrationRatioFor(loopState.currentProvider),
+                                continuationRequestReminder, calibratedWindow,
+                            ) }
+                        } catch (expired: ChildRunDeadlineExceeded) {
+                            recordChildDeadlineReached()
+                            retainInterruptedProviderAttempt()
+                            retryLogicalRoundId = logicalRoundId
+                            break@turnLoop
+                        }
                         val ready = prepared as? PrepareContextResult.Ready
                         val changed = ready != null &&
                             (ready.messages != beforeMessages || ready.maxTokens != beforeMax)
@@ -1613,59 +1711,7 @@ internal class AgentLoopEngine(
                             // A stream can report capacity after emitting content.
                             // This exit bypasses the normal turn fold: materialize
                             // its throttled tails and commit them before pausing.
-                            materializeActiveTextBlock()
-                            loopState.pendingChunkSb.setLength(0)
-                            flushThinkingTailIfPending(loopState, turn, turnThinking, turnTextSb)
-                            loopState.finishThinkingBlock(turn)
-                            loopState.resetStreamThrottle()
-                            // Calls collected in this failed attempt have never
-                            // reached tool execution. Keep the received prose,
-                            // without saving orphan calls or inventing results.
-                            for (index in loopState.allToolBlocks.lastIndex downTo turnStartBlockIndex) {
-                                val block = loopState.allToolBlocks[index]
-                                if (block.kind == "tool_use") {
-                                    loopState.allToolBlocks.removeAt(index)
-                                    loopState.allToolInputs.remove(block.id)
-                                    loopState.toolInputChunkRings.remove(block.id)
-                                }
-                            }
-                            attemptIds.rollback()
-                            toolCalls.clear()
-                            var savedReasoning = turnReasoningBlob
-                                ?: turnThinking.toString().takeIf { it.isNotEmpty() }
-                            val partialParts = host.buildTurnParts(
-                                loopState.allToolBlocks, loopState.unpersistedBlockStart, loopState.allToolInputs,
-                            ).ifEmpty {
-                                if (savedReasoning != null) listOf(AgentContentPart.Text("")) else emptyList()
-                            }
-                            if (partialParts.isNotEmpty()) {
-                                // Kept continuation segments share this row.
-                                // Replace only their still-uncommitted history
-                                // entries after the write receives a real receipt.
-                                var replaceFrom = host.agentHistory.size
-                                while (replaceFrom > 0) {
-                                    val previous = host.agentHistory[replaceFrom - 1]
-                                    if (previous.role == LLMMessage.Role.ASSISTANT && previous.dbMessageId == null) {
-                                        savedReasoning = previous.reasoningContent?.let { it + savedReasoning.orEmpty() }
-                                            ?: savedReasoning
-                                    } else if (!ContinuationHistoryMerge.isContinuationReminder(previous)) break
-                                    replaceFrom--
-                                }
-                                val rowId = checkNotNull(persistTranscriptRow(
-                                    loopState, partialParts, lastUsage, savedReasoning,
-                                    turnBlockMeta(loopState), loopState.currentProvider.model.id, host.activeEntryId,
-                                )) { "Failed to save capacity-paused response" }
-                                while (host.agentHistory.size > replaceFrom) host.agentHistory.removeAt(host.agentHistory.lastIndex)
-                                host.agentHistory.add(LLMMessage(
-                                    role = LLMMessage.Role.ASSISTANT,
-                                    content = partialParts.filterIsInstance<AgentContentPart.Text>().joinToString("") { it.text },
-                                    contentParts = partialParts,
-                                    dbMessageId = rowId,
-                                    reasoningContent = savedReasoning,
-                                ))
-                                markTurnPersisted(loopState, rowId)
-                            }
-                            loopState.accumulatedText += turnTextSb.toString()
+                            val partialParts = retainInterruptedProviderAttempt()
                             contextPause = ContextPauseDescriptor(
                                 (prepared as? PrepareContextResult.Blocked)?.reason ?: ContextPauseDescriptor.CONTEXT_LIMIT,
                                 runId, logicalRoundId, capacityKey, loopState.currentProvider.model.id,
@@ -1901,6 +1947,7 @@ internal class AgentLoopEngine(
                             // which is exactly the failure path the bound exists
                             // to avoid. The probe fails-open when no NetworkMonitor
                             // was ever started.
+                            childDeadline.withinChildDeadline {
                             com.rikkaminis.app.network.OfflineRetryHold.awaitConnected {
                                 com.rikkaminis.app.network.NetworkMonitor.activeMonitor
                                     ?.let { it.status.value == com.rikkaminis.app.network.NetworkMonitor.NetworkStatus.DISCONNECTED }
@@ -1910,6 +1957,12 @@ internal class AgentLoopEngine(
                                 host.setAutoRetryCountdown(remaining)
                                 kotlinx.coroutines.delay(1000)
                             }
+                            }
+                        } catch (expired: ChildRunDeadlineExceeded) {
+                            recordChildDeadlineReached()
+                            retainInterruptedProviderAttempt()
+                            retryLogicalRoundId = logicalRoundId
+                            break@turnLoop
                         } finally {
                             host.setAutoRetryCountdown(0)
                         }
@@ -4138,10 +4191,12 @@ internal class AgentLoopEngine(
                     }
                 }
                 val baseline = ParallelToolBatchBlocks.snapshot(sharedBlocks)
+                val toolSlots = Semaphore(observeBudget.maxConcurrentTools.coerceAtLeast(1))
                 val deferred = coroutineScope {
                     pending.map { p ->
                         val callBlocks = ParallelToolBatchBlocks.forkForCall(baseline)
                         Triple(p.id, callBlocks, async {
+                            toolSlots.withPermit {
                             val execStart = System.currentTimeMillis()
                             // [feat/tool-loop-guard] Same guarded dispatch as the sequential
                             // branch (this one is only reached by parallel-safe reads, so a
@@ -4153,13 +4208,16 @@ internal class AgentLoopEngine(
                             } else {
                                 ToolLoopScope.afterCall(
                                     guardSessionId, p.name, p.argsStr,
-                                    host.executeTool(p.name, p.argsStr, p.id, callBlocks, loopState.assistantId, loopState.accumulatedText),
+                                    executeWithinChildDeadline(childDeadline) {
+                                        host.executeTool(p.name, p.argsStr, p.id, callBlocks, loopState.assistantId, loopState.accumulatedText)
+                                    },
                                     guardVerdict,
                                 )
                             }
                             execMsById[p.id] = System.currentTimeMillis() - execStart
                             completedToolResults[p.id] = r
                             r
+                            }
                         })
                     }
                 }
@@ -4239,7 +4297,9 @@ internal class AgentLoopEngine(
                         replayRefused.set(true)
                         resultsById[p.id] = ToolLoopScope.refusal(p.name, guardVerdict.reason)
                     } else {
-                        resultsById[p.id] = host.executeTool(p.name, p.argsStr, p.id, loopState.allToolBlocks, loopState.assistantId, loopState.accumulatedText)
+                        resultsById[p.id] = executeWithinChildDeadline(childDeadline) {
+                            host.executeTool(p.name, p.argsStr, p.id, loopState.allToolBlocks, loopState.assistantId, loopState.accumulatedText)
+                        }
                         resultsById[p.id] = ToolLoopScope.afterCall(
                             guardSessionId, p.name, p.argsStr, resultsById[p.id]!!, guardVerdict,
                         )
@@ -4860,6 +4920,8 @@ internal class AgentLoopEngine(
             // Unexpected failure: rethrow so the caller's error handling
             // behaves exactly as before.
             throw e
+        } finally {
+            ParentRunDispatches.unregister(guardSessionId, runId)
         }
     }
 }

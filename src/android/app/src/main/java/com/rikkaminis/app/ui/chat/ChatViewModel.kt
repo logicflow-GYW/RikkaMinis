@@ -4286,9 +4286,10 @@ class ChatViewModel(
     )
 
     /** Check and cancel under the same claim monitor. Never stop the replacement stream. */
-    internal fun cancelDispatchIfOwned(dispatchId: String): Boolean = synchronized(_isStreaming) {
+    internal fun cancelDispatchIfOwned(dispatchId: String, expectedGeneration: Long? = null): Boolean = synchronized(_isStreaming) {
         val dispatch = streamingClaimToken as? BackgroundDispatch ?: return@synchronized false
-        if (dispatch.id != dispatchId || !dispatch.owns(streamingClaimToken, _isStreaming.value)) return@synchronized false
+        if (dispatch.id != dispatchId || (expectedGeneration != null && dispatch.generation != expectedGeneration) ||
+            !dispatch.owns(streamingClaimToken, _isStreaming.value)) return@synchronized false
         cancelStream()
         true
     }
@@ -4874,20 +4875,33 @@ class ChatViewModel(
         val compactAtStop = compactOperationToken
         val pausedAtStop = _contextPause.value
         val preparingAtStop = pendingContextSend
+        val dispatchAtStop = (streamingClaimToken as? BackgroundDispatch)?.takeIf {
+            (pausedAtStop != null || preparingAtStop != null) && it.owns(streamingClaimToken, _isStreaming.value)
+        }?.also { it.requireStopAcknowledgement() }
         val contextOnlyStop = !_isStreaming.value && pausedAtStop != null
         val stopPausedTurn = pausedAtStop != null || streamingClaimToken === pausedResumeClaimToken
         _contextPause.value = null
         pendingContextSend = null
         if (pausedAtStop != null) {
             _canResume.value = false
-            DispatchTasks.cancelPaused(context, pausedAtStop.sessionId, pausedAtStop.runId)
         }
-        listOfNotNull(pausedAtStop, preparingAtStop).distinct().forEach { owned ->
-            // Stop must survive immediate navigation away and VM teardown.
+        val stoppedContexts = listOfNotNull(pausedAtStop, preparingAtStop).distinct()
+        if (stoppedContexts.isNotEmpty()) {
+            // One acknowledgement covers every durable context owned at Stop.
+            // The job-completion callback independently proves the live run ended.
             viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
                 withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
-                    chatRepository.execution?.clearPauseIfOwned(owned.sessionId, owned.runId, owned.logicalRoundId)
-                    discardContextWorkingHistory(owned)
+                    val execution = chatRepository.execution
+                    val removed = stoppedContexts.map { owned ->
+                        val cleared = execution?.clearPauseIfOwned(owned.sessionId, owned.runId, owned.logicalRoundId) == true
+                        val absent = execution != null && execution.pause(owned.sessionId) == null
+                        discardContextWorkingHistory(owned)
+                        owned to (cleared || absent)
+                    }
+                    if (removed.all { it.second }) {
+                        removed.forEach { (owned, _) -> DispatchTasks.cancelPaused(context, owned.sessionId, owned.runId) }
+                        dispatchAtStop?.acknowledgeStop()
+                    }
                 }
             }
         }
@@ -5021,7 +5035,9 @@ class ChatViewModel(
                 // The stream claim and the receipt transition belong to one winner.
                 contextPauseAtResume?.takeIf { it.sessionId == activeSessionId }?.let { pause ->
                     DispatchTasks.resume(context, pause.sessionId, pause.runId)?.let { receipt ->
-                        claimToken = BackgroundDispatch(receipt.id) { status ->
+                        claimToken = BackgroundDispatch(receipt.id, generation = receipt.generation,
+                            isChild = receipt.parentId != null || receipt.childProfile,
+                            childCeiling = com.rikkaminis.app.agent.runtime.ChildDispatchPolicy.ceiling.takeIf { receipt.childProfile }) { status ->
                             DispatchTasks.finish(context, id, status, userMessageId, runId, assistantMessageId, receipt.generation)
                         }.apply { persistedUser(requireNotNull(receipt.userMessageId)) }
                     }

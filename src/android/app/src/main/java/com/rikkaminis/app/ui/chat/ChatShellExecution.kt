@@ -138,6 +138,7 @@ internal suspend fun executeShellCommandEngine(
     toolKey: String,
     onBlockUpdate: (displayContent: String) -> Unit,
     onProgressUpdate: (displayContent: String) -> Unit = {},
+    dispatchRunId: String? = null,
 ): ToolResultShell {
     val args = JSONObject(argsJson)
     var command = args.optString("command", "")
@@ -241,11 +242,13 @@ internal suspend fun executeShellCommandEngine(
         streamedLinesForDisplay(rawLine, toolKey, isPartial)?.let { onBlockUpdate(it) }
     }
 
+    command = commandWithAgentRun(command, dispatchRunId)
     var result = ExecutionCoordinator.execute(
         sessionId = dispatchSessionId,
         command = command,
         timeout = timeoutSec * 1000L,
         lineCallback = shellLineCallback,
+        agentRunId = dispatchRunId,
     )
     result = runWithBashRecovery(missingMarker, result, retry = {
         ExecutionCoordinator.execute(
@@ -253,6 +256,7 @@ internal suspend fun executeShellCommandEngine(
             command = command,
             timeout = timeoutSec * 1000L,
             lineCallback = shellLineCallback,
+            agentRunId = dispatchRunId,
         )
     }) {
         OnDemandBash.markDisappeared()
@@ -380,4 +384,12 @@ internal fun streamedLinesForDisplay(
 
 internal fun resetDisplayBuffer(toolKey: String = "default") {
     displayLineBuffers.remove(toolKey)
+}
+
+/** Stamp every command, including a command without an agent run, to prevent stale shell identity. */
+internal fun commandWithAgentRun(command: String, runId: String?): String {
+    require(runId == null || Regex("[A-Za-z0-9-]{1,128}").matches(runId))
+    val assignment = if (runId == null) "unset MINIS_AGENT_RUN_ID" else
+        "export MINIS_AGENT_RUN_ID='$runId'"
+    return "$assignment\n$command"
 }

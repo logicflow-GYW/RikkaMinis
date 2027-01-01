@@ -139,8 +139,8 @@ class DispatchResumeTest {
         val unrelated = initial.copy(id = "other", status = "Unknown", sessionId = "other",
             userMessageId = "user", runId = "r")
         val after = restart(DispatchIndex.trim(finished + recovered + unrelated))
-        assertEquals(DispatchIndex.HISTORY + 1, after.size)
-        val receipt = after.last()
+        assertEquals(DispatchIndex.HISTORY + 2, after.size)
+        val receipt = after.single { it.id == recovered.id }
         assertFalse(receipt.outstanding)
         assertEquals("Unknown", receipt.status)
         assertEquals("parent", receipt.parentId)

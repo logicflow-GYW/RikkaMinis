@@ -1,6 +1,8 @@
 package com.rikkaminis.app.debug
 
 import android.content.Context
+import com.rikkaminis.app.agent.runtime.ChildDispatchPolicy
+import com.rikkaminis.app.agent.runtime.ParentRunDispatches
 import androidx.core.content.FileProvider
 import com.rikkaminis.app.MinisApp
 import com.rikkaminis.app.data.model.ThinkingLevel
@@ -108,6 +110,7 @@ internal object ChatMutationMethods {
         // Internal callback only. Reserve the dispatch before the scheduler
         // creates its session and commits its own running marker.
         prepareScheduled: (suspend (java.util.UUID) -> Boolean)? = null,
+        verifyCaller: (() -> Boolean)? = null,
     ): JSONObject {
         val text = params.optString("prompt", "").ifEmpty {
             throw RPCException(-32602, "Missing 'prompt' param")
@@ -138,8 +141,12 @@ internal object ChatMutationMethods {
         }
         val parentId = (params.opt("parentSessionId") as? String)?.takeIf { it.isNotBlank() }
             ?.let(ChatViewModelStore::resolveSessionId)
-        DispatchTasks.begin(context, dispatchId, parentId, sessionId)?.let { return refusal(it) }
-        val dispatch = BackgroundDispatch(dispatchId) { status ->
+        val newChild = isNew && parentId != null
+        val parentRunId = (params.opt("parentRunId") as? String)?.takeIf { it.isNotBlank() }
+        if (parentId != null && !com.rikkaminis.app.data.SubagentPrefs.isEnabled(context)) return refusal("subagent_disabled")
+        DispatchTasks.begin(context, dispatchId, parentId, sessionId, newChild, parentRunId, verifyCaller)?.let { return refusal(it) }
+        val dispatch = BackgroundDispatch(dispatchId, isChild = parentId != null,
+            childCeiling = ChildDispatchPolicy.ceiling.takeIf { newChild }) { status ->
             DispatchTasks.finish(app, dispatchId, status, userMessageId, runId, assistantMessageId)
         }
         try {
@@ -175,7 +182,9 @@ internal object ChatMutationMethods {
                 attachments = attachments,
                 thinkingLevel = parseThinkingLevel(params),
                 wait = wait,
-                timeoutMs = timeoutSec * 1000L,
+                timeoutMs = if (newChild) minOf(timeoutSec * 1000L,
+                    ParentRunDispatches.remainingMs(requireNotNull(parentId), parentRunId) ?: 0L)
+                    else timeoutSec * 1000L,
                 dispatch = dispatch,
             )
             // An admitted job owns its terminal update, including async dispatch

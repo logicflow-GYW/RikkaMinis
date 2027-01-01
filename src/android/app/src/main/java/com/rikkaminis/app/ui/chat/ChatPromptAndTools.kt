@@ -330,10 +330,16 @@ internal suspend fun ChatViewModel.executeTool(
     traceObserver.t7Reduce(AgentRunEvent.ToolStarted(name))
 
     // T7-B: tool slot lease —— 工具执行期间占用一个并发工具槽位
-    // （budget 的 tryAcquireToolSlot，advisory），trace 侧登记 acquire；
+    // （budget 的 tryAcquireToolSlot，拒绝时不执行），trace 侧登记 acquire；
     // finally 无条件 release（成功/异常/取消都释放，不泄漏槽位）。
     val toolLease = "tool-$toolId-${traceObserver.activeRunId ?: "norun"}"
-    traceObserver.activeRunBudget?.tryAcquireToolSlot()
+    val toolBudget = traceObserver.activeRunBudget
+    val toolSlotDecision = toolBudget?.tryAcquireToolSlot()
+    if (toolSlotDecision is com.rikkaminis.app.agent.runtime.BudgetDecision.Denied) {
+        traceObserver.t7BudgetStopReason = if (toolSlotDecision.reason == com.rikkaminis.app.agent.runtime.BudgetExhaustedReason.DEADLINE_EXPIRED)
+            "deadline_reached" else "concurrent_tool_limit"
+        return ToolExecutionResult("Error: Agent budget exhausted (concurrent_tools)", false, toolTitle = toolTitle)
+    }
     traceObserver.t7ResourceAcquire(
         resourceType = AgentTraceRecorder.RESOURCE_TOOL_SLOT,
         resourceId = toolId,
@@ -396,7 +402,7 @@ internal suspend fun ChatViewModel.executeTool(
         }
     } finally {
         // T7-B: 无条件释放 tool slot —— 覆盖成功、普通异常、CancellationException
-        traceObserver.activeRunBudget?.releaseToolSlot()
+        toolBudget?.releaseToolSlot()
         traceObserver.t7ResourceRelease(
             resourceType = AgentTraceRecorder.RESOURCE_TOOL_SLOT,
             resourceId = toolId,
@@ -568,20 +574,17 @@ internal suspend fun ChatViewModel.executeSpawnAgentTool(argsJson: String): Tool
         )
     }
 
-    // Dispatch budget. One dispatch = one provider attempt on this run's
-    // ledger; an exhausted budget is a visible refusal, not a run stop.
+    // Dispatch deadline. The common admission transaction charges the existing
+    // provider counter only after all child gates and durable reservation succeed.
     if (traceObserver.activeRunBudget?.isExpired() == true) {
         return ToolExecutionResult(
             "Error: run deadline reached — sub-agent dispatch refused",
             false, toolTitle = title,
         )
     }
-    if (!traceObserver.t7ConsumeAndTrace(AgentTraceRecorder.DIMENSION_PROVIDER_ATTEMPTS) { it.consumeProviderAttempt() }) {
-        return ToolExecutionResult(
-            "Error: provider-attempt budget exhausted — sub-agent dispatch refused",
-            false, toolTitle = title,
-        )
-    }
+    // The shared admission path atomically consumes one PROVIDER_ATTEMPTS unit
+    // together with the once-per-run dispatch lease and durable receipt. Both
+    // spawn_agent and native CLI creation use that same parent budget.
 
     // Name the child after its task, at CREATION time. The auto-title
     // generator only fires while the row still reads "New Chat"
@@ -605,6 +608,7 @@ internal suspend fun ChatViewModel.executeSpawnAgentTool(argsJson: String): Tool
     val params = JSONObject()
         .put("prompt", SubagentSkill.buildTaskPrompt(task))
         .put("parentSessionId", activeSessionId)
+        .put("parentRunId", traceObserver.activeRunId)
         .put("dispatchId", java.util.UUID.randomUUID().toString())
         .put("wait", true)
         .put("waitTimeout", waitSeconds)
@@ -632,15 +636,22 @@ internal suspend fun ChatViewModel.executeSpawnAgentTool(argsJson: String): Tool
         pin = { chatRepository.pinSession(it, true) },
     )
 
+    var childReply: JSONObject? = null
     val result = try {
         try {
             // Same audited headless-session chain ScheduledTaskRunner and
             // `minis-sessions-cli send` already use in release (both product
             // features); sinking it out of the debug package is backlog HEADLESS-SINK.
-            com.rikkaminis.app.service.SessionConcurrencyManager.awaitingChild(activeSessionId) {
+            com.rikkaminis.app.service.SessionConcurrencyManager.awaitingChild(activeSessionId,
+                remainingMs = traceObserver.activeRunBudget?.let { budget -> { budget.remaining().millisRemaining } }) {
                 // debug-ok: sub-agent dispatch reuses the existing headless-session sink
-                com.rikkaminis.app.debug.ChatMutationMethods.prompt(context, params)
+                com.rikkaminis.app.debug.ChatMutationMethods.prompt(context, params).also { childReply = it }
             }
+        } catch (deadline: com.rikkaminis.app.service.ParentSlotDeadlineExceeded) {
+            traceObserver.t7BudgetStopReason = "deadline_reached"
+            return SubagentSkill.resultOf("Timeout", "Parent deadline reached while restoring its execution slot.",
+                childReply?.optString("sessionId").orEmpty(), true, title,
+                waitSeconds, params.getString("dispatchId"))
         } catch (ce: CancellationException) {
             // A user stop must not be reported as a sub-agent failure.
             throw ce
@@ -852,6 +863,7 @@ internal suspend fun ChatViewModel.executeShellCommand(
             executeShellCommandEngine(
                 argsJson = argsJson,
                 dispatchSessionId = activeSessionId,
+                dispatchRunId = traceObserver.activeRunId,
                 context = context,
                 toolKey = toolId,
                 onBlockUpdate = { displayContent ->

@@ -35,11 +35,13 @@ class SubagentBudgetGateTest {
         val deadlineAt = body.indexOf("activeRunBudget?.isExpired() == true")
         assertTrue("the dispatch must refuse past the run deadline", deadlineAt in 0 until promptAt)
 
-        val consumeAt = body.indexOf("DIMENSION_PROVIDER_ATTEMPTS")
-        assertTrue(
-            "one provider attempt must be charged to THIS run before the child runs",
-            consumeAt in 0 until promptAt,
-        )
+        // The charge moved into common admission so CLI and spawn share the
+        // atomic once-per-run lease. Its executable race/accounting contract is
+        // exercised by ChildDispatchPolicyTest rather than a tool-local charge.
+        val common = readRepoFile("src/android/app/src/main/java/com/rikkaminis/app/debug/ChatMutationMethods.kt")
+        assertTrue(common.indexOf("DispatchTasks.begin(") < common.indexOf("HeadlessChatRunner.ensureSession("))
+        assertTrue(body.contains(".put(\"parentRunId\", traceObserver.activeRunId)"))
+        assertFalse(body.contains("it.consumeProviderAttempt()"))
     }
 
     @Test
