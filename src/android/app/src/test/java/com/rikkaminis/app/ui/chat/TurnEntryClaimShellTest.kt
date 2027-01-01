@@ -89,7 +89,7 @@ class TurnEntryClaimShellTest {
                 // identity it captured instead of letting the tail re-read it.
                 assertTrue(
                     "$name: delegates its stream start, so it must pass $epochVar to the tail",
-                    body.contains("runRerunStreamTail(provider, label, $epochVar, claimToken)"),
+                    body.contains("runRerunStreamTail(provider, label, $epochVar, claimToken, drainOnCompletion = false)"),
                 )
                 continue
             }
@@ -141,14 +141,14 @@ class TurnEntryClaimShellTest {
             body.substring(guard).contains("return false"))
     }
 
-    // ── 4. both callers hand their captured identity to the tail ─────────
+    // ── 4. all callers hand their captured identity to the tail ──────────
 
     @Test
     fun `the tail is always called with the caller's captured identity`() {
         val callers = listOf(
             "ChatViewModel.kt" to "runRerunStreamTail(initialProvider, \"rerunFromToolBlock\", sendEpoch, claimToken)",
             "ChatViewModel.kt" to "runRerunStreamTail(provider, \"retryFromMessage\", sendEpoch, claimToken)",
-            "ChatModelRouting.kt" to "runRerunStreamTail(provider, label, switchEpoch, claimToken)",
+            "ChatModelRouting.kt" to "runRerunStreamTail(provider, label, switchEpoch, claimToken, drainOnCompletion = false)",
         )
         for ((file, call) in callers) {
             assertTrue("$file: missing call `$call`", source(file).contains(call))
@@ -163,6 +163,23 @@ class TurnEntryClaimShellTest {
             assertTrue("$file: 2-arg tail call would re-read the claim",
                 !text.contains("runRerunStreamTail(provider, label)"))
         }
+    }
+
+    @Test
+    fun `only a completed rerun still owning its claim can drain before releasing its slot`() {
+        val body = section("ChatTurnPersistence.kt", "internal suspend fun ChatViewModel.runRerunStreamTail(")
+        assertTrue(body.contains("drainOnCompletion: Boolean = true"))
+        val completed = body.indexOf("AgentLoopRunResult.Completed ->")
+        val failed = body.indexOf("AgentLoopRunResult.Failed ->")
+        val drain = Regex("""\bdrainQueuedPrompts\s*\(""").findAll(body).single().range.first
+        assertTrue(completed >= 0 && drain in (completed + 1) until failed)
+        val guard = body.substring(completed, drain)
+        assertTrue(guard.contains("drainOnCompletion && synchronized(_isStreaming)"))
+        assertTrue(guard.contains("streamJob === job && streamClaimStillOwned("))
+        assertTrue(guard.contains("sendEpoch = sendEpoch"))
+        assertTrue(guard.contains("callerToken = claimToken"))
+        assertTrue(guard.trimEnd().endsWith("if (mayDrain)"))
+        assertTrue(body.indexOf("SessionConcurrencyManager.releaseSlot(") > drain)
     }
 
     // ── 5. switchModelAndRerun: synchronous claim + released early exits ─

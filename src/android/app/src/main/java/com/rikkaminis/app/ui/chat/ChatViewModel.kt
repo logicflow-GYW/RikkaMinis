@@ -3805,6 +3805,8 @@ class ChatViewModel(
         val provider: LLMProvider = initialProvider
         val claimToken = Any()
         var sendEpoch = -1L
+        val resumeBeforeRetry = _canResume.value
+        val continueBeforeRetry = _fallbackContinue.value
         if (!claimStreamingSlot(_isStreaming) {
                 streamingClaimToken = claimToken
                 streamEpoch++
@@ -3823,17 +3825,6 @@ class ChatViewModel(
         val deletedMessages = messages.subList(index + 1, messages.size).toList()
 
         val retainedHead = messages.subList(0, index + 1)
-        _messages.value = retainedHead.withQueuedPrompts(_promptQueue.value)
-        // T-streaming-side-channel: scrub stream deltas pointing at
-        // messages we just truncated so they can't resurface later.
-        val keptIds = retainedHead.mapTo(mutableSetOf()) { it.id }
-        retainStreamFlushStates(keptIds)
-        if (_streamingById.value.isNotEmpty()) {
-            _streamingById.value = _streamingById.value.filterKeys { it in keptIds }
-        }
-
-        revokeMemoryWritesInDeletedMessages(deletedMessages)
-
         AppLogger.info(TAG_STREAM, "retry _isStreaming=true (sync, sid=$activeSessionId)")
 
         // [dv29-B01] Hold the setup shell in sendShellJob — see rerunFromToolBlock.
@@ -3845,44 +3836,63 @@ class ChatViewModel(
             try {
             val sid = realSessionId.takeIf { it.isNotEmpty() } ?: sessionId
 
-            // Find the DB sort_order cutoff for this user message.
-            // UI visible user messages are the N-th user msg with actual text content.
-            // Count which visible user message this is (0-based).
-            val visibleUserIndex = messages.subList(0, index + 1).count { it.role == "user" && !it.isQueued } - 1
-            val dbMessages = chatRepository.loadMessages(sid)
-            // Walk DB rows, counting visible user messages (those with non-toolResult text)
-            var visibleUserCount = 0
-            var cutoffSortOrder = -1
-            for (entity in dbMessages) {
-                if (entity.role == "user") {
-                    // Check if this user message has visible text (not toolResult-only).
-                    // [T-ios-retry-anchor-synthetic-user] Synthetic user rows the
-                    // agent loop persists WITHOUT a UI bubble — resume()'s
-                    // stop-continue "<system-reminder>" message — must not count,
-                    // or the cutoff anchors one user message too early and the
-                    // retried bubble (plus the whole last turn) is silently
-                    // dropped from the rebuilt history (mirrors the iOS fix).
-                    // [B-05 deep-audit-1037] One shared predicate with
-                    // truncateBeforeEdit: the old text-only copy disagreed with
-                    // the edit path's XML-stripped count for pure-attachment
-                    // rows (non-blank XML inventory text vs stripped-blank), so
-                    // the two cutoffs landed on different rows. A mediaRef part
-                    // (an attachment) IS a visible user turn.
+            // A media-only row can disappear from the UI if its file is gone.
+            // Counting visible bubbles would then rewind a different question.
+            val pause = _contextPause.value
+            val marker = _cachedLatestMarker
+            var dropMarker = false
+            val remaining = try {
+                var savedTail = emptyList<MessageEntity>()
+                chatRepository.dao.withToolRerunTransaction {
+                    val entity = chatRepository.dao.getMessage(messageId) ?: return@withToolRerunTransaction false
+                    if (entity.sessionId != sid || entity.role != "user" || entity.sortOrder == Int.MAX_VALUE) {
+                        return@withToolRerunTransaction false
+                    }
+                    val cutoffSortOrder: Int
                     val hasText = userPartsJsonHasVisibleContent(entity.partsJson)
-                    if (hasText) {
-                        if (visibleUserCount == visibleUserIndex) {
-                            cutoffSortOrder = entity.sortOrder + 1
-                            break
+                    if (!hasText) return@withToolRerunTransaction false
+                    cutoffSortOrder = entity.sortOrder + 1
+                    chatRepository.deleteMessagesAfter(sid, cutoffSortOrder)
+                    savedTail = chatRepository.loadMessages(sid)
+                    // The retry can pause before generating any replacement text.
+                    // Commit the retained question, preview and rewind state together.
+                    check(savedTail.lastOrNull()?.id == messageId && _cachedLatestMarker == marker) {
+                        context.getString(R.string.file_save_failed_toast)
+                    }
+                    chatRepository.updateSessionPreview(sid, entity.partsJson)
+                    dropMarker = marker != null &&
+                        compactMarkerIsOrphaned(marker.rewindAnchors(), savedTail.mapTo(hashSetOf()) { it.id })
+                    if (dropMarker) chatRepository.dao.deleteCompactMarkers(sid)
+                    if (pause != null) {
+                        check(requireNotNull(chatRepository.execution).clearPauseIfOwned(sid, pause.runId, pause.logicalRoundId)) {
+                            context.getString(R.string.file_save_failed_toast)
                         }
-                        visibleUserCount++
+                    }
+                    true
+                }.also { check(it) { context.getString(R.string.file_save_failed_toast) } }
+                savedTail
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                withContext(Dispatchers.Main.immediate) {
+                    if (claimToken === streamingClaimToken && sendEpoch == streamingClaimEpoch) {
+                        _error.value = failure.message ?: context.getString(R.string.file_save_failed_toast)
+                        _canResume.value = resumeBeforeRetry
+                        _fallbackContinue.value = continueBeforeRetry
                     }
                 }
+                return@launch
             }
-            if (cutoffSortOrder >= 0) {
-                chatRepository.deleteMessagesAfter(sid, cutoffSortOrder)
+            if (pause != null) finishContextPauseRewrite(pause, removed = true)
+            withContext(Dispatchers.Main.immediate) {
+                _messages.value = retainedHead.withQueuedPrompts(_promptQueue.value)
+                val keptIds = retainedHead.mapTo(mutableSetOf()) { it.id }
+                retainStreamFlushStates(keptIds)
+                if (_streamingById.value.isNotEmpty()) {
+                    _streamingById.value = _streamingById.value.filterKeys { it in keptIds }
+                }
             }
-
-            // Rebuild agentHistory from remaining DB messages
+            revokeMemoryWritesInDeletedMessages(deletedMessages)
             agentHistory.clear()
             toolLoopDetector.reset()
             // [dv1101-review F-01] Retry is a rewind, not "the same loop again":
@@ -3890,7 +3900,6 @@ class ChatViewModel(
             // managed action of the retried attempt — the standard recovery
             // gesture would be the one thing that cannot recover.
             ToolLoopScope.onUserTurn(sid)
-            val remaining = chatRepository.loadMessages(sid)
             for (entity in remaining) {
                 agentHistory.add(entity.toLLMMessage())
             }
@@ -3902,7 +3911,7 @@ class ChatViewModel(
             // coming back as context. Drop it here instead of at load time.
             // [FIX-R4-P F-02] Same rewind: the pressure reading described the
             // longer transcript that no longer exists.
-            dropCompactMarkerIfRewound(sid)
+            dropCompactMarkerIfRewound(sid, alreadyDeleted = dropMarker)
             resetContextPressureState()
 
             streamLaunched = runRerunStreamTail(provider, "retryFromMessage", sendEpoch, claimToken)
@@ -4168,9 +4177,10 @@ class ChatViewModel(
     /** Remove a queued prompt and its chat message by prompt id. */
     fun removeQueuedPrompt(promptId: String) {
         val queuedSessionId = activeSessionId
-        viewModelScope.launch(Dispatchers.IO) { deleteContextQueuedInputs(queuedSessionId, listOf(promptId)) }
+        val removed = _promptQueue.value.filter { it.id == promptId }
         _promptQueue.value = _promptQueue.value.filterNot { it.id == promptId }
         _messages.value = _messages.value.filterNot { it.queuedPromptId == promptId }
+        if (removed.isNotEmpty()) viewModelScope.launch(Dispatchers.IO) { deleteContextQueuedInputs(queuedSessionId, removed) }
     }
 
     /** Withdraw a queued message before it gets injected into the agent loop. */
@@ -4178,10 +4188,7 @@ class ChatViewModel(
         val msg = _messages.value.firstOrNull { it.id == messageId } ?: return
         if (!msg.isQueued) return
         val pid = msg.queuedPromptId ?: return
-        val queuedSessionId = activeSessionId
-        viewModelScope.launch(Dispatchers.IO) { deleteContextQueuedInputs(queuedSessionId, listOf(pid)) }
-        _promptQueue.value = _promptQueue.value.filterNot { it.id == pid }
-        _messages.value = _messages.value.filterNot { it.id == messageId }
+        removeQueuedPrompt(pid)
         Log.i(TAG, "Withdrew queued message, queue=${_promptQueue.value.size}")
     }
 
@@ -4437,6 +4444,8 @@ class ChatViewModel(
         var provider: LLMProvider = initialProvider
         val claimToken = background ?: Any()
         var sendEpoch = -1L
+        val resumeBeforeSend = _canResume.value
+        val continueBeforeSend = _fallbackContinue.value
         // [R1-CHAT-01] The early idle read is advisory. A drain may have won
         // since then: claim BEFORE changing the route, history, draft or run state.
         val claimed = claimStreamingSlot(_isStreaming) {
@@ -4470,6 +4479,8 @@ class ChatViewModel(
         AppLogger.info(TAG_STREAM, "send _isStreaming=true (sync, sid=$activeSessionId)")
         _error.value = null
         val currentAttachments = if (background == null) _attachments.value else backgroundAttachments
+        val previousAttachments = _preEditAttachments.value
+        val previousPastes = _preEditPastes.value
         if (background == null) clearAttachments()
 
         // T187: when the user is editing a previous message, truncate the
@@ -4501,30 +4512,17 @@ class ChatViewModel(
             var streamLaunched = false
             var sendUserPersisted = false
             try {
-            // [T5-auto-compact] If maybeTriggerAutoCompact() fired a compact
-            // above, wait for it to finish so the persisted user message is
-            // appended AFTER the compacted range. The outgoing request then
-            // sees: summary + recent tail + the new user message.
-            // [R5-C C-C-05] Skipped for edit sends: an edit never fired a
-            // compact (gate skipped above), so awaiting one here would either
-            // no-op or — if a compact was queued from elsewhere — run it over
-            // the pre-edit transcript the shell is about to truncate.
             // Ensure session exists in DB (creates on first message for draft sessions)
             val activeSessionId = ensureSession()
-
-            if (editingId != null) {
-                truncateBeforeEdit(editingId)
-                // [FIX-R4-P F-05] Editing an old message truncates everything
-                // after it — markers anchored in the deleted range summarize
-                // content the user just removed, and `loadSession()`'s created-
-                // at heal would re-anchor + persist them over the short tail.
-                // [FIX-R4-P F-02] And the context-pressure reading belongs to
-                // the pre-edit transcript.
-                dropCompactMarkerIfRewound(activeSessionId)
-                resetContextPressureState()
-            }
-
             val prepared = prepareUserAttachments(currentAttachments, activeSessionId)
+            // A picker grant can expire between admission and the actual read.
+            // Do not commit an invisible empty row or rewind to a partial edit.
+            check(trimmed.isNotEmpty() || prepared.mediaRefPartsJson.isNotEmpty()) {
+                context.getString(R.string.filepreview_file_read_error)
+            }
+            if (editingId != null) check(prepared.mediaRefPartsJson.size == currentAttachments.size) {
+                context.getString(R.string.filepreview_file_read_error)
+            }
 
             // Save user message — text + persisted mediaRef parts so images survive
             // a session reload (T128). Document chips use the same durable refs.
@@ -4539,9 +4537,14 @@ class ChatViewModel(
                 // pre-fix build wrote.
                 pasteStartIndex = pasteSplitInTrimmed,
             )
-            val persistedUser = chatRepository.appendMessage(activeSessionId, "user", userPartsJson)
-            background?.persistedUser(persistedUser.id)
+            val edit = if (editingId != null) truncateBeforeEdit(editingId) else null
+            val persistedUser = chatRepository.dao.withUserTurnTransaction {
+                edit?.rewind?.invoke()
+                chatRepository.appendMessage(activeSessionId, "user", userPartsJson)
+            }
             sendUserPersisted = true
+            background?.persistedUser(persistedUser.id)
+            edit?.publish?.invoke()
 
             // [feat/tool-loop-guard] A new user turn is a new chance: the session's loop ladders
             // (repeat / no-effect / reread / failure) and its outward-pacing history start from
@@ -4602,7 +4605,15 @@ class ChatViewModel(
                 dbMessageId = persistedUser.id,
             ))
 
-            stageContextPendingSend()
+            val pending = stageContextPendingSend()
+            // Link only this shell's committed user and Room snapshot, never a replacement claim.
+            if (background != null && isActive && background.owns(streamingClaimToken, _isStreaming.value) &&
+                sendEpoch == streamingClaimEpoch && pendingContextSend === pending &&
+                pending.sessionId == activeSessionId && pending.historyAnchor == persistedUser.id &&
+                background.userMessageId == persistedUser.id && background.runId == null
+            ) {
+                DispatchTasks.bindPendingSend(context, background.id, activeSessionId, persistedUser.id, pending.runId)
+            }
 
             // The user row and app-managed attachment files are durable BEFORE
             // waiting for a shared summary. A process death here cannot lose the send.
@@ -4751,13 +4762,27 @@ class ChatViewModel(
                 // It runs before streamJob's guarded body and owns its failures.
                 withContext(Dispatchers.Main.immediate) {
                     if (sendEpoch == streamingClaimEpoch && claimToken === streamingClaimToken) {
-                        reportAgentLoopError(failure)
+                        // Until the transaction commits this failure belongs to the
+                        // composer, not to the last successfully saved answer.
+                        if (sendUserPersisted) reportAgentLoopError(failure)
+                        else {
+                            _error.value = failure.message?.takeIf { it.isNotBlank() }
+                                ?: context.getString(R.string.file_save_failed_toast)
+                            // An interrupted turn can be resumable without a saved pause.
+                            _canResume.value = resumeBeforeSend
+                            _fallbackContinue.value = continueBeforeSend
+                        }
                         if (sendUserPersisted) {
                             // The user row/attachments are already durable. Resume
                             // must consume that row, never resend a restored draft.
                             _canResume.value = true
                         } else if (background == null) {
                             _attachments.value = (currentAttachments + _attachments.value).distinctBy { it.id }
+                            if (editingId != null && _messages.value.any { it.id == editingId }) {
+                                _editingMessageId.value = editingId
+                                _preEditAttachments.value = previousAttachments
+                                _preEditPastes.value = previousPastes
+                            }
                             requestComposerCommand(ComposerCommand.AppendText(text, separator = "\n\n", trailingSpace = false))
                         }
                     }

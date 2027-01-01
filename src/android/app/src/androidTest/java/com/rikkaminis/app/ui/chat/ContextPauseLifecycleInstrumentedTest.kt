@@ -12,6 +12,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.rikkaminis.app.data.AgentRuntimeLimitsPrefs
 import com.rikkaminis.app.data.db.ChatExecutionDao
+import com.rikkaminis.app.data.db.CompactMarkerEntity
 import com.rikkaminis.app.data.db.ContextPauseEntity
 import com.rikkaminis.app.data.db.AppDatabase
 import com.rikkaminis.app.data.db.ProviderDatabase
@@ -61,9 +62,9 @@ import java.util.concurrent.CopyOnWriteArrayList
 /**
  * Real VM send / resume / queue / reload entries with generated Room DAOs.
  * Oversized fixtures use a provider tripwire and reject Android service dispatch.
- * The successful Resume fixture substitutes only Context.startService: a local
+ * The successful Resume and rerun fixtures substitute only Context.startService: a local
  * mailbox responder writes production JSONL frames instead of starting a worker.
- * The real gateway, stream reader, engine, VM and Room paths remain in that test.
+ * The real gateway, stream reader, engine, VM and Room paths remain in those tests.
  * Run on a test installation; no remote model, real tool or installed-user DB is used.
  */
 @RunWith(AndroidJUnit4::class)
@@ -220,6 +221,94 @@ class ContextPauseLifecycleInstrumentedTest {
         assertEquals(0, model.calls)
     }
 
+    @Test fun failed_edit_keeps_original_turn_pause_and_editor_until_replacement_commits() = runBlocking {
+        val sid = repository.createSession(modelId = model.model.id, title = "Edit test").id
+        val first = repository.appendMessage(sid, "user", buildUserPartsJson("Old question", emptyList()))
+        repository.appendMessage(sid, "assistant", buildUserPartsJson("Old answer", emptyList()))
+        val vm = createVm(sid)
+        withContext(Dispatchers.Main) { vm.sendMessage("Later question") }
+        awaitPaused(vm)
+        val before = repository.loadMessages(sid)
+        val uiBefore = vm.messages.value
+        val pause = requireNotNull(vm.contextPause.value)
+        val sql = database.openHelper.writableDatabase
+        sql.execSQL("CREATE TRIGGER reject_edit BEFORE INSERT ON messages BEGIN SELECT RAISE(ABORT, 'edit rejected'); END")
+        withContext(Dispatchers.Main) {
+            assertEquals("Old question", vm.editMessage(first.id))
+            assertEquals(SendAdmission.STARTED, vm.sendMessage("Replacement"))
+        }
+        withTimeout(10_000) { vm.isStreaming.first { !it } }
+        assertNotNull(vm.error.value)
+        assertEquals(first.id, vm.editingMessageId.value)
+        assertEquals(before, repository.loadMessages(sid))
+        assertEquals(uiBefore, vm.messages.value)
+        assertEquals(pause, repository.execution!!.pause(sid))
+        assertEquals(pause, vm.contextPause.value)
+        assertTrue(vm.canResume.value)
+        sql.execSQL("DROP TRIGGER reject_edit")
+        withContext(Dispatchers.Main) { vm.sendMessage("Replacement") }
+        awaitPaused(vm)
+        assertEquals("Replacement", vm.messages.value.single { it.role == "user" }.content)
+        assertEquals(1, repository.loadMessages(sid).size)
+        assertEquals(null, vm.editingMessageId.value)
+        assertEquals(0, model.calls)
+    }
+
+    @Test fun preview_failure_rolls_back_send_without_marking_the_previous_answer() = runBlocking {
+        val sid = repository.createSession(modelId = model.model.id, title = "Preview test").id
+        repository.appendMessage(sid, "user", buildUserPartsJson("First", emptyList()))
+        repository.appendMessage(sid, "assistant", buildUserPartsJson("Saved answer", emptyList()))
+        val vm = createVm(sid)
+        val before = repository.loadMessages(sid)
+        val sql = database.openHelper.writableDatabase
+        sql.execSQL("CREATE TRIGGER reject_preview BEFORE UPDATE OF last_message ON sessions BEGIN SELECT RAISE(ABORT, 'preview rejected'); END")
+        withContext(Dispatchers.Main) { assertEquals(SendAdmission.STARTED, vm.sendMessage("Second")) }
+        withTimeout(10_000) { vm.isStreaming.first { !it } }
+        assertNotNull(vm.error.value)
+        assertEquals(before, repository.loadMessages(sid))
+        assertEquals(null, vm.messages.value.last { it.role == "assistant" }.error)
+        sql.execSQL("DROP TRIGGER reject_preview")
+        withContext(Dispatchers.Main) { vm.sendMessage("Second") }
+        awaitPaused(vm)
+        assertEquals(1, repository.loadMessages(sid).count { it.partsJson.contains("Second") })
+        assertEquals(0, model.calls)
+    }
+
+    private suspend fun rejectNextSend(vm: ChatViewModel) {
+        database.openHelper.writableDatabase.execSQL(
+            "CREATE TRIGGER reject_send BEFORE INSERT ON messages BEGIN SELECT RAISE(ABORT, 'send rejected'); END")
+        withContext(Dispatchers.Main) { assertEquals(SendAdmission.STARTED, vm.sendMessage("Next")) }
+        withTimeout(10_000) { vm.isStreaming.first { !it } }
+        assertNotNull(vm.error.value)
+    }
+
+    @Test fun failed_send_preserves_resume_for_an_unanswered_message_without_a_pause_record() = runBlocking {
+        val sid = repository.createSession(modelId = model.model.id).id
+        val unanswered = repository.appendMessage(sid, "user", buildUserPartsJson("Interrupted", emptyList()))
+        val vm = createVm(sid)
+        assertTrue(vm.canResume.value)
+        assertEquals(null, vm.contextPause.value)
+        rejectNextSend(vm)
+        assertEquals(listOf(unanswered), repository.loadMessages(sid))
+        assertTrue("Resume must still target the unanswered message", vm.canResume.value)
+        assertEquals(0, model.calls)
+    }
+
+    @Test fun failed_send_preserves_continue_on_the_previous_provider_failure() = runBlocking {
+        val sid = repository.createSession(modelId = model.model.id).id
+        repository.appendMessage(sid, "user", buildUserPartsJson("Question", emptyList()))
+        repository.appendMessage(sid, "assistant", buildUserPartsJson("Partial answer", emptyList()))
+        val vm = createVm(sid)
+        withContext(Dispatchers.Main) {
+            vm.reportAgentLoopError(com.rikkaminis.app.data.model.FallbackExhaustedError("Unavailable", "No routes"))
+        }
+        val previous = vm.fallbackContinue.value
+        assertTrue(previous.available)
+        rejectNextSend(vm)
+        assertEquals(previous, vm.fallbackContinue.value)
+        assertEquals(0, model.calls)
+    }
+
     @Test fun cold_reload_restores_text_pause_and_readable_queued_attachment_without_auto_drain() = runBlocking {
         val sid = repository.createSession(modelId = model.model.id).id
         val vm = createVm(sid)
@@ -241,6 +330,11 @@ class ContextPauseLifecycleInstrumentedTest {
         val restored = reopened.promptQueue.value.single().attachments.single()
         val content = isolated.contentResolver.openInputStream(restored.uri)!!.bufferedReader().use { it.readText() }
         assertEquals("durable queued attachment", content)
+        val stagedCopy = File(requireNotNull(restored.uri.path))
+        assertTrue(stagedCopy.isFile)
+        withContext(Dispatchers.Main) { reopened.removeQueuedPrompt(reopened.promptQueue.value.single().id) }
+        withTimeout(10_000) { while (stagedCopy.exists() || repository.execution!!.queued(sid).isNotEmpty()) delay(10) }
+        assertFalse(reopened.messages.value.any { it.isQueued })
         assertEquals(0, model.calls)
         assertEquals(1, repository.loadMessages(sid).count { it.role == "user" })
     }
@@ -335,12 +429,16 @@ class ContextPauseLifecycleInstrumentedTest {
             providerType = ProviderType.openAI, credentialType = ProviderCredential.apiKey,
         )
         vm.currentModel = model.model
+        // A single repeated character stops the loop at the repetition guard.
+        // Keep the same CJK token estimate and reach the next request's capacity check.
+        val answer = CharArray(200_000) { '一' + (it % 1_024) }.concatToString()
+        assertFalse("The fixture must permit a length continuation", isRepetitionDominated(answer))
         mailboxResponder = { directory, request ->
             check(request.getBoolean("streaming"))
             check(workerRequests.size == 1) { "A known oversized continuation must not dispatch" }
             File(directory, ModelExecutionService.STREAM_FILE).appendText(listOf(
                 ChatStreamJsonl.encode(LLMStreamChunk.Started),
-                ChatStreamJsonl.encode(LLMStreamChunk.Text("中".repeat(200_000))),
+                ChatStreamJsonl.encode(LLMStreamChunk.Text(answer)),
                 ChatStreamJsonl.encode(LLMStreamChunk.Finished(stopReason = "length", truncated = false)),
                 ChatStreamJsonl.DONE_LINE,
             ).joinToString("\n", postfix = "\n"))
@@ -402,9 +500,10 @@ class ContextPauseLifecycleInstrumentedTest {
 
     @Test fun post_dispatch_pause_save_failure_clears_only_its_temporary_pending_intent() = runBlocking {
         val generated = database.chatExecutionDao()
+        val injectedFailure = "Injected context-pause save failure"
         val gated = object : ChatExecutionDao by generated {
             override suspend fun putPause(pause: ContextPauseEntity) {
-                if (pause.reason == ContextPauseDescriptor.CONTEXT_LIMIT) error("Injected context-pause save failure")
+                if (pause.reason == ContextPauseDescriptor.CONTEXT_LIMIT) error(injectedFailure)
                 generated.putPause(pause)
             }
         }
@@ -416,7 +515,10 @@ class ContextPauseLifecycleInstrumentedTest {
             vm.sendMessage("Keep the response if pause metadata cannot be saved")
         }
         withTimeout(15_000) { vm.isStreaming.first { !it } }
-        assertNotNull(vm.error.value)
+        // A response already exists, so reportAgentLoopError displays the failure on that row.
+        val assistant = vm.messages.value.single { it.role == "assistant" }
+        assertEquals(injectedFailure, assistant.error)
+        assertEquals(200_000, assistant.content.length)
         assertEquals(null, vm.contextPause.value)
         assertEquals(null, vm.pendingContextSend)
         assertEquals(null, generated.pause(sid))
@@ -486,12 +588,102 @@ class ContextPauseLifecycleInstrumentedTest {
     }
 
     @Test fun larger_window_resume_dispatches_saved_round_then_drains_queue_once_through_real_gateway() = runBlocking {
-        val sid = repository.createSession(modelId = model.model.id, title = "Resume integration fixture").id
+        checkQueueAfterPause(PauseAction.RESUME)
+    }
+
+    @Test fun retry_anchors_the_selected_row_when_an_earlier_attachment_is_missing() = runBlocking {
+        val sid = repository.createSession(modelId = model.model.id).id
+        val missing = repository.appendMessage(sid, "user",
+            """[{"type":"mediaRef","value":{"relativePath":"missing.jpg","mimeType":"image/jpeg"}}]""")
+        val earlierAnswer = repository.appendMessage(sid, "assistant", """[{"type":"text","value":"Keep this earlier answer"}]""")
+        val selected = repository.appendMessage(sid, "user", """[{"type":"text","value":"Retry this question"}]""")
+        val removed = repository.appendMessage(sid, "assistant", """[{"type":"text","value":"Replace this answer"}]""")
         val vm = createVm(sid)
-        withContext(Dispatchers.Main) { vm.sendMessage("Keep the original saved task") }
+        assertFalse(vm.messages.value.any { it.id == missing.id })
+        withContext(Dispatchers.Main) { vm.retryFromMessage(selected.id) }
+        awaitPaused(vm)
+        assertEquals(listOf(missing.id, earlierAnswer.id, selected.id), repository.loadMessages(sid).map { it.id })
+        assertTrue(vm.messages.value.any { it.id == selected.id })
+        assertFalse(vm.messages.value.any { it.id == removed.id })
+        assertEquals("Retry this question", repository.dao.getSession(sid)!!.lastMessage)
+        assertEquals(0, model.calls)
+    }
+
+    @Test fun retry_delete_failure_preserves_the_transcript_and_paused_controls() = runBlocking {
+        checkRetryRollback("DELETE ON messages")
+    }
+
+    @Test fun retry_pause_cleanup_failure_rolls_back_the_entire_rewind() = runBlocking {
+        checkRetryRollback("DELETE ON context_pauses")
+    }
+
+    @Test fun retry_preview_failure_rolls_back_the_entire_rewind() = runBlocking {
+        checkRetryRollback("UPDATE OF last_message ON sessions")
+    }
+
+    @Test fun retry_marker_cleanup_failure_rolls_back_the_entire_rewind() = runBlocking {
+        checkRetryRollback("DELETE ON compact_markers")
+    }
+
+    private suspend fun checkRetryRollback(rejectedWrite: String) {
+        val sid = repository.createSession(modelId = model.model.id).id
+        val first = repository.appendMessage(sid, "user", """[{"type":"text","value":"First question"}]""")
+        val answer = repository.appendMessage(sid, "assistant", """[{"type":"text","value":"First answer"}]""")
+        val marker = CompactMarkerEntity(
+            id = "summary", sessionId = sid, summary = "Earlier answer", firstKeptSortOrder = 2,
+            compactedCount = 2, createdAt = answer.createdAt, lastCompactedMessageId = answer.id, version = 2,
+        )
+        repository.dao.insertCompactMarker(marker)
+        val vm = createVm(sid)
+        withContext(Dispatchers.Main) { vm.sendMessage("Pause the second question") }
         awaitPaused(vm)
         val pause = requireNotNull(vm.contextPause.value)
-        val originalUserId = repository.loadMessages(sid).single { it.role == "user" }.id
+        val rows = repository.loadMessages(sid)
+        val visible = vm.messages.value
+        val preview = repository.dao.getSession(sid)!!.lastMessage
+        database.openHelper.writableDatabase.execSQL(
+            "CREATE TRIGGER reject_retry BEFORE $rejectedWrite BEGIN SELECT RAISE(ABORT,'retry-write-denied'); END")
+        withContext(Dispatchers.Main) { vm.retryFromMessage(first.id) }
+        withTimeout(10_000) { vm.isStreaming.first { !it } }
+        assertEquals(rows, repository.loadMessages(sid))
+        assertEquals(preview, repository.dao.getSession(sid)!!.lastMessage)
+        assertEquals(marker, repository.dao.latestCompactMarker(sid))
+        assertTrue(vm.error.value.orEmpty().contains("retry-write-denied"))
+        assertEquals(visible, vm.messages.value)
+        assertEquals(pause, vm.contextPause.value)
+        assertEquals(pause, repository.execution!!.pause(sid))
+        assertTrue(vm.canResume.value)
+        assertEquals(0, model.calls)
+    }
+
+    @Test fun retry_of_paused_message_drains_queue_once_after_text_only_completion() = runBlocking {
+        checkQueueAfterPause(PauseAction.RETRY_MESSAGE)
+    }
+
+    @Test fun rerun_from_tool_block_drains_queue_once_after_text_only_completion() = runBlocking {
+        checkQueueAfterPause(PauseAction.RERUN_TOOL)
+    }
+
+    private enum class PauseAction { RESUME, RETRY_MESSAGE, RERUN_TOOL }
+
+    private suspend fun checkQueueAfterPause(action: PauseAction) {
+        val sid = repository.createSession(modelId = model.model.id, title = "Resume integration fixture").id
+        // Rewind to a real, persisted tool boundary. The selected call and
+        // everything after it must disappear; no actual tool should run.
+        val toolPrompt = if (action == PauseAction.RERUN_TOOL) {
+            val user = repository.appendMessage(sid, "user", """[{"type":"text","value":"Keep the original saved task"}]""")
+            repository.appendMessage(sid, "assistant",
+                """[{"type":"toolUse","value":{"toolUseId":"cut","name":"read","input":"{}"}}]""")
+            repository.appendMessage(sid, "user",
+                """[{"type":"toolResult","value":{"toolUseId":"cut","name":"read","output":"done","success":true}}]""")
+            user
+        } else null
+        val vm = createVm(sid)
+        val prompt = if (toolPrompt != null) "Rewind past this turn" else "Keep the original saved task"
+        withContext(Dispatchers.Main) { vm.sendMessage(prompt) }
+        awaitPaused(vm)
+        val pause = requireNotNull(vm.contextPause.value)
+        val originalUserId = toolPrompt?.id ?: repository.loadMessages(sid).single { it.role == "user" }.id
         withContext(Dispatchers.Main) { vm.sendMessage("Run this queued task second") }
         withTimeout(10_000) { while (repository.execution!!.queued(sid).isEmpty()) delay(10) }
         val queuedId = vm.promptQueue.value.single().id
@@ -521,7 +713,16 @@ class ContextPauseLifecycleInstrumentedTest {
         assertFalse(vm.isStreaming.value)
         assertEquals(pause, vm.contextPause.value)
         assertTrue(workerRequests.isEmpty())
-        withContext(Dispatchers.Main) { vm.resume() }
+        withContext(Dispatchers.Main) {
+            when (action) {
+                PauseAction.RESUME -> vm.resume()
+                PauseAction.RETRY_MESSAGE -> vm.retryFromMessage(originalUserId)
+                PauseAction.RERUN_TOOL -> {
+                    val bubbleId = requireNotNull(vm.assistantMessageIdForToolBlock("cut"))
+                    assertTrue(vm.rerunFromToolBlock(bubbleId, "cut"))
+                }
+            }
+        }
         withTimeout(15_000) { vm.isStreaming.first { !it } }
 
         assertEquals(null, vm.error.value)
@@ -531,6 +732,7 @@ class ContextPauseLifecycleInstrumentedTest {
         assertFalse(SessionActivityTracker.isActive(sid))
         assertFalse(sid in SessionConcurrencyManager.runningSessions.value)
         assertTrue(vm.promptQueue.value.isEmpty())
+        assertFalse(vm.messages.value.any { it.isQueued })
         assertTrue(repository.execution!!.queued(sid).isEmpty())
         assertEquals(0, model.calls) // The in-process LLMProvider tripwire was never used.
         assertEquals(2, workerRequests.size)
@@ -539,7 +741,9 @@ class ContextPauseLifecycleInstrumentedTest {
         assertEquals(2, rows.count { it.role == "assistant" })
         assertEquals(2L, repository.execution!!.stats(sid).recordedRounds)
         val dispatches = repository.execution!!.exportDispatches(sid, 10)
-        assertEquals(1, dispatches.count { it.logicalRoundId == pause.logicalRoundId })
+        // Only Resume continues the saved round. Rewrites abandon it.
+        val resumedRounds = dispatches.count { it.logicalRoundId == pause.logicalRoundId }
+        assertEquals(if (action == PauseAction.RESUME) 1 else 0, resumedRounds)
         assertEquals(2, dispatches.map { it.logicalRoundId }.distinct().size)
         val firstRequestUsers = workerRequests.first().getJSONArray("messages").let { messages ->
             (0 until messages.length()).map { messages.getJSONObject(it) }.filter { it.getString("role") == "user" }

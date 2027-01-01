@@ -2060,8 +2060,8 @@ object ConfigBackup {
         // -- Stage 8: chat history (session metadata + text-only parts) --
         // Sessions go in first — messages reference them via FK. Insertion is
         // existence-guarded so re-imports are truly idempotent: an existing
-        // session row is kept as-is (its title / pin / updatedAt must not be
-        // clobbered by an older backup), and an existing message is kept
+        // session keeps its local metadata (only new messages can advance
+        // updatedAt), and an existing message is kept
         // (the local copy is the full version — backups carry sanitized /
         // truncated parts). Message ids are preserved so later references to
         // a restored session stay valid. Logic lives in [importChatSections]
@@ -3550,8 +3550,8 @@ internal fun entryIdsInExportOrder(entries: List<ModelEntry>): List<String> =
 /**
  * [T-backup-chat-idempotent] Existence-guarded chat restore used by
  * ConfigBackup Stage 8. Sessions are inserted only when absent (an existing
- * row keeps its title / pin / updatedAt — re-importing an older backup must
- * not clobber local metadata), and messages are inserted only when absent
+ * row keeps its title / pin; only newly inserted messages can advance its
+ * updatedAt), and messages are inserted only when absent
  * (the local copy is the full version; backups carry sanitized / truncated
  * parts). This makes restore a true idempotent merge: first restore brings
  * everything, later restores fill only the gaps. Returns
@@ -3570,7 +3570,7 @@ internal suspend fun importChatSections(
     var chatMessagesImported = 0
     data class PendingLedger(val sessionId: String, val json: JSONObject?, val isNewSession: Boolean)
     val ledgers = mutableListOf<PendingLedger>()
-    val sessionsWithAddedHistory = mutableSetOf<String>()
+    val latestAddedMessageAt = mutableMapOf<String, Long>()
     val sessionsWithImportFailures = mutableSetOf<String>()
     if (chatSessionsArr != null) {
         for (i in 0 until chatSessionsArr.length()) {
@@ -3652,7 +3652,7 @@ internal suspend fun importChatSections(
                 if (chatRepo.dao.getMessage(message.id) == null) {
                     chatRepo.dao.insertMessage(message)
                     chatMessagesImported++
-                    sessionsWithAddedHistory.add(message.sessionId)
+                    latestAddedMessageAt.merge(message.sessionId, message.createdAt) { a, b -> maxOf(a, b) }
                 }
             } catch (t: Throwable) {
                 if (t is kotlinx.coroutines.CancellationException) throw t
@@ -3661,9 +3661,17 @@ internal suspend fun importChatSections(
             }
         }
     }
+    // Windowed exports select sessions by updatedAt. Advance it once per
+    // changed session, even without a backup header. Keep the read and touch
+    // in the import transaction so a failed merge rolls both back together.
+    for ((sessionId, createdAt) in latestAddedMessageAt) {
+        val session = chatRepo.dao.getSession(sessionId) ?: continue
+        if (createdAt > session.updatedAt) chatRepo.dao.touchSession(sessionId, createdAt)
+    }
     chatRepo.execution?.let { execution ->
         // Old or partial backups may carry new message rows without their session
         // header. They still add unrecorded history to an existing conversation.
+        val sessionsWithAddedHistory = latestAddedMessageAt.keys
         val sessionsWithHeaders = ledgers.mapTo(mutableSetOf()) { it.sessionId }
         for (sessionId in sessionsWithAddedHistory - sessionsWithHeaders) {
             ledgers.add(PendingLedger(sessionId, null, isNewSession = false))

@@ -21,9 +21,11 @@ internal object ContextWorkingHistoryCodec {
     private const val VERSION = 1
     private const val MAX_ITEMS = 1_000_000
     private const val MAX_TEXT_BYTES = 128 * 1024 * 1024
+    private const val BUFFER_BYTES = 64 * 1024
 
     fun write(output: OutputStream, snapshot: ContextWorkingHistory, imageReference: (ByteArray) -> String) {
-        val out = DataOutputStream(output)
+        // Flush on success, but leave the raw stream open for AtomicFile.finishWrite/failWrite.
+        val out = DataOutputStream(output.buffered(BUFFER_BYTES))
         fun text(value: String?) {
             if (value == null) out.writeInt(-1)
             else {
@@ -62,7 +64,7 @@ internal object ContextWorkingHistoryCodec {
     }
 
     fun read(input: InputStream, originals: List<LLMMessage>, imageBytes: (String) -> ByteArray): ContextWorkingHistory {
-        val source = DataInputStream(input)
+        val source = DataInputStream(input.buffered(BUFFER_BYTES))
         fun count(): Int = source.readInt().also { require(it in 0..MAX_ITEMS) { "Invalid saved history count" } }
         fun text(): String? {
             val length = source.readInt()

@@ -480,18 +480,17 @@ internal suspend fun ChatViewModel.dropCompactMarkerAfterDelete(sid: String) {
     )
 }
 
-internal suspend fun ChatViewModel.dropCompactMarkerIfRewound(sid: String) {
+internal fun CompactMarkerEntity.rewindAnchors(): List<String> =
+    listOfNotNull(lastCompactedMessageId, firstKeptMessageId, boundaryMessageId).filter { it.isNotEmpty() }
+
+internal suspend fun ChatViewModel.dropCompactMarkerIfRewound(sid: String, alreadyDeleted: Boolean = false) {
     val marker = _cachedLatestMarker ?: return
-    val anchors = listOfNotNull(
-        marker.lastCompactedMessageId?.takeIf { it.isNotEmpty() },
-        marker.firstKeptMessageId?.takeIf { it.isNotEmpty() },
-        marker.boundaryMessageId?.takeIf { it.isNotEmpty() },
-    )
+    val anchors = marker.rewindAnchors()
     val liveIds = agentHistory.mapNotNullTo(mutableSetOf()) {
         it.dbMessageId?.takeIf(String::isNotEmpty)
     }
     if (!compactMarkerIsOrphaned(anchors, liveIds)) return
-    val deleted = runCatching { chatRepository.dao.deleteCompactMarkers(sid) }
+    val deleted = alreadyDeleted || runCatching { chatRepository.dao.deleteCompactMarkers(sid) }
         .onFailure { Log.w(ChatViewModel.TAG, "[Compact] marker drop failed: ${it.message}") }
         .isSuccess
     _cachedLatestMarker = null

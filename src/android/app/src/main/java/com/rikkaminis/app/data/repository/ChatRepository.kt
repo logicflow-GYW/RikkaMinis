@@ -12,6 +12,7 @@ import com.rikkaminis.app.data.db.ChatDao
 import com.rikkaminis.app.data.db.SESSION_IDS_WITH_MESSAGES_SQL
 import com.rikkaminis.app.data.db.ChatSessionEntity
 import com.rikkaminis.app.data.db.MessageEntity
+import com.rikkaminis.app.data.db.MessageSearchRow
 import com.rikkaminis.app.data.db.UsageRecord
 import com.rikkaminis.app.data.storage.SessionFileStore
 import com.rikkaminis.app.provider.openai.stripOrphanThinkClosers
@@ -1335,20 +1336,34 @@ class ChatRepository(
         val out = mutableListOf<MessageSearchMatch>()
         var cursorTime = before?.createdAt
         var cursorId = before?.messageId
+        var readAhead = false
+        val pending = ArrayDeque<List<MessageSearchRow>>()
         while (out.size < limit) {
             ensureActive()
             val page = MessageSearchPage(sessionIds, startMs, endMs, role, cursorTime, cursorId)
+            // The session index orders by sort_order, not created_at. After a
+            // rejected page, amortize the sort over several body-sized batches.
+            // Keep short searches, dense hits and unscoped searches on the direct path.
+            if (readAhead && pending.isEmpty()) {
+                val window = dao.runMessageSearchQuery(page.query(refLimit = MessageSearchPage.REF_WINDOW))
+                if (window.isEmpty()) break
+                pending.addAll(window.chunked(MessageSearchPage.SIZE))
+                ensureActive()
+            }
+            val refs = pending.removeFirstOrNull()
             val rows = try {
-                dao.runMessageSearchQuery(page.query())
+                if (refs == null) dao.runMessageSearchQuery(page.query()) else dao.loadMessageSearchBodies(refs)
             } catch (e: Exception) {
-                if (!isCursorWindowFailure(e)) throw e
+                if (e is CancellationException || !isCursorWindowFailure(e)) throw e
                 // Even an unreadable last row must advance the cursor. Keep its
                 // reference with an empty body and skip it during projection.
-                dao.runMessageSearchQuery(page.query(refsOnly = true)).map { ref ->
+                val retry = refs ?: dao.runMessageSearchQuery(page.query(refLimit = MessageSearchPage.SIZE))
+                retry.map { ref ->
+                    ensureActive()
                     val message = try {
                         dao.getMessage(ref.id)
                     } catch (rowError: Exception) {
-                        if (!isCursorWindowFailure(rowError)) throw rowError
+                        if (rowError is CancellationException || !isCursorWindowFailure(rowError)) throw rowError
                         null
                     }
                     if (message != null && message.sessionId == ref.sessionId &&
@@ -1356,6 +1371,7 @@ class ChatRepository(
                     ) ref.copy(partsJson = message.partsJson) else ref
                 }
             }
+            val hitsBefore = out.size
             for (row in rows) {
                 ensureActive()
                 val snippet = row.visibleSearchSnippet(terms) ?: continue
@@ -1365,6 +1381,7 @@ class ChatRepository(
             if (rows.size < MessageSearchPage.SIZE) break
             cursorTime = rows.last().createdAt
             cursorId = rows.last().id
+            if (!sessionIds.isNullOrEmpty() && out.size == hitsBefore) readAhead = true
         }
         out
     }

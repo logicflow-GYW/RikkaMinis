@@ -10,6 +10,7 @@ import com.rikkaminis.app.data.repository.ChatRepository
 import com.rikkaminis.app.logging.AppLogger
 import com.rikkaminis.app.provider.openai.stripOrphanThinkClosers
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -40,7 +41,7 @@ import java.util.zip.ZipOutputStream
  *     using a [BufferedWriter] so peak memory stays bounded;
  *   - wraps the staged transcript + a `session.json` metadata sidecar in
  *     a single [ZipOutputStream]-built archive;
- *   - moves the final `.zip` into `cacheDir/shared/` (already declared in
+ *   - creates a fresh `.zip` in `cacheDir/shared/` (already declared in
  *     `file_provider_paths.xml`), where it can be handed out via
  *     [FileProvider];
  *   - cleans the staging directory on success and failure.
@@ -112,23 +113,19 @@ object ChatExporter {
             // carries a full transcript, so prune entries older than the same
             // 24h TTL cache/share/ uses before staging the new one.
             com.rikkaminis.app.ui.components.pruneShareDir(sharedDir)
-            val safeTitle = (session.title ?: "conversation")
-                .replace(Regex("[^A-Za-z0-9_-]+"), "_")
-                .take(64)
-                .ifEmpty { "conversation" }
-            val zipFile = File(sharedDir, "${safeTitle}-${session.id.take(8)}.zip")
-            if (zipFile.exists()) zipFile.delete()
+            withNewExportZip(sharedDir, session) { zipFile ->
+                ZipOutputStream(FileOutputStream(zipFile).buffered()).use { zos ->
+                    zipFileEntry(zos, "messages.$ext", transcriptFile)
+                    zipFileEntry(zos, "session.json", metaFile)
+                }
 
-            ZipOutputStream(FileOutputStream(zipFile).buffered()).use { zos ->
-                zipFileEntry(zos, "messages.$ext", transcriptFile)
-                zipFileEntry(zos, "session.json", metaFile)
+                ensureActive()
+                val authority = "${context.packageName}.fileprovider"
+                val uri = FileProvider.getUriForFile(context, authority, zipFile)
+                _progress.value = Progress.Done(uri, summary)
+                AppLogger.info(LOG_CATEGORY, "exportToZip ok: ${zipFile.absolutePath} (${zipFile.length()} bytes, ${summary.messageCount} msgs)")
+                uri to summary
             }
-
-            val authority = "${context.packageName}.fileprovider"
-            val uri = FileProvider.getUriForFile(context, authority, zipFile)
-            _progress.value = Progress.Done(uri, summary)
-            AppLogger.info(LOG_CATEGORY, "exportToZip ok: ${zipFile.absolutePath} (${zipFile.length()} bytes, ${summary.messageCount} msgs)")
-            uri to summary
         } catch (t: Throwable) {
             _progress.value = Progress.Failed(t)
             AppLogger.error(LOG_CATEGORY, "exportToZip failed: ${t.message}")
@@ -136,6 +133,26 @@ object ChatExporter {
         } finally {
             // Always clean staging — the zip itself lives under shared/.
             runCatching { workDir.deleteRecursively() }
+        }
+    }
+
+    // FileProvider grants access by path, not by inode. Reserve a unique path
+    // atomically: a receiver may open an earlier URI after another export.
+    internal fun <T> withNewExportZip(
+        sharedDir: File,
+        session: ChatSessionEntity,
+        writeAndPublish: (File) -> T,
+    ): T {
+        val unsafe = Regex("[^A-Za-z0-9_-]+")
+        val safeTitle = session.title.orEmpty().replace(unsafe, "_").take(64).ifEmpty { "conversation" }
+        val shortId = session.id.take(8).replace(unsafe, "_")
+        val zipFile = File.createTempFile("$safeTitle-$shortId-", ".zip", sharedDir)
+        return try {
+            writeAndPublish(zipFile)
+        } catch (t: Throwable) {
+            // Includes a failed URI hand-off after the stream has closed.
+            runCatching { zipFile.delete() }
+            throw t
         }
     }
 

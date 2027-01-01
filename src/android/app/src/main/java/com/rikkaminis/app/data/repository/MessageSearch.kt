@@ -3,6 +3,7 @@ package com.rikkaminis.app.data.repository
 import androidx.sqlite.db.SimpleSQLiteQuery
 import com.rikkaminis.app.data.AnthropicReplayPublicProjection
 import com.rikkaminis.app.data.MessageDisplayText
+import com.rikkaminis.app.data.db.ChatDao
 import com.rikkaminis.app.data.db.MessageSearchRow
 import com.rikkaminis.app.provider.openai.stripOrphanThinkClosers
 
@@ -18,7 +19,7 @@ internal class MessageSearchPage(
     private val beforeTime: Long?,
     private val beforeId: String?,
 ) {
-    fun query(refsOnly: Boolean = false): SimpleSQLiteQuery {
+    fun query(refLimit: Int? = null): SimpleSQLiteQuery {
         val filters = mutableListOf("m.role IN ('user', 'assistant')")
         val args = mutableListOf<Any>()
         if (!sessionIds.isNullOrEmpty()) {
@@ -42,7 +43,7 @@ internal class MessageSearchPage(
             args += beforeTime
             args += beforeId
         }
-        val body = if (refsOnly) "'' AS parts_json" else "m.parts_json"
+        val body = if (refLimit != null) "'' AS parts_json" else "m.parts_json"
         val sql = """
             SELECT m.session_id, m.id, m.role, m.created_at, $body
             FROM messages m
@@ -50,7 +51,7 @@ internal class MessageSearchPage(
             ORDER BY m.created_at DESC, m.id DESC
             LIMIT ?
         """.trimIndent()
-        args += SIZE
+        args += refLimit ?: SIZE
         return SimpleSQLiteQuery(sql, args.toTypedArray())
     }
 
@@ -58,6 +59,26 @@ internal class MessageSearchPage(
         // Full message bodies can be hundreds of KB. Bound memory independently
         // of the result limit and the number of rows rejected after decoding.
         const val SIZE = 32
+        const val REF_WINDOW = 8 * SIZE
+    }
+}
+
+/** Load at most one body page by primary key, without sorting the session again. */
+internal suspend fun ChatDao.loadMessageSearchBodies(refs: List<MessageSearchRow>): List<MessageSearchRow> {
+    require(refs.size in 1..MessageSearchPage.SIZE)
+    val query = SimpleSQLiteQuery(
+        "SELECT session_id, id, role, created_at, parts_json FROM messages " +
+            "WHERE id IN (${refs.joinToString(",") { "?" }})",
+        refs.map { it.id }.toTypedArray<Any>(),
+    )
+    val byId = runMessageSearchQuery(query).associateBy { it.id }
+    // IN has no ordering guarantee. A deleted or replaced row must still advance
+    // the original cursor but must not contribute text from a different scope.
+    return refs.map { ref ->
+        val row = byId[ref.id]
+        if (row != null && row.sessionId == ref.sessionId && row.role == ref.role &&
+            row.createdAt == ref.createdAt
+        ) row else ref
     }
 }
 

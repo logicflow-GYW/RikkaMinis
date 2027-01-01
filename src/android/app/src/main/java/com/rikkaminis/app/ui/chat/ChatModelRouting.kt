@@ -413,7 +413,7 @@ internal fun ChatViewModel.switchModelAndRerun(label: String) {
             }
             // Restart the loop on the switched provider (mirrors retryFromMessage).
             _error.value = null
-            streamLaunched = runRerunStreamTail(provider, label, switchEpoch, claimToken)
+            streamLaunched = runRerunStreamTail(provider, label, switchEpoch, claimToken, drainOnCompletion = false)
         } finally {
             // [dv29-B01] The claim moved out of this coroutine, so every early
             // return above (re-sync failure) must release it — otherwise

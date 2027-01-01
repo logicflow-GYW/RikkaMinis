@@ -32,6 +32,40 @@ class ContextWorkingHistoryCodecTest {
     private fun decode(bytes: ByteArray, originals: List<LLMMessage> = emptyList(), imageBytes: (String) -> ByteArray = { error("Unexpected image: $it") }) =
         ContextWorkingHistoryCodec.read(bytes.inputStream(), originals, imageBytes)
 
+    @Test fun smallFieldsAreBatchedAndTheCallerRetainsBothStreams() {
+        val value = snapshot(List(2_000) { LLMMessage(LLMMessage.Role.USER, "消息 $it", dbMessageId = "row-$it") })
+        val output = object : ByteArrayOutputStream() {
+            var calls = 0
+            var flushed = false
+            override fun write(b: Int) { calls++; super.write(b) }
+            override fun write(b: ByteArray, off: Int, len: Int) { calls++; super.write(b, off, len) }
+            override fun flush() { flushed = true }
+            override fun close() = error("AtomicFile owns the output")
+        }
+        ContextWorkingHistoryCodec.write(output, value) { error("Unexpected image") }
+        assertTrue(output.flushed)
+        assertTrue("${output.calls} underlying writes", output.calls in 1..32)
+
+        val input = object : ByteArrayInputStream(output.toByteArray()) {
+            var calls = 0
+            override fun read(): Int { calls++; return super.read() }
+            override fun read(b: ByteArray, off: Int, len: Int): Int { calls++; return super.read(b, off, len) }
+            override fun close() = error("The caller owns the input")
+        }
+        assertEquals(value, ContextWorkingHistoryCodec.read(input, emptyList()) { error("Unexpected image") })
+        assertTrue("${input.calls} underlying reads", input.calls in 1..32)
+    }
+
+    @Test fun finalFlushFailureReachesTheAtomicFileOwner() {
+        val failure = IOException("Cannot flush")
+        val output = object : ByteArrayOutputStream() {
+            override fun flush() = throw failure
+            override fun close() = error("AtomicFile must still be able to failWrite")
+        }
+        val error = runCatching { ContextWorkingHistoryCodec.write(output, snapshot(emptyList())) { error("Unexpected image") } }
+        assertSame(failure, error.exceptionOrNull())
+    }
+
     @Test fun roundTripPreservesOrderedMessagesToolsImagesAudioAndReasoning() {
         val image = byteArrayOf(0, 1, 2, -1, 31)
         val resultImage = byteArrayOf(9, 8, 7, 6)

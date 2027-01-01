@@ -4,8 +4,10 @@ import android.net.Uri
 import com.rikkaminis.app.data.AgentRuntimeLimitsPrefs
 import com.rikkaminis.app.data.db.ContextPauseEntity
 import com.rikkaminis.app.data.db.DurableQueuedInputEntity
+import com.rikkaminis.app.data.db.MessageEntity
 import com.rikkaminis.app.data.model.AgentContentPart
 import com.rikkaminis.app.data.model.LLMMessage
+import com.rikkaminis.app.data.repository.ChatRepository
 import com.rikkaminis.app.provider.LLMProvider
 import com.rikkaminis.app.service.DispatchTasks
 import com.rikkaminis.app.service.SessionActivityTracker
@@ -217,34 +219,33 @@ internal suspend fun ChatViewModel.onContextRequestReady() {
 internal suspend fun ChatViewModel.persistContextQueuedInputs() = contextQueuePersistenceMutex.withLock {
     val sid = activeSessionId
     val execution = requireNotNull(chatRepository.execution) { "Queued input storage is unavailable" }
-    val existing = execution.queued(sid).associateBy { it.id }
+    val existing = execution.queued(sid).associateByTo(mutableMapOf()) { it.id }
+    val files = PendingQueueAttachments(context.filesDir, sid)
     var sequence = existing.values.maxOfOrNull { it.createdAt } ?: 0L
     val snapshot = _promptQueue.value
-    val durable = snapshot.map { prompt ->
-        if (prompt.id in existing) return@map prompt
-        val directory = File(context.filesDir, "minis-sessions/$sid/attachments/pending").apply { mkdirs() }
-        val attachments = prompt.attachments.map { attachment ->
-            val destination = File(directory, java.util.UUID.nameUUIDFromBytes((prompt.id + attachment.id).toByteArray()).toString())
-            if (!destination.isFile) {
-                val temporary = File(directory, "${destination.name}.tmp")
-                try {
-                    // Stream directly to disk with a fixed-size copy buffer.
-                    // Documents keep their existing streaming size semantics.
+    val durable = try {
+        snapshot.map { prompt ->
+            if (prompt.id in existing) return@map prompt
+            val attachments = prompt.attachments.map { attachment ->
+                val destination = files.stage(prompt.id, attachment.id, attachment.fileName) { output ->
                     context.contentResolver.openInputStream(attachment.uri)?.use { input ->
-                        temporary.outputStream().use { output ->
-                            input.copyTo(output, bufferSize = 8 * 1024)
-                            output.fd.sync()
-                        }
-                    } ?: error("Cannot save attachment ${attachment.fileName}")
-                    check(temporary.renameTo(destination)) { "Cannot commit attachment ${attachment.fileName}" }
-                } finally { temporary.delete() }
+                        input.copyTo(output, bufferSize = 8 * 1024)
+                    } ?: error("Cannot read attachment ${attachment.fileName}")
+                }
+                attachment.copy(uri = Uri.fromFile(destination))
             }
-            attachment.copy(uri = Uri.fromFile(destination))
+            val saved = prompt.copy(attachments = attachments)
+            sequence = maxOf(System.currentTimeMillis(), sequence + 1)
+            val row = DurableQueuedInputEntity(sid, saved.id, encodeContextQueuedInput(saved), sequence)
+            execution.saveQueued(row)
+            existing[saved.id] = row
+            saved
         }
-        val saved = prompt.copy(attachments = attachments)
-        sequence = maxOf(System.currentTimeMillis(), sequence + 1)
-        execution.saveQueued(DurableQueuedInputEntity(sid, saved.id, encodeContextQueuedInput(saved), sequence))
-        saved
+    } catch (failure: Throwable) {
+        withContext(NonCancellable + Dispatchers.IO) {
+            files.rollback({ execution.queued(sid) }, ::liveQueuedAttachmentPaths)
+        }
+        throw failure
     }
     withContext(Dispatchers.Main.immediate) {
         val byId = durable.associateBy { it.id }
@@ -254,11 +255,35 @@ internal suspend fun ChatViewModel.persistContextQueuedInputs() = contextQueuePe
     // resurrect those entries through a late durable write.
     val liveIds = _promptQueue.value.mapTo(hashSetOf()) { it.id }
     val removed = durable.map { it.id }.filterNot { it in liveIds }
-    if (removed.isNotEmpty()) execution.deleteQueued(sid, removed)
+    if (removed.isNotEmpty()) files.remove(removed, { existing.values },
+        { execution.deleteQueued(sid, removed) }, ::liveQueuedAttachmentPaths)
 }
 
-internal suspend fun ChatViewModel.deleteContextQueuedInputs(sessionId: String, ids: List<String>) =
-    contextQueuePersistenceMutex.withLock { chatRepository.execution?.deleteQueued(sessionId, ids) }
+private fun ChatViewModel.liveQueuedAttachmentPaths(): Sequence<String> =
+    (_promptQueue.value.asSequence().flatMap { it.attachments.asSequence() } +
+        _attachments.value.asSequence() + _preEditAttachments.value.orEmpty().asSequence())
+        .mapNotNull { it.uri.takeIf { uri -> uri.scheme == "file" }?.path }
+
+internal suspend fun ChatViewModel.deleteContextQueuedInputs(sessionId: String, prompts: List<QueuedPrompt>) =
+    contextQueuePersistenceMutex.withLock {
+        val ids = prompts.map { it.id }
+        // Consumers remove the queue head here; withdrawal already removed it synchronously.
+        // Keeping this inside the lock prevents restore from republishing the old row.
+        withContext(Dispatchers.Main.immediate) {
+            _promptQueue.value = _promptQueue.value.filterNot { it.id in ids }
+        }
+        val execution = chatRepository.execution ?: return@withLock
+        if (prompts.all { it.attachments.isEmpty() }) execution.deleteQueued(sessionId, ids)
+        else PendingQueueAttachments(context.filesDir, sessionId).remove(ids, { execution.queued(sessionId) },
+            { execution.deleteQueued(sessionId, ids) }, ::liveQueuedAttachmentPaths)
+    }
+
+/** A withdrawal and /clear must wait until the consumer has closed its input streams. */
+internal suspend fun ChatViewModel.readQueuedAttachments(prompt: QueuedPrompt, read: (List<InputAttachment>) -> PreparedAttachments) =
+    contextQueuePersistenceMutex.withLock {
+        val current = _promptQueue.value.firstOrNull()
+        if (current?.id != prompt.id || _contextPause.value != null) null else read(current.attachments)
+    }
 
 private fun encodeContextQueuedInput(prompt: QueuedPrompt): String = JSONObject().apply {
     put("text", prompt.text)
@@ -270,12 +295,15 @@ private fun encodeContextQueuedInput(prompt: QueuedPrompt): String = JSONObject(
     })
 }.toString()
 
-internal suspend fun ChatViewModel.restoreContextQueuedInputs() {
-    val execution = chatRepository.execution ?: return
-    val rows = execution.queued(activeSessionId)
+internal suspend fun ChatViewModel.restoreContextQueuedInputs() = contextQueuePersistenceMutex.withLock {
+    val execution = chatRepository.execution ?: return@withLock
+    val sid = activeSessionId
+    val present = _promptQueue.value.mapTo(mutableSetOf()) { it.id }
+    val rows = execution.queued(sid)
+    val consumed = mutableListOf<String>()
     val restored = rows.mapNotNull { row ->
-        if (chatRepository.dao.sessionIdOf("queued-user:${activeSessionId}:${row.id}") == activeSessionId) {
-            execution.deleteQueued(activeSessionId, listOf(row.id))
+        if (chatRepository.dao.sessionIdOf("queued-user:${sid}:${row.id}") == sid) {
+            consumed += row.id
             return@mapNotNull null
         }
         val json = JSONObject(row.payloadJson)
@@ -287,16 +315,25 @@ internal suspend fun ChatViewModel.restoreContextQueuedInputs() {
         }
         QueuedPrompt(row.id, json.optString("text"), attachments)
     }
-    val present = _promptQueue.value.mapTo(mutableSetOf()) { it.id }
+    // An input already present when restore began may have been withdrawn during a Room read.
+    _promptQueue.value.mapTo(present) { it.id }
     _promptQueue.value = _promptQueue.value + restored.filterNot { it.id in present }
+    if (consumed.isNotEmpty()) withContext(Dispatchers.IO) {
+        PendingQueueAttachments(context.filesDir, sid).remove(consumed, { rows },
+            { execution.deleteQueued(sid, consumed) }, ::liveQueuedAttachmentPaths)
+    }
 }
 
 /** Explicit transcript rewrites terminate the old suspended logical interaction. */
 internal suspend fun ChatViewModel.clearContextPauseForHistoryRewrite() {
     val pause = _contextPause.value ?: return
-    if (requireNotNull(chatRepository.execution).clearPauseIfOwned(pause.sessionId, pause.runId, pause.logicalRoundId)) {
-        DispatchTasks.cancelPaused(context, pause.sessionId, pause.runId)
-    }
+    val removed = requireNotNull(chatRepository.execution).clearPauseIfOwned(pause.sessionId, pause.runId, pause.logicalRoundId)
+    finishContextPauseRewrite(pause, removed)
+}
+
+/** File and UI cleanup must never precede the commit of a transcript replacement. */
+internal suspend fun ChatViewModel.finishContextPauseRewrite(pause: ContextPauseEntity, removed: Boolean) {
+    if (removed) DispatchTasks.cancelPaused(context, pause.sessionId, pause.runId)
     contextWorkingOperationDirectory(pause).deleteRecursively()
     withContext(Dispatchers.Main.immediate) {
         if (_contextPause.value == pause) {
@@ -310,17 +347,46 @@ internal suspend fun ChatViewModel.clearContextPauseForHistoryRewrite() {
 private fun contextDigest(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256")
     .digest(bytes).joinToString("") { "%02x".format(it) }
 
-private fun contextTranscriptFingerprint(rows: List<com.rikkaminis.app.data.db.MessageEntity>): String {
-    val digest = MessageDigest.getInstance("SHA-256")
-    // Summary notices/dividers do not change the model's saved transcript.
-    // A manual summary may finish after a pause and append such a system row.
-    rows.filter { it.role != "system" }.forEach { row ->
-        listOf(row.id, row.sortOrder.toString(), row.role, row.partsJson, row.reasoningContent.orEmpty()).forEach { value ->
-            val bytes = value.toByteArray(Charsets.UTF_8)
-            digest.update(bytes.size.toString().toByteArray()); digest.update(0); digest.update(bytes)
-        }
+private const val TRANSCRIPT_PAGE_SIZE = 64
+
+/** Version 1 hashes a single ordered stream of UTF-8 fields, without page boundaries. */
+private fun MessageDigest.updateTranscript(rows: List<MessageEntity>) {
+    fun field(value: String) {
+        val bytes = value.toByteArray(Charsets.UTF_8)
+        update(bytes.size.toString().toByteArray()); update(0); update(bytes)
     }
-    return digest.digest().joinToString("") { "%02x".format(it) }
+    for (row in rows) {
+        // A manual summary may append a notice/divider after a pause without changing the model input.
+        if (row.role == "system") continue
+        field(row.id); field(row.sortOrder.toString()); field(row.role)
+        field(row.partsJson); field(row.reasoningContent.orEmpty())
+    }
+}
+
+private fun MessageDigest.finishTranscript(): String = digest().joinToString("") { "%02x".format(it) }
+
+internal fun contextTranscriptFingerprint(rows: List<MessageEntity>): String =
+    MessageDigest.getInstance("SHA-256").apply { updateTranscript(rows) }.finishTranscript()
+
+internal suspend fun ChatRepository.contextTranscriptFingerprint(sessionId: String): String {
+    // Preserve loadMessages' crash-loop guard; the raw pager intentionally doesn't provide one.
+    if (com.rikkaminis.app.crash.CrashFrequencyDetector.isSafeMode()) return contextTranscriptFingerprint(emptyList())
+    val digest = MessageDigest.getInstance("SHA-256")
+    // The tolerant pager also handles oversized rows. Only the page walk belongs in the
+    // transaction: image hashing, snapshot serialization and AtomicFile sync must not block writers.
+    return dao.withTranscriptSnapshot {
+        val total = messageCount(sessionId)
+        var offset = 0
+        while (offset < total) {
+            currentCoroutineContext().ensureActive()
+            val limit = minOf(TRANSCRIPT_PAGE_SIZE, total - offset)
+            val page = loadMessagePageRaw(sessionId, offset, limit)
+            check(page.size == limit) { "Incomplete saved transcript page" }
+            digest.updateTranscript(page)
+            offset += limit // Includes system rows; sortOrder can have gaps.
+        }
+        digest.finishTranscript()
+    }
 }
 
 /** Rebuild request-only continuation intent from the current durable transcript,
@@ -349,7 +415,7 @@ internal fun ChatViewModel.discardContextWorkingHistory(pause: ContextPauseEntit
 internal suspend fun ChatViewModel.saveContextWorkingHistory(pause: ContextPauseEntity) {
     val directory = contextWorkingOperationDirectory(pause).apply { check(mkdirs() || isDirectory) }
     val snapshot = ContextWorkingHistory(pause.runId, pause.logicalRoundId,
-        contextTranscriptFingerprint(chatRepository.loadMessages(pause.sessionId)), agentHistory.toList())
+        chatRepository.contextTranscriptFingerprint(pause.sessionId), agentHistory.toList())
     val imageKeys = java.util.IdentityHashMap<ByteArray, String>()
     val imageReference: (ByteArray) -> String = { bytes ->
         imageKeys[bytes] ?: contextDigest(bytes).also { key ->
@@ -377,7 +443,7 @@ internal suspend fun ChatViewModel.saveContextWorkingHistory(pause: ContextPause
 /** Apply only to the exact saved transcript. Edits/imports trigger a fresh check. */
 internal suspend fun ChatViewModel.restoreContextWorkingHistory(
     pause: ContextPauseEntity,
-    rows: List<com.rikkaminis.app.data.db.MessageEntity>,
+    rows: List<MessageEntity>,
 ) {
     suspend fun requireManualRecheck() {
         // A missing or modified projection cannot authorize an automatic wake.
@@ -432,7 +498,7 @@ internal suspend fun ChatViewModel.restoreContextWorkingHistory(
 }
 
 /** Durable pending intent covers process death while the first send awaits a shared summary. */
-internal suspend fun ChatViewModel.stageContextPendingSend() {
+internal suspend fun ChatViewModel.stageContextPendingSend(): ContextPauseEntity {
     val ownerToken = streamingClaimToken
     val ownerEpoch = streamingClaimEpoch
     val pause = ContextPauseEntity(
@@ -458,6 +524,7 @@ internal suspend fun ChatViewModel.stageContextPendingSend() {
         // Includes inputs accepted during the user-row/attachment save above.
         // Later enqueue operations see pendingContextSend and persist themselves.
         persistContextQueuedInputs()
+        return pause
     } catch (cancelled: CancellationException) {
         withContext(NonCancellable) {
             execution.clearPauseIfOwned(pause.sessionId, pause.runId, pause.logicalRoundId)

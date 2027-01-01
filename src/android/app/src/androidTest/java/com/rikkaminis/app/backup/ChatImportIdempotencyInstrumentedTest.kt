@@ -24,6 +24,7 @@ import org.junit.runner.RunWith
  * re-importing a backup is a true idempotent merge:
  *  - an existing session keeps its LOCAL metadata (title / pin / updatedAt
  *    are not clobbered by an older backup row),
+ *  - new messages bring an old session back into the recent export window,
  *  - an existing message is not overwritten by the backup's sanitized copy,
  *  - local-only messages survive a re-import,
  *  - a fresh restore still brings everything in.
@@ -101,15 +102,9 @@ class ChatImportIdempotencyInstrumentedTest {
         importChatSections(repo, sessions, messages, mutableListOf())
 
         // Local edits after the backup was taken: rename + pin the session.
-        val local = repo.dao.getSession("s1")!!
-        repo.dao.insertSession(
-            local.copy(
-                title = "locally renamed",
-                updatedAt = 9000L,
-                pinnedAt = 8000L,
-                thinkingOverride = "HIGH",
-            ),
-        )
+        repo.dao.updateSessionTitle("s1", "locally renamed", 7000L)
+        repo.dao.updatePinnedAt("s1", 8000L, 8000L)
+        repo.dao.updateThinkingOverride("s1", "HIGH", 9000L)
         assertEquals("locally renamed", repo.dao.getSession("s1")!!.title)
         assertEquals(8000L, repo.dao.getSession("s1")!!.pinnedAt)
         assertEquals("HIGH", repo.dao.getSession("s1")!!.thinkingOverride)
@@ -126,6 +121,32 @@ class ChatImportIdempotencyInstrumentedTest {
     }
 
     @Test
+    fun newMessagesBringOldSessionIntoExportWindowWithoutReplacingLocalMetadata() = runBlocking {
+        val local = JSONArray()
+            .put(sessionJson("s1", "local", 2000L, pinnedAt = 1500L, thinkingOverride = "HIGH"))
+            .put(sessionJson("s2", "other", 4000L))
+        val skipped = mutableListOf<String>()
+        assertEquals(2 to 0, importChatSections(repo, local, null, skipped))
+        val before = repo.dao.getSession("s1")!!
+        val cutoff = 5000L
+        assertEquals(0, repo.dao.sessionsUpdatedSince(cutoff).size)
+
+        // Messages can arrive newest first. Neither a newer remote header nor
+        // an older backfill for another conversation should dictate activity.
+        val headers = JSONArray().put(sessionJson("s1", "remote", 10000L))
+        val messages = JSONArray()
+            .put(messageJson("m2", "s1", 1, "[]").put("createdAt", 8000L))
+            .put(messageJson("other", "s2", 0, "[]"))
+            .put(messageJson("m1", "s1", 0, "[]").put("createdAt", 6000L))
+        assertEquals(0 to 3, importChatSections(repo, headers, messages, skipped))
+        assertEquals(listOf(before.copy(updatedAt = 8000L)), repo.dao.sessionsUpdatedSince(cutoff))
+        assertEquals(4000L, repo.dao.getSession("s2")!!.updatedAt)
+        assertEquals(0 to 0, importChatSections(repo, headers, messages, skipped))
+        assertEquals(before.copy(updatedAt = 8000L), repo.dao.getSession("s1"))
+        assertEquals(emptyList<String>(), skipped)
+    }
+
+    @Test
     fun reimportKeepsLocalFullMessageNotBackupTruncatedCopy() = runBlocking {
         // Local message with the FULL payload…
         val fullParts = """[{"type":"text","text":"full content"}]"""
@@ -135,16 +156,7 @@ class ChatImportIdempotencyInstrumentedTest {
 
         // …the backup carries a sanitized/truncated version of the SAME id.
         importChatSections(repo, sessions, messages, mutableListOf())
-        repo.dao.insertMessage(
-            MessageEntity(
-                id = "m1",
-                sessionId = "s1",
-                role = "user",
-                partsJson = fullParts,
-                createdAt = 1000L,
-                sortOrder = 0,
-            ),
-        )
+        repo.dao.updateMessageParts("m1", fullParts, 2000L)
         assertEquals(fullParts, repo.dao.loadMessages("s1").first().partsJson)
 
         // Re-import must NOT overwrite the local full copy with the short one.

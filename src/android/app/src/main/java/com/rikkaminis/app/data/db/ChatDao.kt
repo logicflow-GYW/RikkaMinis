@@ -207,6 +207,11 @@ interface ChatDao {
     @Transaction
     suspend fun withToolRerunTransaction(block: suspend () -> Boolean): Boolean = block()
 
+    /** A user row, its preview and any edit rewind must commit or fail together.
+     * Only database operations belong in this block, never attachment or model I/O. */
+    @Transaction
+    suspend fun withUserTurnTransaction(block: suspend () -> MessageEntity): MessageEntity = block()
+
     /**
      * [T-android-delete-user-message] Delete specific rows by primary key.
      *
@@ -457,6 +462,10 @@ interface ChatDao {
      */
     @RawQuery
     suspend fun runMessageSearchQuery(query: SupportSQLiteQuery): List<MessageSearchRow>
+
+    /** Keep the count and all OFFSET pages on the same transcript, even across a rewind/import. */
+    @Transaction
+    suspend fun withTranscriptSnapshot(block: suspend () -> String): String = block()
 
     /**
      * Paginated message page for `minis-sessions-cli messages --offset --limit`.

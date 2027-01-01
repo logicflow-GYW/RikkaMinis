@@ -2,7 +2,9 @@ package com.rikkaminis.app.ui.chat
 
 import com.rikkaminis.app.data.db.ContextPauseEntity
 import com.rikkaminis.app.data.db.TaskPause
+import com.rikkaminis.app.service.DispatchIndex
 import com.rikkaminis.app.service.DispatchTask
+import org.json.JSONArray
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -32,6 +34,18 @@ class TaskListRowsTest {
         assertEquals(listOf("parent"), groups.keys.toList())
         assertEquals(listOf(TaskFilter.Active, TaskFilter.Queued), groups.getValue("parent").map { it.filter })
         assertEquals("one", groups.getValue("parent").last().dispatch?.id)
+    }
+
+    @Test fun interruptedFirstSendShowsOnePausedChildUnderItsOriginalParent() {
+        val queued = child.withPendingSend("one", "child", "user", "r")
+        val restored = DispatchIndex.restored(JSONArray().put(queued.storageJson()).toString())
+        val pending = pause.copy(reason = "preparing_request")
+        val groups = taskGroups(ids, restored, emptySet(), emptyList(), listOf(pending), TaskFilter.All)
+        assertEquals(setOf("parent"), groups.keys)
+        val row = groups.getValue("parent").single()
+        assertEquals(TaskFilter.Paused, row.filter)
+        assertEquals("dispatch:one", row.key)
+        assertEquals(pending, row.pause)
     }
 
     @Test fun historyNeverInheritsLiveStateOrANewerAnswer() {
