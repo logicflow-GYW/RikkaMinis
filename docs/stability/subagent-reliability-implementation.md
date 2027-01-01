@@ -136,7 +136,7 @@ Lint 使用 `android.experimental.lint.version=8.9.0`，与 `.github/workflows/b
 Native 复用本机此前 source-built/staged 缓存，本轮未重建；build前核对30 native/script输入、399 proot输入、pin与9库hash。
 APK内另验完整10库（9个staging库与1个既有Termux AAR库）/rootfs/debug leak/证书；单有 Gradle build exit0 不足，须核 verifier 与最终 wrapper 退出。
 本地 release 使用 Android Debug 证书，不能更新公开 release。基线 feature tip `a55dd30355e64dc49a3fe78c9a648ce8e3509f58` 已推送，并通过云端 [run #3808](https://github.com/logicflow-GYW/RikkaMinis/actions/runs/53168622451) 编译与正式签名校验；该结果仅覆盖基线。未 merge main、公开发布或安装。
-本次复审修复保留在独立分支 `test/reliability-ui-acceptance-20270102`，未推送或触发 CI；新增验证证据与设备限制见后续复审记录。
+本次复审修复先在独立分支 `test/reliability-ui-acceptance-20270102` 完成本地验证，随后推送至 `feat/subagent-reliability-20270101` 进行云端打包验证；云端结果以对应 GitHub Actions run 为准。新增验证证据与设备限制见后续复审记录。
 原本地交付时 SDK adb 架构不兼容；本次复审可运行宿主 adb，但 `adb devices -l` 无已连接设备。无设备 instrumentation、TalkBack、旋转、短屏截图/录屏、live stale-stop 或 kernel owner 映射实测。
 无1/2 session槽 Normal/Elevated真实 queue latency、terminal rate、RSS/OOM或系统强杀试点；JVM不替代设备压力验证。
 阶段3未实施DB迁移/round-trip，阶段4未实施Storage整改/性能验收；审计建议保留为未来独立批准事项。
@@ -164,5 +164,5 @@ APK内另验完整10库（9个staging库与1个既有Termux AAR库）/rootfs/deb
 沿用已启动的外部 runner，未重复 build；`results.jsonl` 留存完整命令、UTC、耗时、退出码、起止 HEAD / tracked patch hash / worktree status，均已核输入冻结。
 完整命令与新 XML 位于 `/root/workspace/rikka-ui-acceptance-checks/REPORT.md` 及 `verification.json`；最终交付包的 `manifest.json` 记录 final SHA、目标文件清单、patch 应用树和 SHA256。
 本轮未重跑全量 JVM、scan / scanner fixtures、Lint、native、R8 或 APK；旧 CI #3808 仅覆盖基线，不能作为本修复通过云端验收的证据。
-`adb devices -l` 无设备；新增 pill→真实 manager 聚焦及 Stop dialog generation / terminal race 仅完成编译，设备 UI、Toast 和真实 shell owner 路径仍待实测。未安装、push、dispatch、merge 或发布。
+`adb devices -l` 无设备；新增 pill→真实 manager 聚焦及 Stop dialog generation / terminal race 仅完成编译，设备 UI、Toast 和真实 shell owner 路径仍待实测。本地复核阶段未安装、push、dispatch、merge 或发布；后续云端打包、合并与发布状态以对应 GitHub Actions run 和 `main` 记录为准。
 目标已跟踪文件范围保持干净；依 DSH a7 保留无关未跟踪配置原样，不纳入提交、patch 或证据包。
