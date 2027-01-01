@@ -24,7 +24,7 @@ internal data class DispatchTask(
 ) {
     val outstanding: Boolean get() = status == "Running" || status == "Timeout"
 
-    // A killed resume may still be queued behind a slot. Keep its receipt
+    // A killed first send or resume may still be queued behind a slot. Keep its receipt
     // eligible for the same retention as a pause, without declaring it live.
     // resumed() still requires the exact Room session and run at claim time.
     val holdsPause: Boolean get() = !userMessageId.isNullOrBlank() && !runId.isNullOrBlank() &&
@@ -41,10 +41,18 @@ internal data class DispatchTask(
         .put("assistant_message_id", assistantMessageId ?: JSONObject.NULL)
         .put("generation", generation)
 
-    // A resumed job can die in the slot queue before Room consumes its pause.
-    // Keep the old run solely for restart matching, out of the live status API.
+    // Room's preparing/resume key is not the live engine run. It is only
+    // used for restart matching and must not appear in the live status API.
     fun storageJson(): JSONObject = json().apply {
         if (resumeFromRunId != null) put("resume_from_run_id", resumeFromRunId)
+    }
+
+    /** Bind the first saved input once, even if its caller has already timed out. */
+    fun withPendingSend(dispatchId: String, sid: String, userId: String, pendingRun: String): DispatchTask {
+        if (id != dispatchId || sessionId != sid || !outstanding || generation != 0L ||
+            runId != null || resumeFromRunId != null || userId.isBlank() || pendingRun.isBlank() ||
+            (userMessageId != null && userMessageId != userId)) return this
+        return copy(userMessageId = userId, resumeFromRunId = pendingRun)
     }
 
     /** Only the exact saved pause may reopen a receipt. No prompt is resent. */
@@ -63,6 +71,8 @@ internal data class DispatchTask(
     ): DispatchTask {
         if (generation != expectedGeneration) return this
         if (!outstanding || next == status || next == "Running") return this
+        if (userMessageId != null && userId != null && userMessageId != userId) return this
+        if (runId != null && run != null && runId != run) return this
         val known = next in setOf("Completed", "Error", "Cancelled", "Paused", "Timeout")
         return copy(
             status = if (known) next else "Unknown", updatedAt = now,
@@ -151,11 +161,12 @@ internal object DispatchTasks {
         loaded = true
     }
 
-    private fun publish(context: Context, fresh: List<DispatchTask>) {
+    private fun publish(context: Context, fresh: List<DispatchTask>, sync: Boolean = false) {
         val snapshot = DispatchIndex.trim(fresh)
         if (snapshot == rows.value) return
-        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putString(KEY, JSONArray(snapshot.map { it.storageJson() }).toString()).apply()
+        val editor = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putString(KEY, JSONArray(snapshot.map { it.storageJson() }).toString())
+        if (sync) check(editor.commit()) { "Cannot save pending dispatch receipt" } else editor.apply()
         rows.value = snapshot
     }
 
@@ -170,6 +181,13 @@ internal object DispatchTasks {
         DispatchIndex.refusal(rows.value, task, capacity)?.let { return it }
         publish(context, listOf(task) + rows.value)
         return null
+    }
+
+    /** Called on the send shell's IO dispatcher. Flush before the shell can wait for a slot. */
+    @Synchronized
+    fun bindPendingSend(context: Context, id: String, sid: String, userId: String, pendingRun: String) {
+        load(context)
+        publish(context, rows.value.map { it.withPendingSend(id, sid, userId, pendingRun) }, sync = true)
     }
 
     @Synchronized

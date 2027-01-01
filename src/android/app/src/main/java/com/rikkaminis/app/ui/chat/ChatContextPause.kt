@@ -496,7 +496,7 @@ internal suspend fun ChatViewModel.restoreContextWorkingHistory(
 }
 
 /** Durable pending intent covers process death while the first send awaits a shared summary. */
-internal suspend fun ChatViewModel.stageContextPendingSend() {
+internal suspend fun ChatViewModel.stageContextPendingSend(): ContextPauseEntity {
     val ownerToken = streamingClaimToken
     val ownerEpoch = streamingClaimEpoch
     val pause = ContextPauseEntity(
@@ -522,6 +522,7 @@ internal suspend fun ChatViewModel.stageContextPendingSend() {
         // Includes inputs accepted during the user-row/attachment save above.
         // Later enqueue operations see pendingContextSend and persist themselves.
         persistContextQueuedInputs()
+        return pause
     } catch (cancelled: CancellationException) {
         withContext(NonCancellable) {
             execution.clearPauseIfOwned(pause.sessionId, pause.runId, pause.logicalRoundId)

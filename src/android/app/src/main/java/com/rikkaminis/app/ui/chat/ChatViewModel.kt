@@ -4594,7 +4594,15 @@ class ChatViewModel(
                 dbMessageId = persistedUser.id,
             ))
 
-            stageContextPendingSend()
+            val pending = stageContextPendingSend()
+            // Link only this shell's committed user and Room snapshot, never a replacement claim.
+            if (background != null && isActive && background.owns(streamingClaimToken, _isStreaming.value) &&
+                sendEpoch == streamingClaimEpoch && pendingContextSend === pending &&
+                pending.sessionId == activeSessionId && pending.historyAnchor == persistedUser.id &&
+                background.userMessageId == persistedUser.id && background.runId == null
+            ) {
+                DispatchTasks.bindPendingSend(context, background.id, activeSessionId, persistedUser.id, pending.runId)
+            }
 
             // The user row and app-managed attachment files are durable BEFORE
             // waiting for a shared summary. A process death here cannot lose the send.

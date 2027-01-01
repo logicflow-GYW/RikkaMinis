@@ -11,6 +11,78 @@ class DispatchResumeTest {
     private val initial = DispatchTask("id", "parent", "child", "Running", 10)
     private val paused = initial.settle("Paused", 20, "user", "old")
 
+    private fun restart(rows: List<DispatchTask>) =
+        DispatchIndex.restored(JSONArray(rows.map { it.storageJson() }).toString())
+
+    @Test fun firstSendSurvivesSlotWaitAndHistoryRotationWithoutOccupyingCapacityOnRestart() {
+        val queued = initial.withPendingSend("id", "child", "user", "pending")
+        assertTrue(queued.outstanding)
+        assertTrue(queued.json().isNull("run_id"))
+        assertFalse(queued.json().has("resume_from_run_id"))
+        val other = initial.copy(id = "other", sessionId = "other")
+        assertEquals("dispatch_capacity", DispatchIndex.refusal(listOf(queued), other, 1))
+        val recovered = restart(listOf(queued)).single()
+        assertEquals("Unknown", recovered.status)
+        assertFalse(recovered.outstanding)
+        assertNull(DispatchIndex.refusal(listOf(recovered), other, 1))
+        val finished = List(DispatchIndex.HISTORY + 1) { DispatchTask("done-$it", null, "s-$it", "Error", 20) }
+        assertEquals(finished.take(DispatchIndex.HISTORY) + recovered, restart(finished + recovered))
+        assertNull(recovered.resumed("other", "pending", 21))
+        assertNull(recovered.resumed("child", "other", 21))
+        val resumed = checkNotNull(recovered.resumed("child", "pending", 22))
+        assertEquals("id", resumed.id)
+        assertEquals("parent", resumed.parentId)
+        assertEquals("user", resumed.userMessageId)
+        assertEquals(1L, resumed.generation)
+        assertEquals(resumed, resumed.settle("Timeout", 23, "user", "stale"))
+        assertEquals(resumed, resumed.withPendingSend("id", "child", "user", "stale"))
+        assertEquals("pending", restart(listOf(resumed)).single().runId)
+    }
+
+    @Test fun pendingKeyCannotBecomeAnEngineRunOrOverwriteAnAnswerAfterTimeout() {
+        val queued = initial.withPendingSend("id", "child", "user", "pending")
+        val timeouts = listOf(
+            initial.settle("Timeout", 11).withPendingSend("id", "child", "user", "pending"),
+            initial.settle("Timeout", 11, "user").withPendingSend("id", "child", "user", "pending"),
+            queued.settle("Timeout", 11),
+        )
+        for (late in timeouts) {
+            assertEquals("Timeout", late.status)
+            assertNull(late.runId)
+            assertEquals("pending", restart(listOf(late)).single().runId)
+            assertEquals(late, late.settle("Completed", 12, "other-user", "other-run", "wrong"))
+            val done = late.settle("Completed", 12, "user", "real", "answer")
+            assertEquals("real", done.runId)
+            assertEquals("answer", done.assistantMessageId)
+            assertFalse(done.storageJson().has("resume_from_run_id"))
+            assertEquals(done, restart(listOf(done)).single())
+        }
+        val timedOutInEngine = queued.settle("Timeout", 11, "user", "real")
+        assertEquals(timedOutInEngine, timedOutInEngine.settle("Paused", 12, "user", "stale"))
+        val again = timedOutInEngine.settle("Paused", 12, "user", "real")
+        assertEquals("real", restart(listOf(again)).single().runId)
+        assertNull(again.resumed("child", "pending", 13))
+    }
+
+    @Test fun pendingSendRejectsUnrelatedOrStaleCallbacksAndNeverGuessesALegacyLink() {
+        assertEquals(initial, initial.withPendingSend("other", "child", "user", "pending"))
+        assertEquals(initial, initial.withPendingSend("id", "other", "user", "pending"))
+        assertEquals(initial, initial.withPendingSend("id", "child", " ", "pending"))
+        assertEquals(initial, initial.withPendingSend("id", "child", "user", " "))
+        val queued = initial.withPendingSend("id", "child", "user", "pending")
+        val cancelled = queued.settle("Cancelled", 11)
+        assertFalse(cancelled.storageJson().has("resume_from_run_id"))
+        val legacy = restart(listOf(initial)).single()
+        assertNull(legacy.resumed("child", "pending", 12))
+        val ineligible = listOf(
+            queued, cancelled, legacy, paused, initial.settle("Timeout", 11, "other"),
+            initial.settle("Timeout", 11, "user", "real"),
+        )
+        for (row in ineligible) {
+            assertEquals(row, row.withPendingSend("id", "child", "user", "different"))
+        }
+    }
+
     @Test fun onlyMatchingPauseCanResume() {
         assertNull(paused.resumed("other", "old", 30))
         assertNull(paused.resumed("child", "different", 30))
@@ -60,8 +132,6 @@ class DispatchResumeTest {
 
     @Test fun interruptedResumeKeepsItsParentAcrossHistoryRotationAndTwoRestarts() {
         val queued = checkNotNull(paused.resumed("child", "old", 30))
-        fun restart(rows: List<DispatchTask>) =
-            DispatchIndex.restored(JSONArray(rows.map { it.storageJson() }).toString())
         val recovered = restart(listOf(queued)).single()
         val finished = List(DispatchIndex.HISTORY + 1) {
             DispatchTask("done-$it", null, "s-$it", "Completed", 40)
