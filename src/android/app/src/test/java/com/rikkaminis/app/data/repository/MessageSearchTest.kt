@@ -8,6 +8,7 @@ import com.rikkaminis.app.data.db.MessageEntity
 import com.rikkaminis.app.data.db.MessageSearchRow
 import com.rikkaminis.app.sandbox.NativeOffloadRequest
 import com.rikkaminis.app.sandbox.offload.SessionsOffloadHandler
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -106,6 +107,45 @@ class MessageSearchTest {
         assertEquals(listOf("a"), next.map { it.messageId })
     }
 
+    @Test fun scopedMissSortsReferencesInWindowsAndPreservesTiesAcrossBatches() = runBlocking {
+        val size = MessageSearchPage.SIZE
+        val window = MessageSearchPage.REF_WINDOW
+        val hitIds = listOf(window + 2, window + 1, 3, 2, 1, 0)
+        fun id(i: Int) = i.toString().padStart(4, '0')
+        val rows = List(size + window + 3) { i ->
+            row(id(i), if (i in hitIds) "xÜber项目" else "noise")
+        }
+        val dao = SearchDao(rows + listOf(
+            row("z", "Über项", session = "other"), row("y", "Über项", role = "assistant"),
+        ))
+        val repo = ChatRepository(dao)
+        val hits = repo.searchMessages(listOf("s"), listOf("über项"), 5, 100, 100, "user")
+        assertEquals(hitIds.take(5).map(::id), hits.map { it.messageId })
+        // One direct page, one full window and a partial window. The bodies
+        // always come back in pages of at most SIZE (checked by SearchDao).
+        assertEquals(3, dao.orderedQueries)
+        val next = repo.searchMessages(listOf("s"), listOf("über项"), 5, 100, 100, "user", hits.last())
+        assertEquals(listOf(id(0)), next.map { it.messageId })
+    }
+
+    @Test fun scopedDenseHitsStayOnTheDirectPath() = runBlocking {
+        val limit = MessageSearchPage.SIZE + 1
+        val dao = SearchDao(List(limit * 2) { row("id$it", "match") })
+        val hits = ChatRepository(dao).searchMessages(listOf("s"), listOf("match"), limit, null, null)
+        assertEquals(limit, hits.size)
+        assertEquals(2, dao.calls)
+    }
+
+    @Test fun deletedOrReplacedReferencesCannotLeakTextOrChangeTheCursor() = runBlocking {
+        val refs = List(5) { row("id$it", "").copy(partsJson = "") }
+        val unchanged = row("id4", "ok")
+        val dao = SearchDao(listOf(
+            row("id1", "moved", session = "other"), row("id2", "new role", role = "assistant"),
+            row("id3", "new date", time = 200), unchanged,
+        ))
+        assertEquals(refs.take(4) + unchanged, dao.loadMessageSearchBodies(refs))
+    }
+
     @Test fun boundsAreInclusiveAndScopeAndRoleAreBoundBeforePaging() = runBlocking {
         val dao = SearchDao(listOf(
             row("before", "ok", 9), row("lower", "ok", 10),
@@ -128,6 +168,22 @@ class MessageSearchTest {
         assertEquals(listOf("a"), hits.map { it.messageId })
     }
 
+    @Test fun unreadableBodyBatchReusesItsReferencesButCancellationEscapes() = runBlocking {
+        val rows = List(MessageSearchPage.SIZE) { row("z$it", "noise") } +
+            List(MessageSearchPage.SIZE) { row("y$it", "needle") } + row("a", "needle")
+        suspend fun search(dao: SearchDao) =
+            ChatRepository(dao).searchMessages(listOf("s"), listOf("needle"), 1, null, null)
+
+        val dao = SearchDao(rows, firstBodyFailure = IllegalStateException("CursorWindow too small"))
+        assertEquals(listOf("a"), search(dao).map { it.messageId })
+        assertEquals(2, dao.orderedQueries)
+
+        val cancelled = SearchDao(rows, firstBodyFailure = CancellationException("CursorWindow"))
+        val failure = runCatching { search(cancelled) }.exceptionOrNull()
+        assertTrue(failure is CancellationException)
+        assertEquals(3, cancelled.calls)
+    }
+
     @Test fun emptyRequestNeverReadsHistory() = runBlocking {
         val dao = SearchDao(emptyList())
         val repo = ChatRepository(dao)
@@ -142,14 +198,20 @@ class MessageSearchTest {
     private class SearchDao(
         val rows: List<MessageSearchRow>,
         val failFirstPage: Boolean = false,
+        var firstBodyFailure: Exception? = null,
     ) : ChatDao by ChatRepositoryCreateSessionTest.RecordingDao() {
         var calls = 0
+        var orderedQueries = 0
         override suspend fun getMessage(id: String): MessageEntity? = error("CursorWindow too small")
 
         override suspend fun runMessageSearchQuery(query: SupportSQLiteQuery): List<MessageSearchRow> {
             calls++
-            check(calls < 10) { "Search failed to advance" }
+            check(calls < 24) { "Search failed to advance" }
             if (failFirstPage && calls == 1) error("CursorWindow too small")
+            if ("ORDER BY" in query.sql) orderedQueries++ else firstBodyFailure?.let {
+                firstBodyFailure = null
+                throw it
+            }
             val args = JSONArray()
             query.bindTo(object : SupportSQLiteProgram {
                 override fun bindLong(index: Int, value: Long) { args.put(index - 1, value) }
@@ -165,8 +227,10 @@ class MessageSearchTest {
                 import json, sqlite3, sys
                 rows, sql, args = json.load(sys.stdin)
                 db = sqlite3.connect(":memory:")
-                db.execute("CREATE TABLE messages(session_id TEXT, id TEXT PRIMARY KEY, role TEXT, created_at INTEGER, parts_json TEXT)")
-                db.executemany("INSERT INTO messages VALUES(?,?,?,?,?)", rows)
+                db.execute("CREATE TABLE messages(session_id TEXT, id TEXT PRIMARY KEY, role TEXT, created_at INTEGER, parts_json TEXT, sort_order INTEGER)")
+                db.execute("CREATE UNIQUE INDEX by_session ON messages(session_id, sort_order)")
+                db.execute("CREATE INDEX by_date ON messages(created_at)")
+                db.executemany("INSERT INTO messages VALUES(?,?,?,?,?,?)", (r + [i] for i, r in enumerate(rows)))
                 print(json.dumps(db.execute(sql, args).fetchall()))
             """.trimIndent()
             val process = ProcessBuilder("python3", "-c", driver).redirectErrorStream(true).start()
@@ -174,10 +238,12 @@ class MessageSearchTest {
             val stdout = process.inputStream.bufferedReader().use { it.readText() }
             check(process.waitFor() == 0) { stdout }
             val result = JSONArray(stdout)
-            return List(result.length()) { i ->
+            val page = List(result.length()) { i ->
                 val r = result.getJSONArray(i)
                 MessageSearchRow(r.getString(0), r.getString(1), r.getString(2), r.getLong(3), r.getString(4))
             }
+            check(page.size <= MessageSearchPage.SIZE || page.all { it.partsJson.isEmpty() })
+            return page
         }
     }
 }
