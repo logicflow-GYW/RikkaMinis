@@ -207,6 +207,17 @@ class ChildStopCommitRaceTest {
         assertTrue("publish only under Main and the claim monitor, before either write", orderedPublication(stage))
         assertFalse("removing pending publication must fail this wiring check",
             orderedPublication(stage.replace("pendingContextSend = pause", "")))
+        assertFalse("removing the pre-write receipt binding must fail this wiring check",
+            orderedPublication(stage.replace("DispatchTasks.bindPendingSend(", "removedBinding(")))
+        assertFalse("binding after the durable pause cannot cover a failed stage",
+            orderedPublication(stage.replace("DispatchTasks.bindPendingSend(context, background.id, pause.sessionId, userId, pause.runId)", "") +
+                "\nDispatchTasks.bindPendingSend(context, background.id, pause.sessionId, userId, pause.runId)"))
+        assertTrue(stage.contains("userId != pause.historyAnchor || background.runId != null"))
+        val send = chatSource("ChatViewModel.kt")
+        assertFalse("sendMessage must not defer binding until staging has returned", send.contains("DispatchTasks.bindPendingSend("))
+        val resume = send.substringAfter("    fun resume() {")
+        assertTrue(resume.contains("DispatchTasks.resume(context, pause.sessionId, pause.runId)"))
+        assertTrue(resume.contains("ChildDispatchPolicy.ceiling.takeIf { receipt.childProfile }"))
         assertTrue(stage.contains("if (!cleared) (ownerToken as? BackgroundDispatch)?.failStopAcknowledgement()"))
         val pause = context.substringAfter("internal suspend fun ChatViewModel.pauseForContext(")
             .substringBefore("internal suspend fun ChatViewModel.onContextRequestReady()")
@@ -228,9 +239,12 @@ class ChildStopCommitRaceTest {
         val lock = body.indexOf("synchronized(_isStreaming)", main.coerceAtLeast(0))
         val claim = body.indexOf("streamingClaimToken !== ownerToken", lock.coerceAtLeast(0))
         val publish = body.indexOf("pendingContextSend = pause")
+        val bind = body.indexOf("DispatchTasks.bindPendingSend(")
+        val beforeWrites = body.indexOf("currentCoroutineContext().ensureActive()", publish.coerceAtLeast(0))
         val history = body.indexOf("saveContextWorkingHistory(pause)")
         val durable = body.indexOf("execution.savePause(pause)")
-        return main >= 0 && lock > main && claim > lock && publish > claim && history > publish && durable > history
+        return main >= 0 && lock > main && claim > lock && publish > claim && bind > publish &&
+            beforeWrites > bind && history > beforeWrites && durable > history
     }
 
     private fun chatSource(name: String): String {

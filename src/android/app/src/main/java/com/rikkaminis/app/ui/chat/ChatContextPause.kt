@@ -521,10 +521,27 @@ internal suspend fun ChatViewModel.stageContextPendingSend(): ContextPauseEntity
                 if (streamingClaimToken !== ownerToken || streamingClaimEpoch != ownerEpoch || !_isStreaming.value) {
                     throw CancellationException("Pending send belongs to a stopped run")
                 }
+                if (activeSessionId != pause.sessionId) {
+                    throw CancellationException("Pending send session changed")
+                }
                 pendingContextSend = pause
+                // Stop cannot settle Unknown between publication and binding.
+                // This is a recovery key, not an engine run or a new prompt.
+                (ownerToken as? BackgroundDispatch)?.let { background ->
+                    val userId = background.userMessageId
+                    if (!background.owns(streamingClaimToken, _isStreaming.value) ||
+                        userId.isNullOrBlank() || userId != pause.historyAnchor || background.runId != null
+                    ) throw CancellationException("Pending dispatch no longer owns saved input")
+                    DispatchTasks.bindPendingSend(context, background.id, pause.sessionId, userId, pause.runId)
+                }
             }
         }
         currentCoroutineContext().ensureActive()
+        synchronized(_isStreaming) {
+            if (streamingClaimToken !== ownerToken || streamingClaimEpoch != ownerEpoch || !_isStreaming.value ||
+                pendingContextSend !== pause || activeSessionId != pause.sessionId
+            ) throw CancellationException("Pending send belongs to a stopped run")
+        }
         saveContextWorkingHistory(pause)
         execution.savePause(pause)
         currentCoroutineContext().ensureActive()

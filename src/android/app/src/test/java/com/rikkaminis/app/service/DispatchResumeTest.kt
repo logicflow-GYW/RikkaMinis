@@ -14,7 +14,7 @@ class DispatchResumeTest {
     private fun restart(rows: List<DispatchTask>) =
         DispatchIndex.restored(JSONArray(rows.map { it.storageJson() }).toString())
 
-    @Test fun firstSendSurvivesSlotWaitAndHistoryRotationWithoutOccupyingCapacityOnRestart() {
+    @Test fun firstSendSurvivesRestartWithoutExecutionOccupancyButRetainsMetadataCapacity() {
         val queued = initial.withPendingSend("id", "child", "user", "pending")
         assertTrue(queued.outstanding)
         assertTrue(queued.json().isNull("run_id"))
@@ -24,7 +24,8 @@ class DispatchResumeTest {
         val recovered = restart(listOf(queued)).single()
         assertEquals("Unknown", recovered.status)
         assertFalse(recovered.outstanding)
-        assertNull(DispatchIndex.refusal(listOf(recovered), other, 1))
+        assertEquals("dispatch_metadata_capacity", DispatchIndex.refusal(listOf(recovered), other, 1))
+        assertNull(DispatchIndex.refusal(listOf(recovered), other, 2))
         val finished = List(DispatchIndex.HISTORY + 1) { DispatchTask("done-$it", null, "s-$it", "Error", 20) }
         assertEquals(finished.take(DispatchIndex.HISTORY) + recovered, restart(finished + recovered))
         assertNull(recovered.resumed("other", "pending", 21))
@@ -37,6 +38,53 @@ class DispatchResumeTest {
         assertEquals(resumed, resumed.settle("Timeout", 23, "user", "stale"))
         assertEquals(resumed, resumed.withPendingSend("id", "child", "user", "stale"))
         assertEquals("pending", restart(listOf(resumed)).single().runId)
+    }
+
+    @Test fun failedPreparingStopKeepsExactChildIdentityInProcessAndAcrossTwoRestarts() {
+        val queued = initial.copy(childProfile = true).withPendingSend("id", "child", "user", "pending")
+        val unknown = queued.settle("Unknown", 20)
+        assertEquals("pending", unknown.runId)
+        assertTrue(unknown.holdsPause)
+        val twiceRestarted = restart(restart(listOf(unknown))).single()
+        for (receipt in listOf(unknown, twiceRestarted)) {
+            assertFalse(receipt.outstanding)
+            assertTrue(receipt.blocksChildAdmission)
+            assertTrue(receipt.protectsMetadata)
+            assertNull(receipt.resumed("other", "pending", 21))
+            assertNull(receipt.resumed("child", "wrong", 21))
+            val resumed = checkNotNull(receipt.resumed("child", "pending", 22))
+            assertEquals("id", resumed.id)
+            assertEquals("parent", resumed.parentId)
+            assertEquals("user", resumed.userMessageId)
+            assertEquals(1L, resumed.generation)
+            assertTrue(resumed.childProfile)
+            val background = BackgroundDispatch(resumed.id, generation = resumed.generation,
+                isChild = true,
+                childCeiling = com.rikkaminis.app.agent.runtime.ChildDispatchPolicy.ceiling.takeIf { resumed.childProfile }) {}
+            assertNull(background.ceilingFor("pending"))
+            background.enterRun("actual-engine-run")
+            assertEquals(32, background.ceilingFor("actual-engine-run")?.maxProviderAttempts)
+        }
+    }
+
+    @Test fun detachedPreparingUnknownRetainsRecoveryEvidenceAndPrefersActualEngineIdentity() {
+        val queued = initial.copy(parentId = null).withPendingSend("id", "child", "user", "pending")
+        val unknown = queued.settle("Unknown", 20)
+        val history = List(DispatchIndex.HISTORY + 1) { DispatchTask("done-$it", null, "s-$it", "Error", 20) }
+        val restored = restart(restart(history + unknown)).single { it.id == "id" }
+        assertTrue(restored.holdsPause)
+        assertTrue(restored.protectsMetadata)
+        assertEquals("id", restored.resumed("child", "pending", 21)?.id)
+        val other = initial.copy(id = "other", sessionId = "other")
+        assertEquals("dispatch_metadata_capacity", DispatchIndex.refusal(listOf(restored), other, 1))
+        assertNull(DispatchIndex.refusal(listOf(restored), other, 2))
+        val actual = queued.settle("unrecognized-status", 20, "user", "engine")
+        assertEquals("Unknown", actual.status)
+        assertEquals("engine", actual.runId)
+        assertNull(actual.resumed("child", "pending", 21))
+        assertEquals("engine", restart(restart(listOf(actual))).single().runId)
+        assertEquals(queued, queued.settle("Unknown", 20, "wrong-user"))
+        assertEquals(queued, queued.settle("Unknown", 20, expectedGeneration = 1))
     }
 
     @Test fun pendingKeyCannotBecomeAnEngineRunOrOverwriteAnAnswerAfterTimeout() {

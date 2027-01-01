@@ -54,7 +54,8 @@ internal data class DispatchTask(
         .put("child_profile", childProfile)
 
     // Room's preparing/resume key is not the live engine run. It is only
-    // used for restart matching and must not appear in the live status API.
+    // used for recovery matching. Running/Timeout keep it private; Unknown may
+    // expose the exact recovery key, without claiming a live engine run.
     fun storageJson(): JSONObject = json().apply {
         if (resumeFromRunId != null) put("resume_from_run_id", resumeFromRunId)
     }
@@ -85,13 +86,18 @@ internal data class DispatchTask(
         if (!outstanding || next == status || next == "Running") return this
         if (userMessageId != null && userId != null && userMessageId != userId) return this
         if (runId != null && run != null && runId != run) return this
-        val known = next in setOf("Completed", "Error", "Cancelled", "Paused", "Timeout")
+        val status = next.takeIf { it in setOf("Completed", "Error", "Cancelled", "Paused", "Timeout") } ?: "Unknown"
+        val effectiveRun = runId ?: run ?: resumeFromRunId.takeIf { status == "Unknown" }
         return copy(
-            status = if (known) next else "Unknown", updatedAt = now,
+            status = status, updatedAt = now,
             userMessageId = userMessageId ?: userId,
-            runId = runId ?: run,
-            assistantMessageId = if (next == "Completed") answerId else null,
-            resumeFromRunId = if (next == "Timeout") resumeFromRunId else null,
+            runId = effectiveRun,
+            assistantMessageId = if (status == "Completed") answerId else null,
+            resumeFromRunId = when (status) {
+                "Timeout" -> resumeFromRunId
+                "Unknown" -> effectiveRun
+                else -> null
+            },
         )
     }
 }
@@ -210,7 +216,7 @@ internal object DispatchTasks {
         return null
     }
 
-    /** Called on the send shell's IO dispatcher. Flush before the shell can wait for a slot. */
+    /** Bind under the send claim monitor, before its preparing pause can become durable. */
     @Synchronized
     fun bindPendingSend(context: Context, id: String, sid: String, userId: String, pendingRun: String) {
         load(context)
