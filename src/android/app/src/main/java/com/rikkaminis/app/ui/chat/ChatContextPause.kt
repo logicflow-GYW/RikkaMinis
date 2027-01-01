@@ -185,13 +185,16 @@ internal suspend fun ChatViewModel.pauseForContext(descriptor: ContextPauseDescr
         if (previousPause != null && (previousPause.runId != pause.runId || previousPause.logicalRoundId != pause.logicalRoundId)) {
             contextWorkingOperationDirectory(previousPause).deleteRecursively()
         }
-    } catch (cancelled: CancellationException) {
-        // A Stop racing Room's commit must not resurrect a paused task on restart.
+    } catch (failure: Exception) {
+        // Cancellation or a failed write may arrive after Room's commit.
         withContext(NonCancellable) {
-            execution.clearPauseIfOwned(sid, pause.runId, pause.logicalRoundId)
-            contextWorkingOperationDirectory(pause).deleteRecursively()
+            val cleared = clearStoppedContexts(listOf(pause),
+                clearOwned = { execution.clearPauseIfOwned(sid, it.runId, it.logicalRoundId) || execution.pause(sid) == null },
+                discardHistory = { contextWorkingOperationDirectory(it).deleteRecursively(); Unit },
+            )
+            if (!cleared) (ownerToken as? BackgroundDispatch)?.failStopAcknowledgement()
         }
-        throw cancelled
+        throw failure
     } finally {
         if (installedSavingPause) withContext(NonCancellable + Dispatchers.Main.immediate) {
             // Save failure, Stop, or a newer run must not leave this temporary
@@ -509,10 +512,10 @@ internal suspend fun ChatViewModel.stageContextPendingSend(): ContextPauseEntity
         windowTokens = effectiveContextWindowTokens() ?: 0, outputFloor = 0,
     )
     val execution = requireNotNull(chatRepository.execution)
+    var staged = false
     try {
-        currentCoroutineContext().ensureActive()
-        saveContextWorkingHistory(pause)
-        execution.savePause(pause)
+        // Publish ownership before any durable write. Stop must see and wait
+        // for this writer even while savePause is still committing.
         withContext(Dispatchers.Main.immediate) {
             synchronized(_isStreaming) {
                 if (streamingClaimToken !== ownerToken || streamingClaimEpoch != ownerEpoch || !_isStreaming.value) {
@@ -521,15 +524,27 @@ internal suspend fun ChatViewModel.stageContextPendingSend(): ContextPauseEntity
                 pendingContextSend = pause
             }
         }
+        currentCoroutineContext().ensureActive()
+        saveContextWorkingHistory(pause)
+        execution.savePause(pause)
+        currentCoroutineContext().ensureActive()
         // Includes inputs accepted during the user-row/attachment save above.
         // Later enqueue operations see pendingContextSend and persist themselves.
         persistContextQueuedInputs()
+        staged = true
         return pause
-    } catch (cancelled: CancellationException) {
+    } catch (failure: Exception) {
         withContext(NonCancellable) {
-            execution.clearPauseIfOwned(pause.sessionId, pause.runId, pause.logicalRoundId)
-            discardContextWorkingHistory(pause)
+            val cleared = clearStoppedContexts(listOf(pause),
+                clearOwned = { execution.clearPauseIfOwned(it.sessionId, it.runId, it.logicalRoundId) || execution.pause(it.sessionId) == null },
+                discardHistory = { discardContextWorkingHistory(it) },
+            )
+            if (!cleared) (ownerToken as? BackgroundDispatch)?.failStopAcknowledgement()
         }
-        throw cancelled
+        throw failure
+    } finally {
+        if (!staged) withContext(NonCancellable + Dispatchers.Main.immediate) {
+            if (pendingContextSend === pause) pendingContextSend = null
+        }
     }
 }

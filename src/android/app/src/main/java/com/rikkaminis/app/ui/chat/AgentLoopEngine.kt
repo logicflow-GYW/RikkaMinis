@@ -542,6 +542,216 @@ internal class AgentLoopEngine(
         )
     }
 
+    private suspend fun finalizeCancelledRun(loopState: AgentLoopState, traceStartMs: Long) {
+        // [surgery-1120 A-01 review] A stopped / superseded attempt will
+        // never be committed, so its spool must not stay "uncommitted" for
+        // a later recovery to resurrect as an answer the user already
+        // abandoned. Settle it as discarded — under NonCancellable,
+        // because this coroutine is already cancelled and every suspension
+        // point would throw at once. The content is not lost: the stop path
+        // persists the partial text the user saw (handleUserCancelledCleanup)
+        // and the collector's own finally still wrote `cancel`.
+        runCatching {
+            withContext(kotlinx.coroutines.NonCancellable) {
+                discardTranscriptCommits(loopState)
+            }
+        }
+        // T9: cancel is intentional — trace the interruption
+        runCatching {
+            traceObserver.agentTraceRecorder.error(turn = traceObserver.activeTraceTurn, phase = "cancel", message = "runAgentLoop cancelled")
+            // T7-A: 2.0 终态 —— 用户取消
+            traceObserver.t7EndRun(
+                terminal = AgentTerminal.CANCELLED,
+                reason = AgentTerminalReason.USER_CANCELLED,
+                durationMs = System.currentTimeMillis() - traceStartMs,
+                error = "cancelled",
+            )
+        }
+        traceObserver.traceRunFile = null
+    }
+
+    private suspend fun finalizeFailedRun(
+        loopState: AgentLoopState,
+        pendingToolTurn: CompletedToolTurnPersistence?,
+        lastSegmentUsage: LLMUsage?,
+        lastSegmentReasoning: String?,
+        traceStartMs: Long,
+        e: Exception,
+    ) {
+        // Preserve completed pairs before the outer error/rollback path.
+        // A secondary write failure must not replace the original failure.
+        try {
+            withContext(kotlinx.coroutines.NonCancellable) {
+                val flushedRowId = pendingToolTurn?.flush()
+                // Only a durable row may retire the slice: a null insert
+                // must leave the range recoverable by a later flush.
+                if (flushedRowId != null) {
+                    loopState.unpersistedBlockStart = loopState.allToolBlocks.size
+                }
+            }
+        } catch (persistError: Exception) {
+            e.addSuppressed(persistError)
+            AppLogger.error(TAG_STREAM, "completed tool failure barrier failed: ${persistError.javaClass.simpleName}")
+        }
+        // A continuation may fail before producing another usable segment
+        // (or exhaust the normal retries). Its earlier kept text still owes
+        // the DB a row before the caller attaches the terminal error banner.
+        // Restrict this to continuation runs; ordinary abort semantics stay
+        // unchanged and a user stop above never starts recovery or a write.
+        if (loopState.eofStubContinues > 0) {
+            currentCoroutineContext().ensureActive()
+            try {
+                flushUnpersistedTurnRow(loopState, lastSegmentUsage, lastSegmentReasoning)
+            } catch (persistError: Exception) {
+                if (persistError is CancellationException) throw persistError
+                AppLogger.warning(TAG_STREAM, "failed to preserve interrupted continuation: ${persistError.javaClass.simpleName}")
+            }
+        }
+        // T9: log the unexpected error, then rethrow
+        runCatching {
+            traceObserver.agentTraceRecorder.error(turn = traceObserver.activeTraceTurn, phase = "exception", message = "${e.javaClass.simpleName}: ${e.message}")
+            // T7-A: 2.0 终态 —— 执行失败
+            traceObserver.t7EndRun(
+                terminal = AgentTerminal.FAILED,
+                reason = AgentTerminalReason.EXECUTION_FAILED,
+                durationMs = System.currentTimeMillis() - traceStartMs,
+                error = "${e.javaClass.simpleName}: ${e.message}",
+            )
+        }
+        traceObserver.traceRunFile = null
+    }
+
+    /** Keep run finalization outside the large provider/tool dispatch state machine. */
+    private suspend fun finalizeAgentRun(
+        loopState: AgentLoopState,
+        initialContextPause: ContextPauseDescriptor?,
+        runId: String,
+        retryLogicalRoundId: String?,
+        pendingLengthWallTail: String?,
+        correctedWindows: Map<String, Int>,
+        pendingToolTurn: CompletedToolTurnPersistence?,
+        lastSegmentUsage: LLMUsage?,
+        lastSegmentReasoning: String?,
+        placeholderCreated: Boolean,
+        traceStartMs: Long,
+    ): AgentLoopRunResult {
+        var contextPause = initialContextPause
+        // A refused operation can coexist with a completed answer. Only work
+        // still owed to the user can become a budget pause. The natural end of
+        // the bounded for-loop is itself a turn-limit refusal.
+        val budgetStop = BudgetStopExitPolicy.effectiveBudgetStopReason(
+            traceObserver.t7BudgetStopReason, loopState.loopExitedNormally,
+        )
+        if (contextPause == null && !loopState.terminalErrorSurfaced) {
+            val reason = when {
+                budgetStop != null -> budgetStop
+                AgentLoopExitDecision.shouldFinalizeAsRunaway(
+                    loopState.loopExitedNormally, loopState.terminalErrorSurfaced, budgetStop,
+                ) -> "turn_limit"
+                else -> null
+            }
+            if (reason != null) {
+                val scope = loopState.currentProvider.contextWindowScope()
+                contextPause = ContextPauseDescriptor(
+                    reason = RUN_BUDGET + reason,
+                    runId = runId,
+                    // A retry still owes the same response. After completed
+                    // tool results or visible continuations a new round begins.
+                    logicalRoundId = retryLogicalRoundId ?: java.util.UUID.randomUUID().toString(),
+                    providerScope = scope,
+                    modelId = loopState.currentProvider.model.id,
+                    inputTokens = loopState.lastContextTokens.toLong(),
+                    windowTokens = ContextOvershootRetry.effectiveWindow(
+                        host.effectiveContextWindowTokens() ?: 0, correctedWindows[scope],
+                    ),
+                    outputFloor = MIN_MAX_TOKENS_CONST,
+                    continuationTail = pendingLengthWallTail,
+                    providerWindowTokens = correctedWindows[scope],
+                )
+            }
+        }
+        contextPause?.let { descriptor ->
+            // Tool batches reach this boundary only after both rows have been
+            // persisted. A continuation's remaining text is a strict durability
+            // barrier here: a failed write is a real save error, never a pause
+            // claiming that progress is safe.
+            pendingToolTurn?.flush()
+            if (ContinuationFlushPolicy.mustFlushBeforeFinalize(
+                    loopState.unpersistedBlockStart, loopState.allToolBlocks.size,
+                )) {
+                checkNotNull(flushUnpersistedTurnRow(loopState, lastSegmentUsage, lastSegmentReasoning)) {
+                    "Failed to save context-paused progress"
+                }
+            }
+            if (placeholderCreated) withContext(Dispatchers.Main) {
+                host.publishContextPausedAssistant(loopState.assistantId, loopState.accumulatedText, loopState.allToolBlocks)
+            }
+            host.pauseForContext(descriptor)
+            val pauseReason = when {
+                descriptor.reason == RUN_BUDGET + "deadline_reached" -> AgentTerminalReason.DEADLINE_EXCEEDED
+                descriptor.reason.startsWith(RUN_BUDGET) -> AgentTerminalReason.RUN_BUDGET_EXHAUSTED
+                descriptor.reason.isRatePause() -> AgentTerminalReason.PROVIDER_RATE_LIMITED
+                descriptor.reason == ContextPauseDescriptor.IMAGE_BUDGET -> AgentTerminalReason.IMAGE_BUDGET_EXCEEDED
+                descriptor.reason == ContextPauseDescriptor.COMPACT_IN_FLIGHT -> AgentTerminalReason.CONTEXT_COMPACTION_PENDING
+                else -> AgentTerminalReason.CONTEXT_LIMIT_REACHED
+            }
+            if (pauseReason == AgentTerminalReason.DEADLINE_EXCEEDED) {
+                traceObserver.t7Reduce(AgentRunEvent.DeadlineReached())
+            } else {
+                traceObserver.t7Reduce(AgentRunEvent.ContextPaused(pauseReason))
+            }
+            traceObserver.t7EndRun(
+                terminal = AgentTerminal.INTERRUPTED,
+                reason = pauseReason,
+                durationMs = System.currentTimeMillis() - traceStartMs,
+                error = "context_paused:${descriptor.reason}",
+            )
+            traceObserver.traceRunFile = null
+            traceObserver.t7BudgetStopReason = null
+            return AgentLoopRunResult.ContextPaused(descriptor)
+        }
+        // A previously surfaced failure can still have unpersisted content.
+        // Do not replace its primary error if the best-effort flush fails.
+        if (ContinuationFlushPolicy.mustFlushBeforeFinalize(
+                loopState.unpersistedBlockStart,
+                loopState.allToolBlocks.size,
+            )
+        ) {
+            runCatching {
+                flushUnpersistedTurnRow(
+                    loopState = loopState,
+                    usage = lastSegmentUsage,
+                    reasoningContent = lastSegmentReasoning,
+                )
+            }.onFailure { e ->
+                AppLogger.warning(
+                    TAG_STREAM,
+                    "runAgentLoop EXIT — flushing the un-persisted continuation failed: ${e.message}",
+                )
+            }
+        }
+        // Here only an already surfaced failure or a completed answer remains.
+        traceObserver.t7EndRun(
+            terminal = AgentLoopExitDecision.terminal(budgetStop, loopState.loopExitedNormally),
+            reason = AgentLoopExitDecision.reason(budgetStop, loopState.loopExitedNormally),
+            durationMs = System.currentTimeMillis() - traceStartMs,
+            // [audit-0907 B5] A failure-terminal error was already surfaced
+            // inline (EOF stub ceiling / repetition abort / …) — label it as
+            // such, NOT as a runaway turn-loop (which it isn't: the loop
+            // exited via a typed failure branch).
+            error = AgentLoopExitDecision.errorLabel(
+                budgetStopReason = budgetStop,
+                terminalErrorSurfaced = loopState.terminalErrorSurfaced,
+                loopExitedNormally = loopState.loopExitedNormally,
+            ),
+        )
+        traceObserver.traceRunFile = null
+        traceObserver.t7BudgetStopReason = null
+        return if (loopState.loopExitedNormally && !loopState.terminalErrorSurfaced) {
+            AgentLoopRunResult.Completed
+        } else AgentLoopRunResult.Failed
+    }
+
     /** Verbatim lift of ChatViewModel.runAgentLoop entry (FE-5 route C step 3). */
     internal suspend fun runAgentLoop(
         provider: LLMProvider,
@@ -4731,194 +4941,16 @@ internal class AgentLoopEngine(
                 // pin the loop indefinitely.
             }
         }
-        // A refused operation can coexist with a completed answer. Only work
-        // still owed to the user can become a budget pause. The natural end of
-        // the bounded for-loop is itself a turn-limit refusal.
-        val budgetStop = BudgetStopExitPolicy.effectiveBudgetStopReason(
-            traceObserver.t7BudgetStopReason, loopState.loopExitedNormally,
+        return finalizeAgentRun(
+            loopState, contextPause, runId, retryLogicalRoundId, pendingLengthWallTail,
+            correctedWindows, pendingToolTurn, lastSegmentUsage, lastSegmentReasoning,
+            placeholderCreated, traceStartMs,
         )
-        if (contextPause == null && !loopState.terminalErrorSurfaced) {
-            val reason = when {
-                budgetStop != null -> budgetStop
-                AgentLoopExitDecision.shouldFinalizeAsRunaway(
-                    loopState.loopExitedNormally, loopState.terminalErrorSurfaced, budgetStop,
-                ) -> "turn_limit"
-                else -> null
-            }
-            if (reason != null) {
-                val scope = loopState.currentProvider.contextWindowScope()
-                contextPause = ContextPauseDescriptor(
-                    reason = RUN_BUDGET + reason,
-                    runId = runId,
-                    // A retry still owes the same response. After completed
-                    // tool results or visible continuations a new round begins.
-                    logicalRoundId = retryLogicalRoundId ?: java.util.UUID.randomUUID().toString(),
-                    providerScope = scope,
-                    modelId = loopState.currentProvider.model.id,
-                    inputTokens = loopState.lastContextTokens.toLong(),
-                    windowTokens = ContextOvershootRetry.effectiveWindow(
-                        host.effectiveContextWindowTokens() ?: 0, correctedWindows[scope],
-                    ),
-                    outputFloor = MIN_MAX_TOKENS_CONST,
-                    continuationTail = pendingLengthWallTail,
-                    providerWindowTokens = correctedWindows[scope],
-                )
-            }
-        }
-        contextPause?.let { descriptor ->
-            // Tool batches reach this boundary only after both rows have been
-            // persisted. A continuation's remaining text is a strict durability
-            // barrier here: a failed write is a real save error, never a pause
-            // claiming that progress is safe.
-            pendingToolTurn?.flush()
-            if (ContinuationFlushPolicy.mustFlushBeforeFinalize(
-                    loopState.unpersistedBlockStart, loopState.allToolBlocks.size,
-                )) {
-                checkNotNull(flushUnpersistedTurnRow(loopState, lastSegmentUsage, lastSegmentReasoning)) {
-                    "Failed to save context-paused progress"
-                }
-            }
-            if (placeholderCreated) withContext(Dispatchers.Main) {
-                host.publishContextPausedAssistant(loopState.assistantId, loopState.accumulatedText, loopState.allToolBlocks)
-            }
-            host.pauseForContext(descriptor)
-            val pauseReason = when {
-                descriptor.reason == RUN_BUDGET + "deadline_reached" -> AgentTerminalReason.DEADLINE_EXCEEDED
-                descriptor.reason.startsWith(RUN_BUDGET) -> AgentTerminalReason.RUN_BUDGET_EXHAUSTED
-                descriptor.reason.isRatePause() -> AgentTerminalReason.PROVIDER_RATE_LIMITED
-                descriptor.reason == ContextPauseDescriptor.IMAGE_BUDGET -> AgentTerminalReason.IMAGE_BUDGET_EXCEEDED
-                descriptor.reason == ContextPauseDescriptor.COMPACT_IN_FLIGHT -> AgentTerminalReason.CONTEXT_COMPACTION_PENDING
-                else -> AgentTerminalReason.CONTEXT_LIMIT_REACHED
-            }
-            if (pauseReason == AgentTerminalReason.DEADLINE_EXCEEDED) {
-                traceObserver.t7Reduce(AgentRunEvent.DeadlineReached())
-            } else {
-                traceObserver.t7Reduce(AgentRunEvent.ContextPaused(pauseReason))
-            }
-            traceObserver.t7EndRun(
-                terminal = AgentTerminal.INTERRUPTED,
-                reason = pauseReason,
-                durationMs = System.currentTimeMillis() - traceStartMs,
-                error = "context_paused:${descriptor.reason}",
-            )
-            traceObserver.traceRunFile = null
-            traceObserver.t7BudgetStopReason = null
-            return AgentLoopRunResult.ContextPaused(descriptor)
-        }
-        // A previously surfaced failure can still have unpersisted content.
-        // Do not replace its primary error if the best-effort flush fails.
-        if (ContinuationFlushPolicy.mustFlushBeforeFinalize(
-                loopState.unpersistedBlockStart,
-                loopState.allToolBlocks.size,
-            )
-        ) {
-            runCatching {
-                flushUnpersistedTurnRow(
-                    loopState = loopState,
-                    usage = lastSegmentUsage,
-                    reasoningContent = lastSegmentReasoning,
-                )
-            }.onFailure { e ->
-                AppLogger.warning(
-                    TAG_STREAM,
-                    "runAgentLoop EXIT — flushing the un-persisted continuation failed: ${e.message}",
-                )
-            }
-        }
-        // Here only an already surfaced failure or a completed answer remains.
-        traceObserver.t7EndRun(
-            terminal = AgentLoopExitDecision.terminal(budgetStop, loopState.loopExitedNormally),
-            reason = AgentLoopExitDecision.reason(budgetStop, loopState.loopExitedNormally),
-            durationMs = System.currentTimeMillis() - traceStartMs,
-            // [audit-0907 B5] A failure-terminal error was already surfaced
-            // inline (EOF stub ceiling / repetition abort / …) — label it as
-            // such, NOT as a runaway turn-loop (which it isn't: the loop
-            // exited via a typed failure branch).
-            error = AgentLoopExitDecision.errorLabel(
-                budgetStopReason = budgetStop,
-                terminalErrorSurfaced = loopState.terminalErrorSurfaced,
-                loopExitedNormally = loopState.loopExitedNormally,
-            ),
-        )
-        traceObserver.traceRunFile = null
-        traceObserver.t7BudgetStopReason = null
-        return if (loopState.loopExitedNormally && !loopState.terminalErrorSurfaced) {
-            AgentLoopRunResult.Completed
-        } else AgentLoopRunResult.Failed
         } catch (e: CancellationException) {
-            // [surgery-1120 A-01 review] A stopped / superseded attempt will
-            // never be committed, so its spool must not stay "uncommitted" for
-            // a later recovery to resurrect as an answer the user already
-            // abandoned. Settle it as discarded — under NonCancellable,
-            // because this coroutine is already cancelled and every suspension
-            // point would throw at once. The content is not lost: the stop path
-            // persists the partial text the user saw (handleUserCancelledCleanup)
-            // and the collector's own finally still wrote `cancel`.
-            runCatching {
-                withContext(kotlinx.coroutines.NonCancellable) {
-                    discardTranscriptCommits(loopState)
-                }
-            }
-            // T9: cancel is intentional — trace the interruption
-            runCatching {
-                traceObserver.agentTraceRecorder.error(turn = traceObserver.activeTraceTurn, phase = "cancel", message = "runAgentLoop cancelled")
-                // T7-A: 2.0 终态 —— 用户取消
-                traceObserver.t7EndRun(
-                    terminal = AgentTerminal.CANCELLED,
-                    reason = AgentTerminalReason.USER_CANCELLED,
-                    durationMs = System.currentTimeMillis() - traceStartMs,
-                    error = "cancelled",
-                )
-            }
-            traceObserver.traceRunFile = null
-            // Job cancelled mid-task (user stop / session switch / queue
-            // takeover): rethrow so cancellation propagates as before (e.g.
-            // the queue switch handler depends on it).
+            finalizeCancelledRun(loopState, traceStartMs)
             throw e
         } catch (e: Exception) {
-            // Preserve completed pairs before the outer error/rollback path.
-            // A secondary write failure must not replace the original failure.
-            try {
-                withContext(kotlinx.coroutines.NonCancellable) {
-                    val flushedRowId = pendingToolTurn?.flush()
-                    // Only a durable row may retire the slice: a null insert
-                    // must leave the range recoverable by a later flush.
-                    if (flushedRowId != null) {
-                        loopState.unpersistedBlockStart = loopState.allToolBlocks.size
-                    }
-                }
-            } catch (persistError: Exception) {
-                e.addSuppressed(persistError)
-                AppLogger.error(TAG_STREAM, "completed tool failure barrier failed: ${persistError.javaClass.simpleName}")
-            }
-            // A continuation may fail before producing another usable segment
-            // (or exhaust the normal retries). Its earlier kept text still owes
-            // the DB a row before the caller attaches the terminal error banner.
-            // Restrict this to continuation runs; ordinary abort semantics stay
-            // unchanged and a user stop above never starts recovery or a write.
-            if (loopState.eofStubContinues > 0) {
-                currentCoroutineContext().ensureActive()
-                try {
-                    flushUnpersistedTurnRow(loopState, lastSegmentUsage, lastSegmentReasoning)
-                } catch (persistError: Exception) {
-                    if (persistError is CancellationException) throw persistError
-                    AppLogger.warning(TAG_STREAM, "failed to preserve interrupted continuation: ${persistError.javaClass.simpleName}")
-                }
-            }
-            // T9: log the unexpected error, then rethrow
-            runCatching {
-                traceObserver.agentTraceRecorder.error(turn = traceObserver.activeTraceTurn, phase = "exception", message = "${e.javaClass.simpleName}: ${e.message}")
-                // T7-A: 2.0 终态 —— 执行失败
-                traceObserver.t7EndRun(
-                    terminal = AgentTerminal.FAILED,
-                    reason = AgentTerminalReason.EXECUTION_FAILED,
-                    durationMs = System.currentTimeMillis() - traceStartMs,
-                    error = "${e.javaClass.simpleName}: ${e.message}",
-                )
-            }
-            traceObserver.traceRunFile = null
-            // Unexpected failure: rethrow so the caller's error handling
-            // behaves exactly as before.
+            finalizeFailedRun(loopState, pendingToolTurn, lastSegmentUsage, lastSegmentReasoning, traceStartMs, e)
             throw e
         } finally {
             ParentRunDispatches.unregister(guardSessionId, runId)

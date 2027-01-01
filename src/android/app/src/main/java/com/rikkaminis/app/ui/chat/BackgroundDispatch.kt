@@ -34,7 +34,12 @@ internal suspend fun <T> clearStoppedContexts(
     contexts: List<T>,
     clearOwned: suspend (T) -> Boolean,
     discardHistory: suspend (T) -> Unit,
+    writers: List<Job> = emptyList(),
 ): Boolean {
+    // A cancelled Room call may still commit before its writer finally exits.
+    // Inspect storage only after every captured writer and its cleanup finish.
+    writers.forEach { it.cancel() }
+    writers.forEach { it.join() }
     var clearedAll = true
     for (owned in contexts) {
         try {

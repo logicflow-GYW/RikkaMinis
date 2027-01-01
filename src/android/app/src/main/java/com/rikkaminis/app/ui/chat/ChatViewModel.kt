@@ -4872,167 +4872,174 @@ class ChatViewModel(
     }
 
     fun cancelStream() {
-        val compactAtStop = compactOperationToken
-        val pausedAtStop = _contextPause.value
-        val preparingAtStop = pendingContextSend
-        val dispatchAtStop = (streamingClaimToken as? BackgroundDispatch)?.takeIf {
-            (pausedAtStop != null || preparingAtStop != null) && it.owns(streamingClaimToken, _isStreaming.value)
-        }?.also { it.requireStopAcknowledgement() }
-        val contextOnlyStop = !_isStreaming.value && pausedAtStop != null
-        val stopPausedTurn = pausedAtStop != null || streamingClaimToken === pausedResumeClaimToken
-        _contextPause.value = null
-        pendingContextSend = null
-        if (pausedAtStop != null) {
-            _canResume.value = false
-        }
-        val stoppedContexts = listOfNotNull(pausedAtStop, preparingAtStop).distinct()
-        val receiptsAtStop = stoppedContexts.associateWith { owned ->
-            DispatchTasks.tasks.value.singleOrNull {
-                it.sessionId == owned.sessionId && it.runId == owned.runId &&
-                    it.status in setOf("Paused", "Unknown")
+        // Share the preparation-publication monitor through claim revocation.
+        // A writer can publish before this snapshot or observe the stopped
+        // claim afterwards, never persist an unseen pending context in between.
+        synchronized(_isStreaming) {
+            val compactAtStop = compactOperationToken
+            val pausedAtStop = _contextPause.value
+            val preparingAtStop = pendingContextSend
+            val writersAtStop = listOfNotNull(streamJob, sendShellJob, compactJob).distinct()
+            val dispatchAtStop = (streamingClaimToken as? BackgroundDispatch)?.takeIf {
+                (pausedAtStop != null || preparingAtStop != null) && it.owns(streamingClaimToken, _isStreaming.value)
+            }?.also { it.requireStopAcknowledgement() }
+            val contextOnlyStop = !_isStreaming.value && pausedAtStop != null
+            val stopPausedTurn = pausedAtStop != null || streamingClaimToken === pausedResumeClaimToken
+            _contextPause.value = null
+            pendingContextSend = null
+            if (pausedAtStop != null) {
+                _canResume.value = false
             }
-        }
-        if (stoppedContexts.isNotEmpty()) {
-            // One acknowledgement covers every durable context owned at Stop.
-            // The job-completion callback independently proves the live run ended.
-            viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
-                withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
-                    var acknowledged = false
-                    try {
-                        val execution = chatRepository.execution
-                        val cleared = clearStoppedContexts(stoppedContexts,
-                            clearOwned = { owned ->
-                                execution != null && (
-                                    execution.clearPauseIfOwned(owned.sessionId, owned.runId, owned.logicalRoundId) ||
-                                        execution.pause(owned.sessionId) == null)
-                            },
-                            discardHistory = { discardContextWorkingHistory(it) },
-                        )
-                        if (cleared) {
-                            stoppedContexts.forEach { owned ->
-                                receiptsAtStop[owned]?.let { expected ->
-                                    DispatchTasks.cancelPaused(context, owned.sessionId, owned.runId, expected)
-                                }
-                            }
-                            acknowledged = true
-                            dispatchAtStop?.acknowledgeStop()
-                        }
-                    } catch (_: Exception) {
-                        // Receipt persistence can fail as well as the Room clear.
-                        // The finally below still releases a live wait as Unknown.
-                    } finally {
-                        if (!acknowledged) {
-                            runCatching { dispatchAtStop?.failStopAcknowledgement() }
-                            stoppedContexts.forEach { owned ->
-                                receiptsAtStop[owned]?.let { expected ->
-                                    runCatching {
-                                        DispatchTasks.markStopUnknown(context, owned.sessionId, owned.runId, expected)
+            val stoppedContexts = listOfNotNull(pausedAtStop, preparingAtStop).distinct()
+            val receiptsAtStop = stoppedContexts.associateWith { owned ->
+                DispatchTasks.tasks.value.singleOrNull {
+                    it.sessionId == owned.sessionId && it.runId == owned.runId &&
+                        it.status in setOf("Paused", "Unknown")
+                }
+            }
+            if (stoppedContexts.isNotEmpty()) {
+                // One acknowledgement covers every durable context owned at Stop.
+                // The job-completion callback independently proves the live run ended.
+                viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                        var acknowledged = false
+                        try {
+                            val execution = chatRepository.execution
+                            val cleared = clearStoppedContexts(stoppedContexts,
+                                clearOwned = { owned ->
+                                    execution != null && (
+                                        execution.clearPauseIfOwned(owned.sessionId, owned.runId, owned.logicalRoundId) ||
+                                            execution.pause(owned.sessionId) == null)
+                                },
+                                discardHistory = { discardContextWorkingHistory(it) },
+                                writers = writersAtStop,
+                            )
+                            if (cleared) {
+                                stoppedContexts.forEach { owned ->
+                                    receiptsAtStop[owned]?.let { expected ->
+                                        DispatchTasks.cancelPaused(context, owned.sessionId, owned.runId, expected)
                                     }
                                 }
+                                acknowledged = true
+                                dispatchAtStop?.acknowledgeStop()
                             }
-                            AppLogger.error(TAG_STREAM, "Stop could not confirm durable context removal; task remains unknown")
+                        } catch (_: Exception) {
+                            // Receipt persistence can fail as well as the Room clear.
+                            // The finally below still releases a live wait as Unknown.
+                        } finally {
+                            if (!acknowledged) {
+                                runCatching { dispatchAtStop?.failStopAcknowledgement() }
+                                stoppedContexts.forEach { owned ->
+                                    receiptsAtStop[owned]?.let { expected ->
+                                        runCatching {
+                                            DispatchTasks.markStopUnknown(context, owned.sessionId, owned.runId, expected)
+                                        }
+                                    }
+                                }
+                                AppLogger.error(TAG_STREAM, "Stop could not confirm durable context removal; task remains unknown")
+                            }
                         }
                     }
                 }
             }
-        }
-        if (contextOnlyStop) {
-            compactJob?.cancel()
-            if (compactOperationToken === compactAtStop) {
-                _isCompacting.value = false
-                compactOperationToken = null
+            if (contextOnlyStop) {
+                compactJob?.cancel()
+                if (compactOperationToken === compactAtStop) {
+                    _isCompacting.value = false
+                    compactOperationToken = null
+                }
+                SessionActivityTracker.setInactive(activeSessionId, canResumeAtEnd = false)
+                return
             }
-            SessionActivityTracker.setInactive(activeSessionId, canResumeAtEnd = false)
-            return
-        }
-        synchronized(_isStreaming) {
-            AppLogger.info(TAG_STREAM, "cancelStream invoked _isStreaming=false (sid=$activeSessionId)")
-            val epochAtCancel = streamEpoch
-            // The job's finally can settle synchronously once cancelled.
-            SessionActivityTracker.markStreamCancelled(activeSessionId)
-            streamJob?.cancel()
-            // [fix/compact-cancel-on-stop-1002] Stop is a full-turn stop: the
-            // in-flight auto-compact dies with the stream (it is turn-scoped
-            // side work — silent, invisible, still burning tokens for up to the
-            // 120s summary budget), and the send shell dies so a message held in
-            // the compact-wait window is never persisted+sent after the stop
-            // ("zombie send"). Uniform across cancelStream callers: every caller
-            // (stop button, notification onStop, mid-stream preempt, clearChat,
-            // headless teardown) means "this turn's work stops NOW", and a
-            // killed compact is always safe for the transcript (nothing is
-            // persisted before the commit block; inside it the worst case is a
-            // marker row the next session load rebuilds from — see the
-            // compactJob KDoc) — the next turn re-evaluates context pressure from live
-            // state and re-fires a fresh compact if still needed.
-            compactJob?.cancel()
-            if (compactOperationToken === compactAtStop) {
-                _isCompacting.value = false
-                compactOperationToken = null
-            }
-            sendShellJob?.cancel()
-            // [audit-0917] Guard the flag with the same epoch discipline every
-            // other clear site uses (rerunFromToolBlock / retry / resume finally
-            // blocks all compare sendEpoch == streamingClaimEpoch). An
-            // unconditional assignment could clear the flag of a turn that had
-            // already claimed streaming in the meantime — a stale cancel landing
-            // after the new claim but before the new job is established.
-            if (streamEpoch == epochAtCancel) {
-                _isStreaming.value = false
-            } else {
-                AppLogger.info(
-                    TAG_STREAM,
-                    "cancelStream _isStreaming=false SKIPPED (superseded; epoch=$epochAtCancel now=$streamEpoch)",
+            synchronized(_isStreaming) {
+                AppLogger.info(TAG_STREAM, "cancelStream invoked _isStreaming=false (sid=$activeSessionId)")
+                val epochAtCancel = streamEpoch
+                // The job's finally can settle synchronously once cancelled.
+                SessionActivityTracker.markStreamCancelled(activeSessionId)
+                streamJob?.cancel()
+                // [fix/compact-cancel-on-stop-1002] Stop is a full-turn stop: the
+                // in-flight auto-compact dies with the stream (it is turn-scoped
+                // side work — silent, invisible, still burning tokens for up to the
+                // 120s summary budget), and the send shell dies so a message held in
+                // the compact-wait window is never persisted+sent after the stop
+                // ("zombie send"). Uniform across cancelStream callers: every caller
+                // (stop button, notification onStop, mid-stream preempt, clearChat,
+                // headless teardown) means "this turn's work stops NOW", and a
+                // killed compact is always safe for the transcript (nothing is
+                // persisted before the commit block; inside it the worst case is a
+                // marker row the next session load rebuilds from — see the
+                // compactJob KDoc) — the next turn re-evaluates context pressure from live
+                // state and re-fires a fresh compact if still needed.
+                compactJob?.cancel()
+                if (compactOperationToken === compactAtStop) {
+                    _isCompacting.value = false
+                    compactOperationToken = null
+                }
+                sendShellJob?.cancel()
+                // [audit-0917] Guard the flag with the same epoch discipline every
+                // other clear site uses (rerunFromToolBlock / retry / resume finally
+                // blocks all compare sendEpoch == streamingClaimEpoch). An
+                // unconditional assignment could clear the flag of a turn that had
+                // already claimed streaming in the meantime — a stale cancel landing
+                // after the new claim but before the new job is established.
+                if (streamEpoch == epochAtCancel) {
+                    _isStreaming.value = false
+                } else {
+                    AppLogger.info(
+                        TAG_STREAM,
+                        "cancelStream _isStreaming=false SKIPPED (superseded; epoch=$epochAtCancel now=$streamEpoch)",
+                    )
+                }
+                // T7-A: 观察 —— 用户取消（T5 UserCancelled 语义，进入收尾）
+                traceObserver.t7State(
+                    traceObserver.t7ObservedPhase ?: ChatAgentTraceObserver.t7PhaseSchema(AgentRunPhase.CALLING_MODEL),
+                    ChatAgentTraceObserver.t7PhaseSchema(AgentRunPhase.FINALIZING),
+                    "UserCancelled",
                 )
-            }
-            // T7-A: 观察 —— 用户取消（T5 UserCancelled 语义，进入收尾）
-            traceObserver.t7State(
-                traceObserver.t7ObservedPhase ?: ChatAgentTraceObserver.t7PhaseSchema(AgentRunPhase.CALLING_MODEL),
-                ChatAgentTraceObserver.t7PhaseSchema(AgentRunPhase.FINALIZING),
-                "UserCancelled",
-            )
-            // T7-D: 旁路验证 —— 用户取消
-            traceObserver.t7Reduce(AgentRunEvent.UserCancelled("user_stop"))
-            // T-streaming-side-channel: flush any in-flight delta back into the
-            // canonical message so the rest of cancelStream's cleanup (publish
-            // overlay excerpt, persist, retry-eligible state) sees the real
-            // content rather than a stale pre-stream snapshot.
-            flushAllStreamingDeltas()
-            // T171: drop activity tracker immediately, don't wait for the
-            // streamJob's finally block. When OkHttp is wedged in a blocking
-            // execute() call.cancel() may unwind eventually but the finally
-            // doesn't run until then — meanwhile RPC chat.session.status would
-            // still report isRunning=true and the user thinks the stop button
-            // did nothing.
-            // [T-android-overlay-reply-status-34599] User-initiated cancel:
-            // surface any reply we already streamed + tag outcome as
-            // Cancelled so the overlay's glyph reflects the actual end
-            // state (⊘) instead of carrying over the prior tool's outcome.
-            publishOverlayReplyExcerpt(activeSessionId)
-            SessionActivityTracker.clearToolRunning(com.rikkaminis.app.service.ToolOutcome.Cancelled)
-            SessionActivityTracker.setInactive(activeSessionId, _canResume.value)
-            if (isDraft && realSessionId.isNotEmpty() && activeSessionId != sessionId) {
-                // The draft key is not rendered by the session list; never
-                // publish a paused badge under it, only clear any stale one.
-                SessionActivityTracker.setInactive(sessionId, canResumeAtEnd = false)
-            }
-            // Stop whichever shell the agent loop is actually dispatching against.
-            // Before `ensureSession()` that is the draft id; after, the real id.
-            // Stopping the wrong one leaves a runaway yt-dlp/ffmpeg alive.
-            ExecutionCoordinator.stopCurrentCommand(activeSessionId)
-            if (isDraft && realSessionId.isNotEmpty() && activeSessionId != sessionId) {
-                // Mid-turn rename: sweep any lingering draft shell too.
-                ExecutionCoordinator.stopCurrentCommand(sessionId)
-            }
-            handleUserCancelledCleanup()
+                // T7-D: 旁路验证 —— 用户取消
+                traceObserver.t7Reduce(AgentRunEvent.UserCancelled("user_stop"))
+                // T-streaming-side-channel: flush any in-flight delta back into the
+                // canonical message so the rest of cancelStream's cleanup (publish
+                // overlay excerpt, persist, retry-eligible state) sees the real
+                // content rather than a stale pre-stream snapshot.
+                flushAllStreamingDeltas()
+                // T171: drop activity tracker immediately, don't wait for the
+                // streamJob's finally block. When OkHttp is wedged in a blocking
+                // execute() call.cancel() may unwind eventually but the finally
+                // doesn't run until then — meanwhile RPC chat.session.status would
+                // still report isRunning=true and the user thinks the stop button
+                // did nothing.
+                // [T-android-overlay-reply-status-34599] User-initiated cancel:
+                // surface any reply we already streamed + tag outcome as
+                // Cancelled so the overlay's glyph reflects the actual end
+                // state (⊘) instead of carrying over the prior tool's outcome.
+                publishOverlayReplyExcerpt(activeSessionId)
+                SessionActivityTracker.clearToolRunning(com.rikkaminis.app.service.ToolOutcome.Cancelled)
+                SessionActivityTracker.setInactive(activeSessionId, _canResume.value)
+                if (isDraft && realSessionId.isNotEmpty() && activeSessionId != sessionId) {
+                    // The draft key is not rendered by the session list; never
+                    // publish a paused badge under it, only clear any stale one.
+                    SessionActivityTracker.setInactive(sessionId, canResumeAtEnd = false)
+                }
+                // Stop whichever shell the agent loop is actually dispatching against.
+                // Before `ensureSession()` that is the draft id; after, the real id.
+                // Stopping the wrong one leaves a runaway yt-dlp/ffmpeg alive.
+                ExecutionCoordinator.stopCurrentCommand(activeSessionId)
+                if (isDraft && realSessionId.isNotEmpty() && activeSessionId != sessionId) {
+                    // Mid-turn rename: sweep any lingering draft shell too.
+                    ExecutionCoordinator.stopCurrentCommand(sessionId)
+                }
+                handleUserCancelledCleanup()
 
-            // T189: iOS parity (AIChatViewModel.swift L2592-2610). If the user
-            // enqueued prompts during the cancelled stream, auto-resume the drain
-            // instead of leaving them stuck as dashed bubbles waiting for a manual
-            // long-press retry.
-            val pending = _promptQueue.value
-            if (pending.isNotEmpty() && !stopPausedTurn) {
-                AppLogger.info(TAG_STREAM, "cancel — ${pending.size} queued prompt(s) remain, restarting drain")
-                resumeQueueAfterCancel()
+                // T189: iOS parity (AIChatViewModel.swift L2592-2610). If the user
+                // enqueued prompts during the cancelled stream, auto-resume the drain
+                // instead of leaving them stuck as dashed bubbles waiting for a manual
+                // long-press retry.
+                val pending = _promptQueue.value
+                if (pending.isNotEmpty() && !stopPausedTurn) {
+                    AppLogger.info(TAG_STREAM, "cancel — ${pending.size} queued prompt(s) remain, restarting drain")
+                    resumeQueueAfterCancel()
+                }
             }
         }
     }
