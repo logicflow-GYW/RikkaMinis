@@ -156,12 +156,13 @@ Success marker on selftest: OFFLOAD_CLI_ARGS_SELFTEST=PASS
 
  15. `send` forwards the accepted request, then resolves its caller from the
      kernel-derived host owner rather than guest environment/session text.
-     JO0–JO10 follow the real function bodies from socket peer capture through
+     JO0–JO14 follow the real function bodies from socket peer capture through
      process/run identity, argument projection and the final shared admission
      verifier. Missing, dead, reordered or extra bypass dispatch calls fail;
      comments, string decoys and constant-false branches cannot stand in for
      the executed decision. Existing-session sends retain their ordinary
-     argument semantics and do not acquire the new-child parent-run check.
+     argument semantics: verified parent runs use child admission for either target
+     form; unparented ordinary continuations carry no fabricated lineage.
 """
 import re
 import sys
@@ -717,10 +718,12 @@ OWNER_RULES = [
     ('JO1', 'sessions', 'cmdSend', [
         'val owner = request.hostOwner?.takeIf { it.isCurrent() }',
         'val caller = owner?.sessionId?.let(ChatViewModelStore::resolveSessionId)',
-        'val parentRunId = owner?.runId',
-        'val newChild = (args.get("session") ?: args.get("id")).isNullOrBlank()',
+        'val parentRunId = owner?.runId?.takeIf { it.isNotBlank() }',
+        'val createSession = (args.get("session") ?: args.get("id")).isNullOrBlank()',
+        'val childDispatch = parentRunId != null',
+        'val envRunId = request.env["MINIS_AGENT_RUN_ID"]?.takeIf { it.isNotBlank() }',
         'val ownerProblem = when { caller == null -> "dispatch_owner_unavailable" '
-        'newChild && (parentRunId == null || request.env["MINIS_AGENT_RUN_ID"] != parentRunId) '
+        'envRunId != parentRunId || (createSession && !childDispatch) '
         '-> "parent_run_unavailable" else -> null }',
     ]),
     ('JO2', 'sessions', 'cmdSend', [
@@ -732,8 +735,9 @@ OWNER_RULES = [
         'val deferWait = !args.hasFlag("async") && caller != null && slots.saturatedParent(caller)',
         'val async = args.hasFlag("async") || deferWait',
         'val waitTimeoutSec = (args.getInt("wait-timeout") ?: 600).coerceIn(1, 1800)',
-        'val params = org.json.JSONObject().put("prompt", prompt).put("parentSessionId", caller)'
-        '.put("parentRunId", parentRunId).put("wait", !async).put("waitTimeout", waitTimeoutSec)',
+        'val params = org.json.JSONObject().put("prompt", prompt)'
+        '.put("wait", !async).put("waitTimeout", waitTimeoutSec)',
+        'if (childDispatch) params.put("parentSessionId", caller).put("parentRunId", parentRunId)',
         'if (!sessionId.isNullOrBlank()) params.put("sessionId", sessionId)',
         'com.rikkaminis.app.debug.ChatMutationMethods.prompt(context, params, verifyCaller = { owner?.isCurrent() == true })',
     ]),
@@ -767,20 +771,90 @@ OWNER_RULES = [
         '} finally { shell.commandAgentRunId = null }',
     ]),
     ('JO8', 'owner', 'isCurrent', ['current()']),
-    ('JO9', 'prompt', 'prompt', [
+    ('JO9', 'prompt', 'ChatMutationMethods.prompt', [
+        'val existingId = params.optString("sessionId", "").ifEmpty { null }'
+        '?.let(ChatViewModelStore::resolveSessionId)',
         'val parentId = (params.opt("parentSessionId") as? String)?.takeIf { it.isNotBlank() }'
         '?.let(ChatViewModelStore::resolveSessionId)',
-        'val newChild = isNew && parentId != null',
+        'val mode = PromptDispatchMode(existingId, parentId)',
+        'val newSessionId = if (mode.createSession) java.util.UUID.randomUUID() else null',
+        'val sessionId = existingId ?: requireNotNull(newSessionId).toString()',
         'val parentRunId = (params.opt("parentRunId") as? String)?.takeIf { it.isNotBlank() }',
-        'DispatchTasks.begin(context, dispatchId, parentId, sessionId, newChild, parentRunId, verifyCaller)'
+        'DispatchTasks.begin(context, dispatchId, parentId, sessionId, mode.childDispatch, parentRunId, verifyCaller)'
         '?.let { return refusal(it) }',
+        'val dispatch = mode.background(dispatchId,',
     ]),
-    ('JO10', 'dispatch', 'begin', [
+    ('JO10', 'dispatch', 'DispatchTasks.begin', [
+        'load(context)',
+        'val task = DispatchTask(id, parentId?.takeIf { it.isNotBlank() }, sessionId, '
+        '"Running", System.currentTimeMillis(), childProfile = childDispatch)',
+        'val capacity = SessionConcurrencyManager.effectiveMax + AgentRuntimeLimitsPrefs.queueAdmission()',
+        'return DispatchAdmission.reserve({ rows.value }, task, capacity, parentRunId, verifyCaller) { sync -> '
+        'publish(context, listOf(task) + rows.value, sync) }',
+    ]),
+    ('JO11', 'prompt', '@PromptDispatchMode', [
+        'val createSession: Boolean = existingSessionId == null',
+        'val childDispatch: Boolean = parentId != null',
+    ]),
+    ('JO12', 'prompt', 'PromptDispatchMode.background', [
+        'BackgroundDispatch(id, isChild = childDispatch, '
+        'childCeiling = ChildDispatchPolicy.ceiling.takeIf { childDispatch }, '
+        'onEnterRun = onEnterRun, onFinish = onFinish,)',
+    ]),
+    ('JO13', 'dispatch', 'DispatchAdmission.reserve', [
+        'if (task.parentId != null && !task.childProfile) return "dispatch_child_required"',
+        'if ((task.childProfile && task.parentId.isNullOrBlank()) || '
+        '(task.childProfile && parentRunId.isNullOrBlank()) || '
+        '(!task.childProfile && parentRunId != null)) return "parent_run_unavailable"',
+        'if (task.childProfile && verifyCaller == null) return "dispatch_owner_changed"',
         'if (verifyCaller?.invoke() == false) return "dispatch_owner_changed"',
-        'if (newChild) { return ParentRunDispatches.admit(requireNotNull(task.parentId), parentRunId, verifyCaller) { '
-        'publish(context, listOf(task) + rows.value, sync = true) } }',
+        'if (task.parentId != null && ParentRunDispatches.isChild(task.parentId, parentRunId)) return "dispatch_nested"',
+        'DispatchIndex.refusal(receipts(), task, capacity)?.let { return it }',
+        'if (task.childProfile) { '
+        'return ParentRunDispatches.admit(requireNotNull(task.parentId), parentRunId, verifyCaller) { '
+        'publish(true) } }',
+        'publish(false)',
+        'return null',
+    ]),
+    ('JO14', 'dispatch', 'DispatchTasks.publish', [
+        'val snapshot = DispatchIndex.trim(fresh)',
+        'if (snapshot == rows.value) return',
+        'val editor = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)'
+        '.edit().putString(KEY, JSONArray(snapshot.map { it.storageJson() }).toString())',
+        'if (sync) check(editor.commit()) { "Cannot save pending dispatch receipt" } else editor.apply()',
+        'rows.value = snapshot',
     ]),
 ]
+
+
+def _owner_region(src: str, member: str):
+    """Select an actual class/object member, not a same-name sibling decoy."""
+    view = mask_code(src)
+    scope, dot, fn = member.partition('.')
+    if member.startswith('@') or dot:
+        name = member[1:] if member.startswith('@') else scope
+        found = list(re.finditer(r'\b(?:class|object)\s+' + re.escape(name) + r'\b', view))
+        if len(found) != 1:
+            return None
+        opening = view.find('{', found[0].end())
+        closing = match_bracket(view, opening)
+        if opening < 0 or closing < 0:
+            return None
+        region = src[opening + 1:closing]
+        if member.startswith('@'):
+            return region
+        local_view = mask_code(region)
+        span = function_body(local_view, fn)
+        if span is None:
+            return None
+        # Both locks are necessary: serialized receipt admission, and the
+        # single reserve seam used by JVM fixtures and production alike.
+        if member in ('DispatchTasks.begin', 'DispatchAdmission.reserve'):
+            if not re.search(r'@Synchronized\s+fun\s+' + fn + r'\s*\(', local_view):
+                return None
+        return region[span[0]:span[1]]
+    span = function_body(view, member)
+    return None if span is None else src[span[0]:span[1]]
 
 
 def check_sessions_owner(sources: dict) -> list:
@@ -797,12 +871,11 @@ def check_sessions_owner(sources: dict) -> list:
         if src is None:
             findings.append((rid, 'missing owner-chain source', key))
             continue
-        lit = code_only(src)
-        span = function_body(mask_code(src), fn)
-        if span is None:
+        region = _owner_region(src, fn)
+        if region is None:
             findings.append((rid, 'missing owner-chain function', key + ':' + fn))
             continue
-        body = lit[span[0]:span[1]]
+        body = code_only(region)
         struct = mask_code(body)
         indexes = [i for i, c in enumerate(body) if not c.isspace()]
         compact = ''.join(body[i] for i in indexes)
@@ -814,6 +887,14 @@ def check_sessions_owner(sources: dict) -> list:
                 findings.append((rid, 'missing/dead ordered owner-chain decision', key + ':' + fn + ':' + fragment))
                 break
             after = at + len(needle)
+        # The small admission transaction and publication helper are pinned
+        # in full: an extra pre-check publish/early success cannot hide beside
+        # a valid-looking ordered fragment. This also pins the return value
+        # flow from the admission callback to the durable commit.
+        if rid in ('JO10', 'JO12', 'JO13', 'JO14'):
+            expected = ''.join(''.join(f.split()) for f in fragments)
+            if compact != expected and not any(f[0] == rid for f in findings):
+                findings.append((rid, 'unexpected admission/publication control flow', key + ':' + fn))
         if rid == 'JO8' and compact != 'current()':
             if not any(f[0] == rid for f in findings):
                 findings.append((rid, 'owner predicate must determine result', compact))
@@ -3135,11 +3216,13 @@ fun handle(request: NativeOffloadRequest): NativeOffloadResult {
 fun cmdSend(args: OffloadArgs, request: NativeOffloadRequest): NativeOffloadResult {
     val owner = request.hostOwner?.takeIf { it.isCurrent() }
     val caller = owner?.sessionId?.let(ChatViewModelStore::resolveSessionId)
-    val parentRunId = owner?.runId
-    val newChild = (args.get("session") ?: args.get("id")).isNullOrBlank()
+    val parentRunId = owner?.runId?.takeIf { it.isNotBlank() }
+    val createSession = (args.get("session") ?: args.get("id")).isNullOrBlank()
+    val childDispatch = parentRunId != null
+    val envRunId = request.env["MINIS_AGENT_RUN_ID"]?.takeIf { it.isNotBlank() }
     val ownerProblem = when {
         caller == null -> "dispatch_owner_unavailable"
-        newChild && (parentRunId == null || request.env["MINIS_AGENT_RUN_ID"] != parentRunId) -> "parent_run_unavailable"
+        envRunId != parentRunId || (createSession && !childDispatch) -> "parent_run_unavailable"
         else -> null
     }
     if (ownerProblem != null) return NativeOffloadResult(EXIT_INVALID_ARGS,
@@ -3150,8 +3233,9 @@ fun cmdSend(args: OffloadArgs, request: NativeOffloadRequest): NativeOffloadResu
     val deferWait = !args.hasFlag("async") && caller != null && slots.saturatedParent(caller)
     val async = args.hasFlag("async") || deferWait
     val waitTimeoutSec = (args.getInt("wait-timeout") ?: 600).coerceIn(1, 1800)
-    val params = org.json.JSONObject().put("prompt", prompt).put("parentSessionId", caller)
-        .put("parentRunId", parentRunId).put("wait", !async).put("waitTimeout", waitTimeoutSec)
+    val params = org.json.JSONObject().put("prompt", prompt)
+        .put("wait", !async).put("waitTimeout", waitTimeoutSec)
+    if (childDispatch) params.put("parentSessionId", caller).put("parentRunId", parentRunId)
     if (!sessionId.isNullOrBlank()) params.put("sessionId", sessionId)
     return com.rikkaminis.app.debug.ChatMutationMethods.prompt(context, params, verifyCaller = { owner?.isCurrent() == true })
 }
@@ -3194,24 +3278,72 @@ fun captureOffloadProcess(peerPid: Int): Any? {
 ''',
     'owner': 'fun isCurrent(): Boolean = current()\n',
     'prompt': '''
+internal class PromptDispatchMode(existingSessionId: String?, parentId: String?) {
+    val createSession: Boolean = existingSessionId == null
+    val childDispatch: Boolean = parentId != null
+    fun background(id: String, onEnterRun: BackgroundDispatch.(String) -> Unit,
+        onFinish: BackgroundDispatch.(String) -> Unit): BackgroundDispatch = BackgroundDispatch(
+        id, isChild = childDispatch,
+        childCeiling = ChildDispatchPolicy.ceiling.takeIf { childDispatch },
+        onEnterRun = onEnterRun, onFinish = onFinish,
+    )
+}
+internal object ChatMutationMethods {
 fun prompt(): Result {
+    val existingId = params.optString("sessionId", "").ifEmpty { null }
+        ?.let(ChatViewModelStore::resolveSessionId)
     val parentId = (params.opt("parentSessionId") as? String)?.takeIf { it.isNotBlank() }
         ?.let(ChatViewModelStore::resolveSessionId)
-    val newChild = isNew && parentId != null
+    val mode = PromptDispatchMode(existingId, parentId)
+    val newSessionId = if (mode.createSession) java.util.UUID.randomUUID() else null
+    val sessionId = existingId ?: requireNotNull(newSessionId).toString()
     val parentRunId = (params.opt("parentRunId") as? String)?.takeIf { it.isNotBlank() }
-    DispatchTasks.begin(context, dispatchId, parentId, sessionId, newChild, parentRunId, verifyCaller)?.let { return refusal(it) }
+    DispatchTasks.begin(context, dispatchId, parentId, sessionId, mode.childDispatch, parentRunId, verifyCaller)?.let { return refusal(it) }
+    val dispatch = mode.background(dispatchId, onEnterRun = {}) {}
     return result
+}
 }
 ''',
     'dispatch': '''
-fun begin(): Result {
-    if (verifyCaller?.invoke() == false) return "dispatch_owner_changed"
-    if (newChild) {
-        return ParentRunDispatches.admit(requireNotNull(task.parentId), parentRunId, verifyCaller) {
-            publish(context, listOf(task) + rows.value, sync = true)
+internal object DispatchAdmission {
+    @Synchronized
+    fun reserve(): String? {
+        if (task.parentId != null && !task.childProfile) return "dispatch_child_required"
+        if ((task.childProfile && task.parentId.isNullOrBlank()) ||
+            (task.childProfile && parentRunId.isNullOrBlank()) ||
+            (!task.childProfile && parentRunId != null)) return "parent_run_unavailable"
+        if (task.childProfile && verifyCaller == null) return "dispatch_owner_changed"
+        if (verifyCaller?.invoke() == false) return "dispatch_owner_changed"
+        if (task.parentId != null && ParentRunDispatches.isChild(task.parentId, parentRunId)) return "dispatch_nested"
+        DispatchIndex.refusal(receipts(), task, capacity)?.let { return it }
+        if (task.childProfile) {
+            return ParentRunDispatches.admit(requireNotNull(task.parentId), parentRunId, verifyCaller) {
+                publish(true)
+            }
+        }
+        publish(false)
+        return null
+    }
+}
+internal object DispatchTasks {
+    private fun publish(): Unit {
+        val snapshot = DispatchIndex.trim(fresh)
+        if (snapshot == rows.value) return
+        val editor = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putString(KEY, JSONArray(snapshot.map { it.storageJson() }).toString())
+        if (sync) check(editor.commit()) { "Cannot save pending dispatch receipt" } else editor.apply()
+        rows.value = snapshot
+    }
+    @Synchronized
+    fun begin(): Result {
+        load(context)
+        val task = DispatchTask(id, parentId?.takeIf { it.isNotBlank() }, sessionId,
+            "Running", System.currentTimeMillis(), childProfile = childDispatch)
+        val capacity = SessionConcurrencyManager.effectiveMax + AgentRuntimeLimitsPrefs.queueAdmission()
+        return DispatchAdmission.reserve({ rows.value }, task, capacity, parentRunId, verifyCaller) { sync ->
+            publish(context, listOf(task) + rows.value, sync)
         }
     }
-    return null
 }
 ''',
 }
@@ -3226,9 +3358,10 @@ def selftest_sessions_owner() -> int:
         ('send trusts guest run', 'sessions', 'owner?.runId', 'request.env["MINIS_AGENT_RUN_ID"]', 'JO1'),
         ('existing-session alias lost', 'sessions', '(args.get("session") ?: args.get("id")).isNullOrBlank()', 'args.get("session").isNullOrBlank()', 'JO1'),
         ('unknown caller no longer refused', 'sessions', 'caller == null -> "dispatch_owner_unavailable"', 'caller == null -> null', 'JO1'),
-        ('new child no longer checks host run', 'sessions', 'parentRunId == null || ', '', 'JO1'),
-        ('new child no longer compares guest run', 'sessions', 'request.env["MINIS_AGENT_RUN_ID"] != parentRunId', 'false', 'JO1'),
-        ('all existing sends wrongly require parent run', 'sessions', 'newChild && (parentRunId', '(parentRunId', 'JO1'),
+        ('new session allowed without parent run', 'sessions', '(createSession && !childDispatch)', 'false', 'JO1'),
+        ('parent run mismatch accepted for existing target', 'sessions', 'envRunId != parentRunId', 'false', 'JO1'),
+        ('child identity wrongly depends on session creation', 'sessions', 'val childDispatch = parentRunId != null', 'val childDispatch = createSession && parentRunId != null', 'JO1'),
+        ('all existing sends wrongly require parent run', 'sessions', '(createSession && !childDispatch)', '!childDispatch', 'JO1'),
         ('owner refusal disabled', 'sessions', 'if (ownerProblem != null)', 'if (false)', 'JO2'),
         ('owner refusal exits success', 'sessions', 'NativeOffloadResult(EXIT_INVALID_ARGS,', 'NativeOffloadResult(0,', 'JO2'),
         ('parent identity dropped from params', 'sessions', '.put("parentSessionId", caller)', '.put("parentSessionId", request.sessionId)', 'JO2'),
@@ -3255,11 +3388,27 @@ def selftest_sessions_owner() -> int:
         ('run survives command completion', 'coordinator', '} finally { shell.commandAgentRunId = null }', '} finally { Unit }', 'JO7'),
         ('owner predicate never evaluated', 'owner', 'current()', 'true', 'JO8'),
         ('owner predicate evaluated but ignored', 'owner', 'current()', 'false.also { current() }', 'JO8'),
-        ('shared prompt drops caller verifier', 'prompt', 'newChild, parentRunId, verifyCaller)', 'newChild, parentRunId, null)', 'JO9'),
-        ('shared prompt drops ordinary session distinction', 'prompt', 'isNew && parentId != null', 'parentId != null', 'JO9'),
-        ('shared admission drops current-owner guard', 'dispatch', 'verifyCaller?.invoke() == false', 'false', 'JO10'),
-        ('shared registry drops owner verifier', 'dispatch', 'parentRunId, verifyCaller)', 'parentRunId, null)', 'JO10'),
-        ('child reservation ceases durable', 'dispatch', 'sync = true', 'sync = false', 'JO10'),
+        ('shared prompt drops caller verifier', 'prompt', 'mode.childDispatch, parentRunId, verifyCaller)', 'mode.childDispatch, parentRunId, null)', 'JO9'),
+        ('shared prompt bypasses mode admission', 'prompt', 'sessionId, mode.childDispatch, parentRunId', 'sessionId, false, parentRunId', 'JO9'),
+        ('reused target loses child profile', 'prompt', 'val childDispatch: Boolean = parentId != null', 'val childDispatch: Boolean = createSession && parentId != null', 'JO11'),
+        ('creation depends on parent instead of target', 'prompt', 'existingSessionId == null', 'parentId != null', 'JO11'),
+        ('background loses child marker', 'prompt', 'isChild = childDispatch', 'isChild = false', 'JO12'),
+        ('background loses child ceiling', 'prompt', 'ChildDispatchPolicy.ceiling.takeIf { childDispatch }', 'null', 'JO12'),
+        ('shared begin drops verifier', 'dispatch', 'capacity, parentRunId, verifyCaller)', 'capacity, parentRunId, null)', 'JO10'),
+        ('shared begin loses durable sync propagation', 'dispatch', 'listOf(task) + rows.value, sync)', 'listOf(task) + rows.value, false)', 'JO10'),
+        ('shared begin loses lock', 'dispatch', '@Synchronized\n    fun begin', 'fun begin', 'JO10'),
+        ('shared reserve loses lock', 'dispatch', '@Synchronized\n    fun reserve', 'fun reserve', 'JO13'),
+        ('shared begin publishes before reserve', 'dispatch', 'return DispatchAdmission.reserve(', 'publish(context, listOf(task) + rows.value, false)\n        return DispatchAdmission.reserve(', 'JO10'),
+        ('shared admission drops current-owner guard', 'dispatch', 'verifyCaller?.invoke() == false', 'false', 'JO13'),
+        ('shared registry drops owner verifier', 'dispatch', 'parentRunId, verifyCaller) {\n                publish', 'parentRunId, null) {\n                publish', 'JO13'),
+        ('child reservation ceases durable', 'dispatch', 'publish(true)', 'publish(false)', 'JO13'),
+        ('unverifiable child allowed', 'dispatch', 'if (task.childProfile && verifyCaller == null) return "dispatch_owner_changed"', '', 'JO13'),
+        ('profile downgrade allowed', 'dispatch', 'if (task.parentId != null && !task.childProfile) return "dispatch_child_required"', '', 'JO13'),
+        ('parent run missing accepted', 'dispatch', '(task.childProfile && parentRunId.isNullOrBlank())', 'false', 'JO13'),
+        ('outstanding gate skipped', 'dispatch', 'DispatchIndex.refusal(receipts(), task, capacity)?.let { return it }', '', 'JO13'),
+        ('publication before admission', 'dispatch', 'if (task.childProfile) {', 'publish(true)\n        if (task.childProfile) {', 'JO13'),
+        ('durable commit replaced by apply', 'dispatch', 'check(editor.commit())', 'editor.apply()', 'JO14'),
+        ('commit failure ignored', 'dispatch', 'check(editor.commit()) { "Cannot save pending dispatch receipt" }', 'editor.commit()', 'JO14'),
     ]
     if check_sessions_owner(GREEN_OWNER_SOURCES):
         print('SELFTEST-FAIL: clean host-owner chain is red: ' + describe(check_sessions_owner(GREEN_OWNER_SOURCES)))
@@ -3277,10 +3426,14 @@ def selftest_sessions_owner() -> int:
             failures += 1
     # The good decision in comments/strings/dead branches cannot rescue a
     # gutted real function. Exercise the actual function-body/reachability path.
-    for key, fn, rid, fragment in [
+    decoys = [
         ('sessions', 'cmdSend', 'JO1', 'val owner = request.hostOwner?.takeIf { it.isCurrent() }'),
         ('shell', 'captureOffloadProcess', 'JO6', 'return captured.takeIf { it.isAlive && processPid(it) == peerPid }'),
-    ]:
+        ('prompt', 'PromptDispatchMode', 'JO11', 'val childDispatch: Boolean = parentId != null'),
+        ('dispatch', 'DispatchAdmission.reserve', 'JO13', 'if (task.childProfile && verifyCaller == null) return "dispatch_owner_changed"'),
+        ('dispatch', 'DispatchTasks.publish', 'JO14', 'if (sync) check(editor.commit()) { "Cannot save pending dispatch receipt" } else editor.apply()'),
+    ]
+    for key, fn, rid, fragment in decoys:
         for mode in ('comment', 'string', 'dead'):
             sources = dict(GREEN_OWNER_SOURCES)
             replacement = {'comment': '/* ' + fragment + ' */', 'string': 'val decoy = """' + fragment + '"""', 'dead': 'if (false) { ' + fragment + ' }'}[mode]
@@ -3288,12 +3441,20 @@ def selftest_sessions_owner() -> int:
             if rid not in {r for r, _, _ in check_sessions_owner(sources)}:
                 print('SELFTEST-FAIL: owner ' + mode + ' decoy escaped ' + rid)
                 failures += 1
+    # A correctly named function in a sibling object cannot rescue a moved
+    # admission implementation; the gate follows the actual called object.
+    sources = dict(GREEN_OWNER_SOURCES)
+    sources['dispatch'] = sources['dispatch'].replace('object DispatchAdmission {', 'object UnusedAdmission {')
+    sources['dispatch'] += '\nobject DispatchAdmission { fun reserve() = null }\n'
+    if 'JO13' not in {r for r, _, _ in check_sessions_owner(sources)}:
+        print('SELFTEST-FAIL: admission sibling-object decoy escaped JO13')
+        failures += 1
     # Whitespace and comments can change without changing the authority flow.
     reformatted = {key: value.replace(' = ', ' /* formatting */ =\n ').replace(' && ', '\n && ') for key, value in GREEN_OWNER_SOURCES.items()}
     if check_sessions_owner(reformatted):
         print('SELFTEST-FAIL: owner whitespace/comment positive control is red')
         failures += 1
-    print('SESSIONS_HOST_OWNER_ARMS=' + str(len(cases) + 8) + ' checks, failures=' + str(failures))
+    print('SESSIONS_HOST_OWNER_ARMS=' + str(len(cases) + 3 * len(decoys) + 3) + ' checks, failures=' + str(failures))
     return failures
 
 

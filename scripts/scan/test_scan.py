@@ -2858,6 +2858,55 @@ def test_gate_body_external_fixtures():
           rc == 1 and "common-admission-budget-decision" in out, out[-280:])
     shutil.rmtree(root)
 
+    # The extracted reservation and independent target/child decision must be
+    # inspected through main(), too. Keep negative trees outside the scanner's
+    # selftest so dropping either production companion scan cannot stay green.
+    for label, path, old, new, expected in (
+        ("existing-session child bypass", mod.PROMPT,
+         "val childDispatch: Boolean = parentId != null",
+         "val childDispatch: Boolean = existingSessionId == null && parentId != null",
+         "common-admission-before-work"),
+        ("async extracted reserve", mod.DISPATCH,
+         "publish(true)", "publish(false)", "common-admission-durable-reserve"),
+        ("ignored extracted refusal", mod.DISPATCH,
+         "return DispatchAdmission.reserve", "DispatchAdmission.reserve",
+         "common-admission-durable-reserve"),
+    ):
+        dirty_helper = dict(clean_files)
+        dirty_helper[path] = dirty_helper[path].replace(old, new, 1)
+        check("subagent_dispatch_check external %s mutation is live" % label,
+              dirty_helper[path] != clean_files[path], old)
+        root = make_tree(dirty_helper)
+        rc, out = run_scanner("subagent_dispatch_check.py", root)
+        check("subagent_dispatch_check external %s tree red" % label,
+              rc == 1 and expected in out, out[-280:])
+        shutil.rmtree(root)
+
+    # Real called owners must win over a perfect same-name sibling helper.
+    for label, path, owner, fn, old, new, expected in (
+        ("parent-run sibling decoy", mod.PARENT_RUN, "ParentRunDispatches", "admit",
+         'if (run.isChild) return "dispatch_nested"',
+         'if (false) return "dispatch_nested"', "common-admission-exact-run"),
+        ("budget sibling decoy", mod.BUDGET, "AgentExecutionBudget", "admitChildDispatch",
+         "providerAttemptsUsed++", "Unit", "common-admission-budget-decision"),
+    ):
+        original = mod._member(clean_files[path], fn, owner)
+        check("subagent_dispatch_check external %s original exists" % label,
+              original is not None, owner)
+        if original is None:
+            continue
+        original_source = clean_files[path]
+        check("subagent_dispatch_check external %s mutation is live" % label,
+              old in original_source, old)
+        dirty_owner = dict(clean_files)
+        dirty_owner[path] = ("object DeadSibling { @Synchronized fun " + fn + "() {\n" +
+                             original[0] + "\n} }\n" + original_source.replace(old, new, 1))
+        root = make_tree(dirty_owner)
+        rc, out = run_scanner("subagent_dispatch_check.py", root)
+        check("subagent_dispatch_check external %s tree red" % label,
+              rc == 1 and expected in out, out[-280:])
+        shutil.rmtree(root)
+
     missing_admission = dict(clean_files)
     del missing_admission[mod.BUDGET]
     root = make_tree(missing_admission)
