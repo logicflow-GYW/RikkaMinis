@@ -151,6 +151,17 @@ Success marker on selftest: OFFLOAD_CLI_ARGS_SELFTEST=PASS
      `grepTree` body: S1 the entry answers a non-positive budget as capped with
      NO walk, S2 `preVisitDirectory` consults the cap BEFORE charging, S3a/S3b
      `visitFile` decides after `grepFile` returned instead of continuing.
+
+[reliability-20270101] addition (native session send ownership):
+
+ 15. `send` forwards the accepted request, then resolves its caller from the
+     kernel-derived host owner rather than guest environment/session text.
+     JO0–JO10 follow the real function bodies from socket peer capture through
+     process/run identity, argument projection and the final shared admission
+     verifier. Missing, dead, reordered or extra bypass dispatch calls fail;
+     comments, string decoys and constant-false branches cannot stand in for
+     the executed decision. Existing-session sends retain their ordinary
+     argument semantics and do not acquire the new-child parent-run check.
 """
 import re
 import sys
@@ -379,7 +390,7 @@ SESSIONS_RULES = [
     ("J11", "forbid", "Valid: list, search, messages."),
     ("J12", "forbid_re", r"parseDate\(args\.get\(\"start\"\)\)"),
     ("J13", "forbid_re", r"parseEndDate\(args\.get\(\"end\"\)\)"),
-    ("J14", "req", '"send" -> cmdSend(args, request.sessionId?.let(ChatViewModelStore::resolveSessionId))'),
+    ("J14", "req", '"send" -> cmdSend(args, request)'),
     ("J15", "count_re", (r"throw InvalidDateArg\(flag, raw\)", 1)),
     # [dv15-A1 A-08] both bounds readable but inside out: the query
     # (`lastActive >= start AND lastActive <= end`) can match nothing, and the
@@ -686,6 +697,132 @@ def check_sessions(sessions_src: str) -> list:
         elif kind == "forbid_re":
             if re.search(needle, sessions):
                 findings.append((rid, "present", needle))
+    return findings
+
+
+# [reliability-20270101] J14 forwards the full accepted request. Its guest
+# session/environment cannot establish admission authority: pin the live
+# producer -> consumer -> shared admission flow in their actual function bodies.
+OWNER_SOURCES = {
+    'sessions': SESSIONS,
+    'native': 'src/android/app/src/main/java/com/rikkaminis/app/sandbox/NativeOffload.kt',
+    'coordinator': 'src/android/app/src/main/java/com/rikkaminis/app/sandbox/ExecutionCoordinator.kt',
+    'shell': 'src/android/app/src/main/java/com/rikkaminis/app/sandbox/PersistentShell.kt',
+    'owner': 'src/android/app/src/main/java/com/rikkaminis/app/sandbox/HostShellOwner.kt',
+    'prompt': 'src/android/app/src/main/java/com/rikkaminis/app/debug/ChatMutationMethods.kt',
+    'dispatch': 'src/android/app/src/main/java/com/rikkaminis/app/service/DispatchTasks.kt',
+}
+OWNER_RULES = [
+    ('JO0', 'sessions', 'handle', ['cmdSend(args, request)']),
+    ('JO1', 'sessions', 'cmdSend', [
+        'val owner = request.hostOwner?.takeIf { it.isCurrent() }',
+        'val caller = owner?.sessionId?.let(ChatViewModelStore::resolveSessionId)',
+        'val parentRunId = owner?.runId',
+        'val newChild = (args.get("session") ?: args.get("id")).isNullOrBlank()',
+        'val ownerProblem = when { caller == null -> "dispatch_owner_unavailable" '
+        'newChild && (parentRunId == null || request.env["MINIS_AGENT_RUN_ID"] != parentRunId) '
+        '-> "parent_run_unavailable" else -> null }',
+    ]),
+    ('JO2', 'sessions', 'cmdSend', [
+        'if (ownerProblem != null) return NativeOffloadResult(EXIT_INVALID_ARGS, '
+        'OffloadOutput.formatBody(errorEnvelope("send", "SEND_REFUSED", ownerProblem).toString(2), args) + "\\n")',
+        'val prompt = args.get("prompt")',
+        'val sessionId = args.get("session") ?: args.get("id")',
+        'val slots = com.rikkaminis.app.service.SessionConcurrencyManager',
+        'val deferWait = !args.hasFlag("async") && caller != null && slots.saturatedParent(caller)',
+        'val async = args.hasFlag("async") || deferWait',
+        'val waitTimeoutSec = (args.getInt("wait-timeout") ?: 600).coerceIn(1, 1800)',
+        'val params = org.json.JSONObject().put("prompt", prompt).put("parentSessionId", caller)'
+        '.put("parentRunId", parentRunId).put("wait", !async).put("waitTimeout", waitTimeoutSec)',
+        'if (!sessionId.isNullOrBlank()) params.put("sessionId", sessionId)',
+        'com.rikkaminis.app.debug.ChatMutationMethods.prompt(context, params, verifyCaller = { owner?.isCurrent() == true })',
+    ]),
+    ('JO3', 'native', 'runAcceptLoop', [
+        'val owner = ExecutionCoordinator.offloadOwner(runCatching { client.peerCredentials.pid }.getOrDefault(0))',
+        'val context = OffloadCallContext(counter.incrementAndGet(), ownerSessionId = null, hostOwner = owner)',
+        'contextBySocket[client] = context',
+        'pool.submit(client)',
+    ]),
+    ('JO4', 'native', 'handleClient', [
+        'val context = contextBySocket[client]',
+        'handler.handle(NativeOffloadRequest(',
+        'hostOwner = context.hostOwner',
+    ]),
+    ('JO5', 'coordinator', 'offloadOwner', [
+        'if (peerPid <= 0) return null',
+        'val captured = shells.entries.firstNotNullOfOrNull { entry -> '
+        'entry.value.captureOffloadProcess(peerPid)?.let { Triple(entry.key, entry.value, it) } } ?: return null',
+        'val (session, shell, process) = captured',
+        'val run = shell.commandAgentRunId',
+        'return HostShellOwner(session, run) { shells[session] === shell && '
+        'shell.offloadProcessIdentity === process && shell.commandAgentRunId == run }',
+    ]),
+    ('JO6', 'shell', 'captureOffloadProcess', [
+        'val captured = process ?: return null',
+        'return captured.takeIf { it.isAlive && processPid(it) == peerPid }',
+    ]),
+    ('JO7', 'coordinator', 'executeWithShellRetry', [
+        'shell.commandAgentRunId = agentRunId',
+        'val result = try { shell.executeCommand(',
+        '} finally { shell.commandAgentRunId = null }',
+    ]),
+    ('JO8', 'owner', 'isCurrent', ['current()']),
+    ('JO9', 'prompt', 'prompt', [
+        'val parentId = (params.opt("parentSessionId") as? String)?.takeIf { it.isNotBlank() }'
+        '?.let(ChatViewModelStore::resolveSessionId)',
+        'val newChild = isNew && parentId != null',
+        'val parentRunId = (params.opt("parentRunId") as? String)?.takeIf { it.isNotBlank() }',
+        'DispatchTasks.begin(context, dispatchId, parentId, sessionId, newChild, parentRunId, verifyCaller)'
+        '?.let { return refusal(it) }',
+    ]),
+    ('JO10', 'dispatch', 'begin', [
+        'if (verifyCaller?.invoke() == false) return "dispatch_owner_changed"',
+        'if (newChild) { return ParentRunDispatches.admit(requireNotNull(task.parentId), parentRunId, verifyCaller) { '
+        'publish(context, listOf(task) + rows.value, sync = true) } }',
+    ]),
+]
+
+
+def check_sessions_owner(sources: dict) -> list:
+    """Fail closed on missing/dead/reordered links, not tokens in sibling code.
+
+    String literals remain data (environment keys / params / refusal codes).
+    The original source offsets are retained for shared reachability checks,
+    so a comment or constant-false wrapper cannot rescue a deleted decision.
+    Existing argv/date/help/page-size rules remain independent.
+    """
+    findings = []
+    for rid, key, fn, fragments in OWNER_RULES:
+        src = sources.get(key)
+        if src is None:
+            findings.append((rid, 'missing owner-chain source', key))
+            continue
+        lit = code_only(src)
+        span = function_body(mask_code(src), fn)
+        if span is None:
+            findings.append((rid, 'missing owner-chain function', key + ':' + fn))
+            continue
+        body = lit[span[0]:span[1]]
+        struct = mask_code(body)
+        indexes = [i for i, c in enumerate(body) if not c.isspace()]
+        compact = ''.join(body[i] for i in indexes)
+        after = 0
+        for fragment in fragments:
+            needle = ''.join(fragment.split())
+            at = compact.find(needle, after)
+            if at < 0 or struct[indexes[at]] != body[indexes[at]] or not path_feasible(struct, indexes[at]):
+                findings.append((rid, 'missing/dead ordered owner-chain decision', key + ':' + fn + ':' + fragment))
+                break
+            after = at + len(needle)
+        if rid == 'JO8' and compact != 'current()':
+            if not any(f[0] == rid for f in findings):
+                findings.append((rid, 'owner predicate must determine result', compact))
+        # Each consumer has exactly one actual shared dispatch. Leaving a good
+        # copy in an unused branch must not hide a second ungated bypass call.
+        if key == 'sessions' and fn == 'cmdSend' and rid == 'JO2':
+            calls = list(re.finditer(r'ChatMutationMethods\s*\.\s*prompt\s*\(', struct))
+            if len(calls) != 1 and not any(f[0] == rid for f in findings):
+                findings.append((rid, 'shared prompt call count must be one', str(len(calls))))
     return findings
 
 
@@ -2990,6 +3127,176 @@ class DebugOffloadHandler {
 # (resolveDateBounds → sessionsDateBound), three call sites, a throwing guard
 # for a supplied-but-unreadable bound, and an unknown-command message generated
 # from the SUBCOMMANDS list (so it cannot drift from the dispatch table).
+GREEN_OWNER_SOURCES = {
+    'sessions': '''
+fun handle(request: NativeOffloadRequest): NativeOffloadResult {
+    return when (sub) { "send" -> cmdSend(args, request) }
+}
+fun cmdSend(args: OffloadArgs, request: NativeOffloadRequest): NativeOffloadResult {
+    val owner = request.hostOwner?.takeIf { it.isCurrent() }
+    val caller = owner?.sessionId?.let(ChatViewModelStore::resolveSessionId)
+    val parentRunId = owner?.runId
+    val newChild = (args.get("session") ?: args.get("id")).isNullOrBlank()
+    val ownerProblem = when {
+        caller == null -> "dispatch_owner_unavailable"
+        newChild && (parentRunId == null || request.env["MINIS_AGENT_RUN_ID"] != parentRunId) -> "parent_run_unavailable"
+        else -> null
+    }
+    if (ownerProblem != null) return NativeOffloadResult(EXIT_INVALID_ARGS,
+        OffloadOutput.formatBody(errorEnvelope("send", "SEND_REFUSED", ownerProblem).toString(2), args) + "\\n")
+    val prompt = args.get("prompt")
+    val sessionId = args.get("session") ?: args.get("id")
+    val slots = com.rikkaminis.app.service.SessionConcurrencyManager
+    val deferWait = !args.hasFlag("async") && caller != null && slots.saturatedParent(caller)
+    val async = args.hasFlag("async") || deferWait
+    val waitTimeoutSec = (args.getInt("wait-timeout") ?: 600).coerceIn(1, 1800)
+    val params = org.json.JSONObject().put("prompt", prompt).put("parentSessionId", caller)
+        .put("parentRunId", parentRunId).put("wait", !async).put("waitTimeout", waitTimeoutSec)
+    if (!sessionId.isNullOrBlank()) params.put("sessionId", sessionId)
+    return com.rikkaminis.app.debug.ChatMutationMethods.prompt(context, params, verifyCaller = { owner?.isCurrent() == true })
+}
+''',
+    'native': '''
+fun runAcceptLoop(): Unit {
+    val owner = ExecutionCoordinator.offloadOwner(runCatching { client.peerCredentials.pid }.getOrDefault(0))
+    val context = OffloadCallContext(counter.incrementAndGet(), ownerSessionId = null, hostOwner = owner)
+    contextBySocket[client] = context
+    pool.submit(client)
+}
+fun handleClient(): Unit {
+    val context = contextBySocket[client] ?: return
+    handler.handle(NativeOffloadRequest(pid = pid, argv = argv, env = env, cwd = cwd, hostOwner = context.hostOwner))
+}
+''',
+    'coordinator': '''
+fun offloadOwner(peerPid: Int): HostShellOwner? {
+    if (peerPid <= 0) return null
+    val captured = shells.entries.firstNotNullOfOrNull { entry ->
+        entry.value.captureOffloadProcess(peerPid)?.let { Triple(entry.key, entry.value, it) }
+    } ?: return null
+    val (session, shell, process) = captured
+    val run = shell.commandAgentRunId
+    return HostShellOwner(session, run) {
+        shells[session] === shell && shell.offloadProcessIdentity === process && shell.commandAgentRunId == run
+    }
+}
+fun executeWithShellRetry(): CommandResult {
+    shell.commandAgentRunId = agentRunId
+    val result = try { shell.executeCommand(command) } finally { shell.commandAgentRunId = null }
+    return result
+}
+''',
+    'shell': '''
+fun captureOffloadProcess(peerPid: Int): Any? {
+    val captured = process ?: return null
+    return captured.takeIf { it.isAlive && processPid(it) == peerPid }
+}
+''',
+    'owner': 'fun isCurrent(): Boolean = current()\n',
+    'prompt': '''
+fun prompt(): Result {
+    val parentId = (params.opt("parentSessionId") as? String)?.takeIf { it.isNotBlank() }
+        ?.let(ChatViewModelStore::resolveSessionId)
+    val newChild = isNew && parentId != null
+    val parentRunId = (params.opt("parentRunId") as? String)?.takeIf { it.isNotBlank() }
+    DispatchTasks.begin(context, dispatchId, parentId, sessionId, newChild, parentRunId, verifyCaller)?.let { return refusal(it) }
+    return result
+}
+''',
+    'dispatch': '''
+fun begin(): Result {
+    if (verifyCaller?.invoke() == false) return "dispatch_owner_changed"
+    if (newChild) {
+        return ParentRunDispatches.admit(requireNotNull(task.parentId), parentRunId, verifyCaller) {
+            publish(context, listOf(task) + rows.value, sync = true)
+        }
+    }
+    return null
+}
+''',
+}
+
+
+def selftest_sessions_owner() -> int:
+    failures = 0
+    cases = [
+        ('send loses full accepted request', 'sessions', 'cmdSend(args, request)', 'cmdSend(args, null)', 'JO0'),
+        ('send loses current host owner', 'sessions', 'request.hostOwner?.takeIf { it.isCurrent() }', 'request.hostOwner', 'JO1'),
+        ('send trusts guest session', 'sessions', 'owner?.sessionId?.let(ChatViewModelStore::resolveSessionId)', 'request.sessionId?.let(ChatViewModelStore::resolveSessionId)', 'JO1'),
+        ('send trusts guest run', 'sessions', 'owner?.runId', 'request.env["MINIS_AGENT_RUN_ID"]', 'JO1'),
+        ('existing-session alias lost', 'sessions', '(args.get("session") ?: args.get("id")).isNullOrBlank()', 'args.get("session").isNullOrBlank()', 'JO1'),
+        ('unknown caller no longer refused', 'sessions', 'caller == null -> "dispatch_owner_unavailable"', 'caller == null -> null', 'JO1'),
+        ('new child no longer checks host run', 'sessions', 'parentRunId == null || ', '', 'JO1'),
+        ('new child no longer compares guest run', 'sessions', 'request.env["MINIS_AGENT_RUN_ID"] != parentRunId', 'false', 'JO1'),
+        ('all existing sends wrongly require parent run', 'sessions', 'newChild && (parentRunId', '(parentRunId', 'JO1'),
+        ('owner refusal disabled', 'sessions', 'if (ownerProblem != null)', 'if (false)', 'JO2'),
+        ('owner refusal exits success', 'sessions', 'NativeOffloadResult(EXIT_INVALID_ARGS,', 'NativeOffloadResult(0,', 'JO2'),
+        ('parent identity dropped from params', 'sessions', '.put("parentSessionId", caller)', '.put("parentSessionId", request.sessionId)', 'JO2'),
+        ('parent run dropped from params', 'sessions', '.put("parentRunId", parentRunId)', '.put("parentRunId", null)', 'JO2'),
+        ('prompt arg lost', 'sessions', 'args.get("prompt")', 'args.get("task")', 'JO2'),
+        ('async arg lost', 'sessions', 'args.hasFlag("async")', 'args.hasFlag("background")', 'JO2'),
+        ('last-slot defer wait disabled', 'sessions', 'slots.saturatedParent(caller)', 'false', 'JO2'),
+        ('wait projection inverted', 'sessions', '.put("wait", !async)', '.put("wait", async)', 'JO2'),
+        ('wait-timeout arg lost', 'sessions', 'args.getInt("wait-timeout")', 'args.getInt("timeout")', 'JO2'),
+        ('ordinary existing session arg lost', 'sessions', 'params.put("sessionId", sessionId)', 'params.put("ignored", sessionId)', 'JO2'),
+        ('replacement shell bypasses recheck', 'sessions', 'verifyCaller = { owner?.isCurrent() == true }', 'verifyCaller = { true }', 'JO2'),
+        ('second ungated dispatch sneaks in', 'sessions', 'return com.rikkaminis', 'com.rikkaminis.app.debug.ChatMutationMethods.prompt(context, params)\n    return com.rikkaminis', 'JO2'),
+        ('socket peer id replaced by guest id', 'native', 'client.peerCredentials.pid', 'pid', 'JO3'),
+        ('captured socket owner not stored', 'native', 'hostOwner = owner', 'hostOwner = null', 'JO3'),
+        ('request loses captured owner', 'native', 'hostOwner = context.hostOwner', 'hostOwner = null', 'JO4'),
+        ('coordinator accepts zero peer', 'coordinator', 'if (peerPid <= 0) return null', '', 'JO5'),
+        ('coordinator does not match process', 'coordinator', 'captureOffloadProcess(peerPid)', 'offloadProcessIdentity', 'JO5'),
+        ('replacement shell accepted', 'coordinator', 'shells[session] === shell && ', '', 'JO5'),
+        ('replacement process accepted', 'coordinator', 'shell.offloadProcessIdentity === process && ', '', 'JO5'),
+        ('replacement run accepted', 'coordinator', 'shell.commandAgentRunId == run', 'true', 'JO5'),
+        ('dead process accepted', 'shell', 'it.isAlive && ', '', 'JO6'),
+        ('numeric peer match lost', 'shell', 'processPid(it) == peerPid', 'true', 'JO6'),
+        ('run not bound during command', 'coordinator', 'shell.commandAgentRunId = agentRunId', 'shell.commandAgentRunId = null', 'JO7'),
+        ('run survives command completion', 'coordinator', '} finally { shell.commandAgentRunId = null }', '} finally { Unit }', 'JO7'),
+        ('owner predicate never evaluated', 'owner', 'current()', 'true', 'JO8'),
+        ('owner predicate evaluated but ignored', 'owner', 'current()', 'false.also { current() }', 'JO8'),
+        ('shared prompt drops caller verifier', 'prompt', 'newChild, parentRunId, verifyCaller)', 'newChild, parentRunId, null)', 'JO9'),
+        ('shared prompt drops ordinary session distinction', 'prompt', 'isNew && parentId != null', 'parentId != null', 'JO9'),
+        ('shared admission drops current-owner guard', 'dispatch', 'verifyCaller?.invoke() == false', 'false', 'JO10'),
+        ('shared registry drops owner verifier', 'dispatch', 'parentRunId, verifyCaller)', 'parentRunId, null)', 'JO10'),
+        ('child reservation ceases durable', 'dispatch', 'sync = true', 'sync = false', 'JO10'),
+    ]
+    if check_sessions_owner(GREEN_OWNER_SOURCES):
+        print('SELFTEST-FAIL: clean host-owner chain is red: ' + describe(check_sessions_owner(GREEN_OWNER_SOURCES)))
+        failures += 1
+    for label, key, old, new, want in cases:
+        sources = dict(GREEN_OWNER_SOURCES)
+        sources[key] = sources[key].replace(old, new)
+        if sources[key] == GREEN_OWNER_SOURCES[key]:
+            print('SELFTEST-FAIL: owner mutation did not apply: ' + label)
+            failures += 1
+            continue
+        got = {rid for rid, _, _ in check_sessions_owner(sources)}
+        if got != {want}:
+            print('SELFTEST-FAIL: owner ' + label + ': got ' + repr(got) + ', want ' + want)
+            failures += 1
+    # The good decision in comments/strings/dead branches cannot rescue a
+    # gutted real function. Exercise the actual function-body/reachability path.
+    for key, fn, rid, fragment in [
+        ('sessions', 'cmdSend', 'JO1', 'val owner = request.hostOwner?.takeIf { it.isCurrent() }'),
+        ('shell', 'captureOffloadProcess', 'JO6', 'return captured.takeIf { it.isAlive && processPid(it) == peerPid }'),
+    ]:
+        for mode in ('comment', 'string', 'dead'):
+            sources = dict(GREEN_OWNER_SOURCES)
+            replacement = {'comment': '/* ' + fragment + ' */', 'string': 'val decoy = """' + fragment + '"""', 'dead': 'if (false) { ' + fragment + ' }'}[mode]
+            sources[key] = sources[key].replace(fragment, replacement)
+            if rid not in {r for r, _, _ in check_sessions_owner(sources)}:
+                print('SELFTEST-FAIL: owner ' + mode + ' decoy escaped ' + rid)
+                failures += 1
+    # Whitespace and comments can change without changing the authority flow.
+    reformatted = {key: value.replace(' = ', ' /* formatting */ =\n ').replace(' && ', '\n && ') for key, value in GREEN_OWNER_SOURCES.items()}
+    if check_sessions_owner(reformatted):
+        print('SELFTEST-FAIL: owner whitespace/comment positive control is red')
+        failures += 1
+    print('SESSIONS_HOST_OWNER_ARMS=' + str(len(cases) + 8) + ' checks, failures=' + str(failures))
+    return failures
+
+
 GREEN_SESSIONS = """
 class SessionsOffloadHandler {
     override fun handle(request: NativeOffloadRequest): NativeOffloadResult {
@@ -3002,7 +3309,7 @@ class SessionsOffloadHandler {
                 "list" -> cmdList(args)
                 "search" -> cmdSearch(args)
                 "messages" -> cmdMessages(args)
-                "send" -> cmdSend(args, request.sessionId?.let(ChatViewModelStore::resolveSessionId))
+                "send" -> cmdSend(args, request)
                 else -> NativeOffloadResult(EXIT_INVALID_ARGS, "Unknown command '$sub'. Valid: ${SUBCOMMANDS.joinToString(", ")}. ")
             }
         } catch (e: InvalidDateArg) {
@@ -3025,7 +3332,7 @@ class SessionsOffloadHandler {
         return NativeOffloadResult(0, "${startMs}..${endMs}")
     }
 
-    private fun cmdSend(args: OffloadArgs, caller: String?): NativeOffloadResult = NativeOffloadResult(0, "")
+    private fun cmdSend(args: OffloadArgs, request: NativeOffloadRequest): NativeOffloadResult = NativeOffloadResult(0, "")
 
     private fun resolveDateBounds(args: OffloadArgs): Pair<Long?, Long?> {
         val startMs = sessionsDateBound("--start", args.get("start")) { parseSessionsDate(it) }
@@ -4400,12 +4707,12 @@ def selftest() -> int:
          GREEN_SESSIONS.replace('Valid: ${SUBCOMMANDS.joinToString(", ")}',
                                 "Valid: list, search, messages."),
          {"J10", "J11"}),
-        ("send must resolve the caller session before checking dispatch ownership",
-         GREEN_SESSIONS.replace('"send" -> cmdSend(args, request.sessionId?.let(ChatViewModelStore::resolveSessionId))',
+        ("send must forward the captured request before checking dispatch ownership",
+         GREEN_SESSIONS.replace('"send" -> cmdSend(args, request)',
                                 '"send" -> cmdSend(args, null)'),
          {"J14"}),
         ("the dispatch table loses send",
-         GREEN_SESSIONS.replace('"send" -> cmdSend(args, request.sessionId?.let(ChatViewModelStore::resolveSessionId))', '"send" -> doNothing(args)'),
+         GREEN_SESSIONS.replace('"send" -> cmdSend(args, request)', '"send" -> doNothing(args)'),
          {"J14"}),
     ]
     for label, sessions_src, want in red_cases_sessions:
@@ -5414,6 +5721,8 @@ def selftest() -> int:
         r3 += 1
     print(f"R3_T14_ARMS={r3} checks passed")
 
+    failures += selftest_sessions_owner()
+
     if clean or clean_flags or clean_debug or clean_sessions or clean_bindings \
             or clean_payload or clean_album or clean_search or clean_clipboard \
             or clean_send_status or clean_provenance or clean_help or clean_norm:
@@ -5481,6 +5790,9 @@ def main(argv):
                                    speak_path.read_text(encoding="utf-8"))
         findings += check_debug(debug_path.read_text(encoding="utf-8"))
         findings += check_sessions(sessions_path.read_text(encoding="utf-8"))
+        owner_sources = {key: (root / rel).read_text(encoding="utf-8")
+                         for key, rel in OWNER_SOURCES.items() if (root / rel).is_file()}
+        findings += check_sessions_owner(owner_sources)
         findings += check_sessions_send_status(sessions_path.read_text(encoding="utf-8"))
         findings += check_args(args_path.read_text(encoding="utf-8"))
         findings += check_photos_album((root / PHOTOS).read_text(encoding="utf-8"))
@@ -5518,7 +5830,7 @@ def main(argv):
     print("offload_cli_args_check: PASS (contacts dispatch parsed, config --file cwd-aware, "
           "browseruse paths joined, fastio tar verdict shared, "
           "OUTPUT_FLAGS covers help/h, speak declares stop/status, "
-          "sessions date bounds funneled + refuse invalid, "
+          "sessions date bounds funneled + refuse invalid, live kernel host-owner/run chain reaches verified shared admission, "
           "debug pass-through argv verbatim + global-only output shaping, "
           "9/9 payload files hand formatBody JSON (N1 whole-file, N2 payload helpers), "
           "cross-file payload delegates registered (Z1 derived members, Z2 no String "
