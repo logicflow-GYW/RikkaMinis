@@ -4626,17 +4626,31 @@ fun ChatScreen(
             // StateFlow subscription lives INSIDE the composer leaf instead of
             // at ChatScreen scope — typing no longer re-executes the whole
             // message-list body (the long-session input jank root cause).
-            // [composer-glass-1115] The wrapper exists only to MEASURE: the list
+            // Measure the task entry together with the composer: the list
             // above needs the composer's height to know how far to draw under it
             // (and to pad its bottom by the same amount). `onSizeChanged` fires
             // after layout, one frame after the first composition — the list's
             // tail and its bottom padding move together in that recomposition,
             // so the last row does not shift.
-            Box(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .onSizeChanged { composerHeightPx = it.height },
             ) {
+            ChildTaskEntry(
+                repository = chatRepository,
+                parentId = viewModel.currentSessionId,
+                open = { id, messageId ->
+                    if (messageId != null && id == viewModel.currentSessionId) {
+                        openCatchUpUserEngaged = true
+                        pendingFocusId = messageId
+                    } else if (messageId != null) {
+                        onOpenMessage(id, messageId)
+                    } else if (id != viewModel.currentSessionId) {
+                        onOpenSession(id)
+                    }
+                },
+            )
             ChatInputArea(
                 viewModel = viewModel,
                 // [composer-glass-1115] Input-bar background effect (haze) +

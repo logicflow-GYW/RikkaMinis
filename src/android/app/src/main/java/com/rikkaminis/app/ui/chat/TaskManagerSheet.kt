@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.EditNote
@@ -30,6 +31,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,6 +68,7 @@ internal fun TaskManagerSheet(
     currentSessionId: String,
     onDismiss: () -> Unit,
     open: (String, String?) -> Unit,
+    initialParentId: String? = null,
 ) {
     var choosing by remember { mutableStateOf(false) }
     var notebookId by remember { mutableStateOf<String?>(null) }
@@ -96,7 +99,7 @@ internal fun TaskManagerSheet(
                         .padding(horizontal = 20.dp, vertical = 14.dp))
                 }
             }
-            else -> TaskList(repository, byId, open, { choosing = true }, { notebookId = it })
+            else -> TaskList(repository, byId, open, { choosing = true }, { notebookId = it }, initialParentId)
         }
     }
 }
@@ -108,6 +111,7 @@ private fun TaskList(
     open: (String, String?) -> Unit,
     choose: () -> Unit,
     notes: (String) -> Unit,
+    initialParentId: String?,
 ) {
     val context = LocalContext.current
     LaunchedEffect(context) { withContext(Dispatchers.IO) { DispatchTasks.load(context) } }
@@ -121,8 +125,19 @@ private fun TaskList(
     var filter by remember { mutableStateOf(TaskFilter.All) }
     var folded by remember { mutableStateOf(emptySet<String>()) }
     var stop by remember { mutableStateOf<TaskRow?>(null) }
+    val listState = rememberLazyListState()
+    var focusApplied by rememberSaveable(initialParentId) { mutableStateOf(false) }
     val groups = remember(sessions, receipts, running, active, queued, pauses, filter) {
         taskGroups(sessions.keys, receipts, active + running, queued, pauses, filter)
+    }
+    // Wait for receipts/session metadata before focusing, then leave user scrolling alone.
+    LaunchedEffect(initialParentId, groups, folded) {
+        if (!focusApplied && initialParentId != null) {
+            taskGroupIndex(groups, initialParentId, folded)?.let {
+                listState.scrollToItem(it)
+                focusApplied = true
+            }
+        }
     }
     Column(Modifier.fillMaxSize()) {
         TaskConcurrencySummary()
@@ -133,7 +148,7 @@ private fun TaskList(
                     label = { Text(taskFilterLabel(option)) })
             }
         }
-        LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+        LazyColumn(Modifier.fillMaxWidth().weight(1f), state = listState) {
             // Leave room for task rows on short screens even when the summary wraps.
             item(key = "notebook") {
                 MinisTextButton(onClick = choose, modifier = Modifier.padding(horizontal = 8.dp)) {
@@ -182,7 +197,7 @@ private fun TaskList(
                 val dispatch = expected.dispatch
                 val pause = expected.pause
                 val cancelled = when {
-                    vm == null -> false
+                    vm == null || !expected.matchesCurrentReceipt(DispatchTasks.tasks.value) -> false
                     pause != null -> {
                         if (pause.canStop(vm.contextPause.value, vm.isStreaming.value)) {
                             vm.cancelStream()
@@ -191,7 +206,7 @@ private fun TaskList(
                     }
                     dispatch != null && DispatchTasks.tasks.value.any {
                         it.id == dispatch.id && it.generation == dispatch.generation && it.outstanding
-                    } -> vm.cancelDispatchIfOwned(dispatch.id)
+                    } -> vm.cancelDispatchIfOwned(dispatch.id, dispatch.generation)
                     else -> false
                 }
                 if (!cancelled) {
@@ -295,7 +310,8 @@ private fun taskStatus(row: TaskRow): String {
     val reason = row.pause?.reason
     val deadline = reason?.rateDeadline()
     return when {
-        row.dispatch?.status == "Timeout" -> stringResource(R.string.task_list_late)
+        row.dispatch?.status == "Unknown" -> stringResource(R.string.child_task_unknown)
+        row.dispatch?.status == "Timeout" -> stringResource(R.string.child_task_timeout)
         reason?.startsWith(RUN_BUDGET) == true -> stringResource(R.string.usage_run_paused)
         deadline != null -> stringResource(R.string.rate_pause_title) + " · " +
             DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(deadline))
@@ -318,5 +334,6 @@ private fun taskFilterLabel(filter: TaskFilter) = stringResource(when (filter) {
     TaskFilter.Active -> R.string.task_list_active
     TaskFilter.Queued -> R.string.task_list_queued
     TaskFilter.Paused -> R.string.sessionlist_badge_paused
+    TaskFilter.Unknown -> R.string.task_list_unverified
     TaskFilter.Recent -> R.string.task_list_recent
 })

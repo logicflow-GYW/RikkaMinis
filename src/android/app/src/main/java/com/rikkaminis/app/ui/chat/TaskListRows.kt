@@ -4,7 +4,7 @@ import com.rikkaminis.app.data.db.ContextPauseEntity
 import com.rikkaminis.app.data.db.TaskPause
 import com.rikkaminis.app.service.DispatchTask
 
-internal enum class TaskFilter { All, Active, Queued, Paused, Recent }
+internal enum class TaskFilter { All, Active, Queued, Paused, Unknown, Recent }
 
 internal data class TaskRow(
     val sessionId: String,
@@ -43,12 +43,15 @@ internal fun taskGroups(
         val state = when {
             task.outstanding && sid in waiting -> TaskFilter.Queued
             task.outstanding -> TaskFilter.Active
-            pause != null -> TaskFilter.Paused
+            task.status == "Unknown" -> TaskFilter.Unknown
+            task.status == "Paused" -> TaskFilter.Paused
             else -> TaskFilter.Recent
         }
         TaskRow(sid, state, task, pause)
     }.toMutableList()
-    val covered = rows.filter { it.filter != TaskFilter.Recent }.mapTo(mutableSetOf()) { it.sessionId }
+    val covered = rows.filter {
+        it.dispatch?.outstanding == true || it.pause != null
+    }.mapTo(mutableSetOf()) { it.sessionId }
     for (sid in live + bySession.keys) {
         if (sid !in sessions || sid in covered) continue
         val state = when (sid) {
@@ -64,4 +67,26 @@ internal fun taskGroups(
         .sortedWith(compareBy<TaskRow> { it.filter.ordinal }
             .thenByDescending { it.pause?.createdAt ?: it.dispatch?.updatedAt ?: Long.MAX_VALUE })
         .groupBy { it.group.takeIf(sessions::contains) ?: it.sessionId }
+}
+
+/** A confirmation can only target the displayed dispatch generation. */
+internal fun TaskRow.matchesCurrentReceipt(receipts: List<DispatchTask>): Boolean {
+    val expected = dispatch ?: return true
+    return receipts.any {
+        it.id == expected.id && it.sessionId == sessionId && it.generation == expected.generation &&
+            (it.outstanding || it.status in setOf("Paused", "Unknown")) &&
+            (pause == null || it.runId == pause.runId)
+    }
+}
+
+/** Index in TaskList's existing flattened list, including its notebook entry. */
+internal fun taskGroupIndex(groups: Map<String, List<TaskRow>>, parentId: String, folded: Set<String>): Int? {
+    var index = 1
+    for ((id, rows) in groups) {
+        if (id == parentId) return index
+        index += rows.count { it.sessionId == id }
+        val children = rows.count { it.sessionId != id }
+        if (children > 0) index += 1 + if (id in folded) 0 else children
+    }
+    return null
 }
