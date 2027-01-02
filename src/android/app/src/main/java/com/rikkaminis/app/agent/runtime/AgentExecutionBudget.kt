@@ -19,8 +19,8 @@ package com.rikkaminis.app.agent.runtime
  *
  * 线程安全：所有可变状态在内部锁内更新，检查与增量原子完成，并发调用不会双重成功。
  *
- * Phase A：本类只产生 [BudgetDecision] 与 [BudgetSnapshot]，不改变任何生产行为；
- *          T7 以 adapter 接入后按 advisory → enforced 分阶段启用（见启用说明）。
+ * 计数接口产生 [BudgetDecision] 与 [BudgetSnapshot]，并发槽接口返回
+ * [ToolSlotAcquisition]；调用方负责执行预算拒绝与 lease 生命周期。
  */
 class AgentExecutionBudget(
     val startedAtMonotonicMs: Long,
@@ -139,20 +139,18 @@ class AgentExecutionBudget(
 
     /**
      * 预留一个并发工具槽位（可释放的 lease）。成功后才真正占槽；
-     * 失败不改变任何状态。执行结束或取消时调用 [releaseToolSlot]。
+     * 失败不改变任何状态。只有成功返回的 lease 能归还它所占的槽位；
+     * lease 绑定本 budget，重复 close 不影响其他持有者。
      */
-    fun tryAcquireToolSlot(): BudgetDecision = synchronized(lock) {
-        if (isExpiredLocked()) return BudgetDecision.Denied(BudgetExhaustedReason.DEADLINE_EXPIRED)
+    fun tryAcquireToolSlot(): ToolSlotAcquisition = synchronized(lock) {
+        if (isExpiredLocked()) return ToolSlotAcquisition.Denied(BudgetExhaustedReason.DEADLINE_EXPIRED)
         if (concurrentToolsActive >= maxConcurrentTools) {
-            return BudgetDecision.Denied(BudgetExhaustedReason.CONCURRENT_TOOLS_LIMIT)
+            return ToolSlotAcquisition.Denied(BudgetExhaustedReason.CONCURRENT_TOOLS_LIMIT)
         }
         concurrentToolsActive++
-        BudgetDecision.Allowed
-    }
-
-    /** 释放一个并发工具槽位。幂等：重复释放被 clamp 到 0，不会释放"别人的"槽位。 */
-    fun releaseToolSlot(): Unit = synchronized(lock) {
-        concurrentToolsActive = maxOf(0, concurrentToolsActive - 1)
+        ToolSlotAcquisition.Granted(ToolSlotLease {
+            synchronized(lock) { concurrentToolsActive-- }
+        })
     }
 
     /**

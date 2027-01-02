@@ -303,8 +303,8 @@ internal class ChatAgentTraceObserver(
     }
 
     /**
-     * T7-B: 资源 lease 的容错封装 —— 记录 resource_acquire 事件并消耗
-     * 对应预算维度（advisory）。resourceType 用 AgentTraceRecorder 的
+     * T7-B: 资源 lease 的容错封装，只记录 resource_acquire，不改变预算。
+     * resourceType 用 AgentTraceRecorder 的
      * RESOURCE_* 常量；leaseToken 用 runId + 资源前缀保证唯一。
      * 观察失败不影响主执行。
      */
@@ -317,8 +317,8 @@ internal class ChatAgentTraceObserver(
     }
 
     /**
-     * T7-B: 资源 lease 释放的容错封装 —— 记录 resource_release 事件并释放
-     * 对应预算维度（幂等）。releasedBy 用 AgentTraceRecorder 的 RELEASED_*
+     * T7-B: 资源 lease 释放的容错封装，只记录 resource_release，不改变预算。
+     * releasedBy 用 AgentTraceRecorder 的 RELEASED_*
      * 常量，供审计判断释放原因（normal/cancel/finalize/error/timeout）。
      */
     internal fun t7ResourceRelease(
@@ -328,6 +328,22 @@ internal class ChatAgentTraceObserver(
         releasedBy: String,
     ) {
         runCatching { agentTraceRecorder.resourceRelease(resourceType, resourceId, leaseToken, releasedBy) }
+    }
+
+    /** Admission has already made its decision against the captured run budget. */
+    internal fun t7ToolAdmissionRefused(budget: AgentExecutionBudget, reason: BudgetExhaustedReason) {
+        val expired = reason == BudgetExhaustedReason.DEADLINE_EXPIRED
+        t7BudgetStopReason = if (expired) "deadline_reached" else "concurrent_tools_limit"
+        runCatching {
+            agentTraceRecorder.budgetRefuse(
+                dimension = AgentTraceRecorder.DIMENSION_CONCURRENT_TOOLS,
+                requested = 1,
+                remaining = budget.remaining().concurrentToolSlotsRemaining,
+                reason = if (expired) AgentTraceRecorder.REFUSE_DEADLINE_REACHED
+                    else AgentTraceRecorder.REFUSE_BUDGET_EXHAUSTED,
+            )
+        }
+        t7Reduce(AgentRunEvent.ProcessInterrupted("budget_exhausted($t7BudgetStopReason)"))
     }
 
     /**

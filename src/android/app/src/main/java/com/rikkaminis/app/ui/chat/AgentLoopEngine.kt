@@ -10,11 +10,13 @@ import com.rikkaminis.app.service.SessionActivityTracker
 import com.rikkaminis.app.tools.ToolConcurrencyPolicy
 import com.rikkaminis.app.tools.ToolExecutionResult
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.async
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import com.rikkaminis.app.agent.runtime.AgentExecutionBudget
+import com.rikkaminis.app.agent.runtime.ToolExecutionAdmission
+import com.rikkaminis.app.agent.runtime.ToolSlotAcquisition
 import com.rikkaminis.app.agent.runtime.BudgetExhaustedReason
 import com.rikkaminis.app.agent.runtime.AgentRunBudgetCeilings
 import com.rikkaminis.app.agent.runtime.AgentRunEvent
@@ -577,6 +579,7 @@ internal class AgentLoopEngine(
             monotonicClock = host::budgetClockMs,
         )
         traceObserver.activeRunBudget = observeBudget
+        val toolAdmission = ToolExecutionAdmission(observeBudget)
         traceObserver.traceRunFile = traceObserver.newTraceFile(host.activeSessionId)
         traceObserver.releaseSessionId = host.activeSessionId
         traceObserver.activeTraceTurn = -1
@@ -4107,61 +4110,70 @@ internal class AgentLoopEngine(
             // tool's duration (measured: 5.4s shown for a 5ms command).
             val execMsById = java.util.concurrent.ConcurrentHashMap<String, Long>()
             if (pending.size > 1 && pending.all { ToolConcurrencyPolicy.isParallelSafe(it.name, it.argsStr) }) {
-                // All pending tools are parallel-safe pure reads. Launch them
-                // concurrently, then pull each result in the original order so
-                // Pass 3 observes the same sequence as the old sequential loop.
-                // [audit2 DESIGN-03] Each call gets its OWN block-list copy —
-                // the shared `loopState.allToolBlocks` is never handed to a
-                // coroutine on the IO pool. Edits (none today: the whitelist is
-                // read-only) are merged back once, in `pending` order, on this
-                // thread after the batch. See ParallelToolBatchBlocks.
+                // Admit in original order. Only admitted calls publish RUNNING;
+                // children keep private block lists from one stable baseline.
                 val sharedBlocks = loopState.allToolBlocks
-                // [deep-audit-1019 ISSUE-02] A parallel batch dispatches every
-                // queued call at once, so the whole batch is RUNNING *here*, before
-                // the forks are taken — the baseline snapshot must carry the flip
-                // (Pass 3 finalises blocks that never showed a start otherwise),
-                // and it is published once from this thread because the point of
-                // the forks is that no coroutine touches this list.
-                var flippedForBatch = false
-                for (p in pending) {
-                    val flipIdx = sharedBlocks.indexOfFirst { it.id == p.id }
-                    if (flipIdx < 0) continue
-                    val flippedStatus = ToolPassTransitionPolicy.statusAtDispatch(sharedBlocks[flipIdx].toolStatus)
-                    if (flippedStatus != null) {
-                        sharedBlocks[flipIdx] = sharedBlocks[flipIdx].copy(toolStatus = flippedStatus)
-                        flippedForBatch = true
-                    }
-                }
-                if (flippedForBatch) {
-                    withContext(Dispatchers.Main) {
-                        host.updateAssistantMessage(loopState.assistantId, loopState.accumulatedText, true, loopState.allToolBlocks)
-                    }
-                }
                 val baseline = ParallelToolBatchBlocks.snapshot(sharedBlocks)
                 val deferred = coroutineScope {
-                    pending.map { p ->
-                        val callBlocks = ParallelToolBatchBlocks.forkForCall(baseline)
-                        Triple(p.id, callBlocks, async {
-                            val execStart = System.currentTimeMillis()
-                            // [feat/tool-loop-guard] Same guarded dispatch as the sequential
-                            // branch (this one is only reached by parallel-safe reads, so a
-                            // refusal here can only come from a stopped session).
+                    val launched = ArrayList<Triple<String, MutableList<AssistantBlock>, Deferred<ToolExecutionResult>>>()
+                    for (p in pending) {
+                        val admission = toolAdmission.acquire()
+                        if (admission is ToolSlotAcquisition.Denied) {
+                            traceObserver.t7ToolAdmissionRefused(observeBudget, admission.reason)
+                            val refused = ToolExecutionResult("Error: Agent budget exhausted (${admission.reason.name.lowercase()})", false)
+                            resultsById[p.id] = refused
+                            completedToolResults[p.id] = refused
+                            execMsById[p.id] = 0L
+                            continue
+                        }
+                        val lease = ToolBatchExecutor.tracedLease(
+                            (admission as ToolSlotAcquisition.Granted).lease, traceObserver, runId, turn, p.id,
+                        )
+                        var handedOff = false
+                        try {
+                            currentCoroutineContext().ensureActive()
                             val guardVerdict = ToolLoopScope.beforeCall(guardSessionId, p.name, p.argsStr)
-                            val r = if (guardVerdict is GuardVerdict.Refuse) {
+                            if (guardVerdict is GuardVerdict.Refuse) {
                                 replayRefused.set(true)
-                                ToolLoopScope.refusal(p.name, guardVerdict.reason)
-                            } else {
-                                ToolLoopScope.afterCall(
+                                val refused = ToolLoopScope.refusal(p.name, guardVerdict.reason)
+                                resultsById[p.id] = refused
+                                completedToolResults[p.id] = refused
+                                execMsById[p.id] = 0L
+                                continue
+                            }
+                            val flipIdx = sharedBlocks.indexOfFirst { it.id == p.id }
+                            if (flipIdx >= 0) {
+                                val flippedStatus = ToolPassTransitionPolicy.statusAtDispatch(sharedBlocks[flipIdx].toolStatus)
+                                if (flippedStatus != null) {
+                                    sharedBlocks[flipIdx] = sharedBlocks[flipIdx].copy(toolStatus = flippedStatus)
+                                    withContext(Dispatchers.Main) {
+                                        host.updateAssistantMessage(loopState.assistantId, loopState.accumulatedText, true, loopState.allToolBlocks)
+                                    }
+                                }
+                            }
+                            currentCoroutineContext().ensureActive()
+                            val callBlocks = ParallelToolBatchBlocks.forkForCall(baseline)
+                            if (flipIdx >= 0) callBlocks[flipIdx] = sharedBlocks[flipIdx]
+                            val child = ToolBatchExecutor.asyncWithLease(this, lease) {
+                                val execStart = System.currentTimeMillis()
+                                val r = ToolLoopScope.afterCall(
                                     guardSessionId, p.name, p.argsStr,
                                     host.executeTool(p.name, p.argsStr, p.id, callBlocks, loopState.assistantId, loopState.accumulatedText),
                                     guardVerdict,
                                 )
+                                execMsById[p.id] = System.currentTimeMillis() - execStart
+                                completedToolResults[p.id] = r
+                                r
                             }
-                            execMsById[p.id] = System.currentTimeMillis() - execStart
-                            completedToolResults[p.id] = r
-                            r
-                        })
+                            handedOff = true
+                            launched.add(Triple(p.id, callBlocks, child))
+                        } finally {
+                            // Includes cancellation during guard, Main publication,
+                            // fork and launch, before a child owns the lease.
+                            if (!handedOff) lease.close()
+                        }
                     }
+                    launched
                 }
                 val workedLists = ArrayList<List<AssistantBlock>>(deferred.size)
                 for ((pid, callBlocks, d) in deferred) {
@@ -4205,47 +4217,58 @@ internal class AgentLoopEngine(
                     }
                 }
                 pending.forEach { p ->
-                    // Flip PENDING → RUNNING right before this call's own execute
-                    // dispatch so the UI (tool pill spinner) shows the exact moment
-                    // execution begins. Moved here from Pass 1 by
-                    // [deep-audit-1019 ISSUE-02] — see ToolPassTransitionPolicy; the
-                    // flip also retires this call's queue cue (contentAtDispatchFlip).
-                    val flipIdx = loopState.allToolBlocks.indexOfFirst { it.id == p.id }
-                    if (flipIdx >= 0) {
-                        val flippingBlock = loopState.allToolBlocks[flipIdx]
-                        val flippedStatus = ToolPassTransitionPolicy.statusAtDispatch(flippingBlock.toolStatus)
-                        if (flippedStatus != null) {
-                            loopState.allToolBlocks[flipIdx] = flippingBlock.copy(
-                                toolStatus = flippedStatus,
-                                content = ToolPassTransitionPolicy.contentAtDispatchFlip(
-                                    flippingBlock.content,
-                                    ToolPassTransitionPolicy.QUEUE_CUE_TEXT,
-                                ),
-                            )
-                            withContext(Dispatchers.Main) {
-                                host.updateAssistantMessage(loopState.assistantId, loopState.accumulatedText, true, loopState.allToolBlocks)
+                    val admission = toolAdmission.acquire()
+                    if (admission is ToolSlotAcquisition.Denied) {
+                        traceObserver.t7ToolAdmissionRefused(observeBudget, admission.reason)
+                        val refused = ToolExecutionResult("Error: Agent budget exhausted (${admission.reason.name.lowercase()})", false)
+                        resultsById[p.id] = refused
+                        completedToolResults[p.id] = refused
+                        execMsById[p.id] = 0L
+                        return@forEach
+                    }
+                    val lease = ToolBatchExecutor.tracedLease(
+                        (admission as ToolSlotAcquisition.Granted).lease, traceObserver, runId, turn, p.id,
+                    )
+                    ToolBatchExecutor.withLease(lease) {
+                        currentCoroutineContext().ensureActive()
+                        val guardVerdict = ToolLoopScope.beforeCall(guardSessionId, p.name, p.argsStr)
+                        if (guardVerdict is GuardVerdict.Refuse) {
+                            replayRefused.set(true)
+                            resultsById[p.id] = ToolLoopScope.refusal(p.name, guardVerdict.reason)
+                            execMsById[p.id] = 0L
+                        } else {
+                            // Flip PENDING → RUNNING right before this call's own execute
+                            // dispatch so the UI (tool pill spinner) shows the exact moment
+                            // execution begins. Moved here from Pass 1 by
+                            // [deep-audit-1019 ISSUE-02] — see ToolPassTransitionPolicy; the
+                            // flip also retires this call's queue cue (contentAtDispatchFlip).
+                            val flipIdx = loopState.allToolBlocks.indexOfFirst { it.id == p.id }
+                            if (flipIdx >= 0) {
+                                val flippingBlock = loopState.allToolBlocks[flipIdx]
+                                val flippedStatus = ToolPassTransitionPolicy.statusAtDispatch(flippingBlock.toolStatus)
+                                if (flippedStatus != null) {
+                                    loopState.allToolBlocks[flipIdx] = flippingBlock.copy(
+                                        toolStatus = flippedStatus,
+                                        content = ToolPassTransitionPolicy.contentAtDispatchFlip(
+                                            flippingBlock.content,
+                                            ToolPassTransitionPolicy.QUEUE_CUE_TEXT,
+                                        ),
+                                    )
+                                    withContext(Dispatchers.Main) {
+                                        host.updateAssistantMessage(loopState.assistantId, loopState.accumulatedText, true, loopState.allToolBlocks)
+                                    }
+                                }
                             }
+                            currentCoroutineContext().ensureActive()
+                            val execStart = System.currentTimeMillis()
+                            resultsById[p.id] = host.executeTool(p.name, p.argsStr, p.id, loopState.allToolBlocks, loopState.assistantId, loopState.accumulatedText)
+                            resultsById[p.id] = ToolLoopScope.afterCall(
+                                guardSessionId, p.name, p.argsStr, resultsById[p.id]!!, guardVerdict,
+                            )
+                            execMsById[p.id] = System.currentTimeMillis() - execStart
                         }
+                        completedToolResults[p.id] = resultsById.getValue(p.id)
                     }
-                    val execStart = System.currentTimeMillis()
-                    // [feat/tool-loop-guard] Guarded dispatch. The verdict is taken BEFORE the
-                    // call: Refuse means the tool never runs and the model gets a `loop_guard`
-                    // error carrying the reason; Wait/ProceedWithNotice mean "run it, then show
-                    // the notice with the result". The decoration is a second write of the same
-                    // slot (not a wrapper around the call) because the dispatch line below is
-                    // pinned verbatim by the loop shape gate.
-                    val guardVerdict = ToolLoopScope.beforeCall(guardSessionId, p.name, p.argsStr)
-                    if (guardVerdict is GuardVerdict.Refuse) {
-                        replayRefused.set(true)
-                        resultsById[p.id] = ToolLoopScope.refusal(p.name, guardVerdict.reason)
-                    } else {
-                        resultsById[p.id] = host.executeTool(p.name, p.argsStr, p.id, loopState.allToolBlocks, loopState.assistantId, loopState.accumulatedText)
-                        resultsById[p.id] = ToolLoopScope.afterCall(
-                            guardSessionId, p.name, p.argsStr, resultsById[p.id]!!, guardVerdict,
-                        )
-                    }
-                    execMsById[p.id] = System.currentTimeMillis() - execStart
-                    completedToolResults[p.id] = resultsById.getValue(p.id)
                 }
             }
 

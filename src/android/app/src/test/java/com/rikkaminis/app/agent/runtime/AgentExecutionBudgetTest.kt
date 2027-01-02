@@ -7,6 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -156,7 +157,7 @@ class AgentExecutionBudgetTest {
             b.tryReserveChildBudget(10),
         )
         assertEquals(
-            BudgetDecision.Denied(BudgetExhaustedReason.DEADLINE_EXPIRED),
+            ToolSlotAcquisition.Denied(BudgetExhaustedReason.DEADLINE_EXPIRED),
             b.tryAcquireToolSlot(),
         )
         assertEquals(BudgetDecision.Denied(BudgetExhaustedReason.DEADLINE_EXPIRED), b.consumeChildTokens(5))
@@ -341,11 +342,14 @@ class AgentExecutionBudgetTest {
         val executor = Executors.newFixedThreadPool(threads)
         val startGate = CountDownLatch(1)
         val acquired = AtomicInteger(0)
+        val leases = ConcurrentLinkedQueue<ToolSlotLease>()
         try {
-            repeat(threads) {
+            val work = (0 until threads).map {
                 executor.submit {
                     startGate.await()
-                    if (b.tryAcquireToolSlot() is BudgetDecision.Allowed) {
+                    val result = b.tryAcquireToolSlot()
+                    if (result is ToolSlotAcquisition.Granted) {
+                        leases.add(result.lease)
                         val now = b.snapshot().concurrentToolsActive
                         assertTrue("active slots must never exceed cap, saw $now", now <= maxConcurrent)
                         acquired.incrementAndGet()
@@ -355,13 +359,14 @@ class AgentExecutionBudgetTest {
             startGate.countDown()
             executor.shutdown()
             assertTrue(executor.awaitTermination(30, TimeUnit.SECONDS))
+            work.forEach { it.get() }
         } finally {
             executor.shutdownNow()
         }
         assertEquals(maxConcurrent, acquired.get())
         assertEquals(maxConcurrent, b.snapshot().concurrentToolsActive)
         // 全部释放后回到 0
-        repeat(maxConcurrent) { b.releaseToolSlot() }
+        leases.forEach { it.close() }
         assertEquals(0, b.snapshot().concurrentToolsActive)
         assertEquals(maxConcurrent, b.remaining().concurrentToolSlotsRemaining)
     }
@@ -414,26 +419,28 @@ class AgentExecutionBudgetTest {
     @Test
     fun `tool slot release is idempotent and never frees someone elses slot`() {
         val b = budget(maxConcurrentTools = 2)
-        assertEquals(BudgetDecision.Allowed, b.tryAcquireToolSlot())
-        assertEquals(BudgetDecision.Allowed, b.tryAcquireToolSlot())
-        assertEquals(BudgetDecision.Denied(BudgetExhaustedReason.CONCURRENT_TOOLS_LIMIT), b.tryAcquireToolSlot())
+        val a = (b.tryAcquireToolSlot() as ToolSlotAcquisition.Granted).lease
+        val other = (b.tryAcquireToolSlot() as ToolSlotAcquisition.Granted).lease
+        assertEquals(ToolSlotAcquisition.Denied(BudgetExhaustedReason.CONCURRENT_TOOLS_LIMIT), b.tryAcquireToolSlot())
 
-        b.releaseToolSlot()
+        a.close()
+        a.close()
         assertEquals(1, b.snapshot().concurrentToolsActive)
-        b.releaseToolSlot()
+        other.close()
         assertEquals(0, b.snapshot().concurrentToolsActive)
-        b.releaseToolSlot() // 重复释放：clamp 到 0
+        other.close()
         assertEquals(0, b.snapshot().concurrentToolsActive)
     }
 
     @Test
     fun `failed slot acquisition does not change state`() {
         val b = budget(maxConcurrentTools = 1)
-        assertEquals(BudgetDecision.Allowed, b.tryAcquireToolSlot())
+        val held = (b.tryAcquireToolSlot() as ToolSlotAcquisition.Granted).lease
         val denied = b.tryAcquireToolSlot()
-        assertTrue(denied is BudgetDecision.Denied)
+        assertTrue(denied is ToolSlotAcquisition.Denied)
         assertEquals(1, b.snapshot().concurrentToolsActive)
         assertEquals(0, b.remaining().concurrentToolSlotsRemaining)
+        held.close()
     }
 
     // ─── 12. 构造校验与非法输入 ────────────────────────────────────────────

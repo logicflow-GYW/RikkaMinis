@@ -329,79 +329,59 @@ internal suspend fun ChatViewModel.executeTool(
     // T7-D: 旁路验证 —— 工具开始
     traceObserver.t7Reduce(AgentRunEvent.ToolStarted(name))
 
-    // T7-B: tool slot lease —— 工具执行期间占用一个并发工具槽位
-    // （budget 的 tryAcquireToolSlot，advisory），trace 侧登记 acquire；
-    // finally 无条件 release（成功/异常/取消都释放，不泄漏槽位）。
-    val toolLease = "tool-$toolId-${traceObserver.activeRunId ?: "norun"}"
-    traceObserver.activeRunBudget?.tryAcquireToolSlot()
-    traceObserver.t7ResourceAcquire(
-        resourceType = AgentTraceRecorder.RESOURCE_TOOL_SLOT,
-        resourceId = toolId,
-        leaseToken = toolLease,
-    )
-    val result = try {
-        when (name) {
-            FileReadTool.NAME -> {
-                val result = FileReadTool.execute(argsJson, activeSessionId, context)
-                // Record skill usage when SKILL.md under /var/minis/skills/<id>/ is read.
-                if (result.success) {
-                    runCatching {
-                        val readPath = JSONObject(argsJson).optString("path", "")
-                        if (readPath.isNotEmpty()) {
-                            skillRepository?.skillIdFromPath(readPath)?.let { sid ->
-                                skillRepository.recordSkillUse(sid)
-                            }
+    // Admission and slot ownership belong to the captured run in AgentLoopEngine.
+    val result = when (name) {
+        FileReadTool.NAME -> {
+            val result = FileReadTool.execute(argsJson, activeSessionId, context)
+            // Record skill usage when SKILL.md under /var/minis/skills/<id>/ is read.
+            if (result.success) {
+                runCatching {
+                    val readPath = JSONObject(argsJson).optString("path", "")
+                    if (readPath.isNotEmpty()) {
+                        skillRepository?.skillIdFromPath(readPath)?.let { sid ->
+                            skillRepository.recordSkillUse(sid)
                         }
                     }
                 }
-                result
             }
-            FileWriteTool.NAME -> FileWriteTool.execute(argsJson, activeSessionId, context).also {
-                if (it.success) maybeReloadSkillsForPath(argsJson)
-            }
-            FileEditTool.NAME -> FileEditTool.execute(argsJson, activeSessionId, context).also {
-                if (it.success) maybeReloadSkillsForPath(argsJson)
-            }
-            // T178: pass sessionId + context so read_image routes through
-            // resolveSessionHostPath like file_read/write/edit do — without
-            // these, the tool consults the global last-writer-wins
-            // bindMounts map and would surface another session's
-            // /var/minis/{workspace,attachments,offloads,browser} files.
-            ReadImageTool.NAME -> ReadImageTool.execute(argsJson, activeSessionId, context)
-            "shell_execute" -> executeShellCommand(argsJson, toolId, toolBlocks, assistantId, currentText)
-            "browser_use" -> executeBrowserUseTool(argsJson)
-            "memory_write" -> executeMemoryWriteTool(argsJson)
-            "memory_get" -> executeMemoryGetTool(argsJson)
-            "memory_rollup" -> executeMemoryRollupTool()
-            // [knowledge-pack] app_guide: built-in app UI guides (page
-            // structure / entries / traps / login pages). Read-only lookup
-            // over bundled assets — never touches the sandbox or the network.
-            AppGuideTool.NAME -> AppGuideTool.execute(argsJson, context)
-            // [U10] conversation_history: reads THIS session's persisted
-            // transcript (session id comes from the ViewModel, never from
-            // arguments) so turns dropped by compaction are still reachable.
-            com.rikkaminis.app.tools.ConversationHistoryContract.NAME -> executeConversationHistoryTool(argsJson)
-            // [T7-subagent] spawn_agent: delegate to an independent sub-agent
-            // instance running the named skill.
-            SubagentSkill.NAME -> executeSpawnAgentTool(argsJson)
-            // [audit-0916] A bare rejection names nothing the model can correct
-            // towards; hand it the real tool names instead (see
-            // UnknownToolMessage for the log that motivated this). toolTitle is
-            // filled so the block/log line isn't empty for an unknown tool.
-            else -> ToolExecutionResult(
-                UnknownToolMessage.message(name, agentTools.map { it.name }),
-                false,
-                toolTitle = toolTitle,
-            )
+            result
         }
-    } finally {
-        // T7-B: 无条件释放 tool slot —— 覆盖成功、普通异常、CancellationException
-        traceObserver.activeRunBudget?.releaseToolSlot()
-        traceObserver.t7ResourceRelease(
-            resourceType = AgentTraceRecorder.RESOURCE_TOOL_SLOT,
-            resourceId = toolId,
-            leaseToken = toolLease,
-            releasedBy = AgentTraceRecorder.RELEASED_FINALIZE,
+        FileWriteTool.NAME -> FileWriteTool.execute(argsJson, activeSessionId, context).also {
+            if (it.success) maybeReloadSkillsForPath(argsJson)
+        }
+        FileEditTool.NAME -> FileEditTool.execute(argsJson, activeSessionId, context).also {
+            if (it.success) maybeReloadSkillsForPath(argsJson)
+        }
+        // T178: pass sessionId + context so read_image routes through
+        // resolveSessionHostPath like file_read/write/edit do — without
+        // these, the tool consults the global last-writer-wins
+        // bindMounts map and would surface another session's
+        // /var/minis/{workspace,attachments,offloads,browser} files.
+        ReadImageTool.NAME -> ReadImageTool.execute(argsJson, activeSessionId, context)
+        "shell_execute" -> executeShellCommand(argsJson, toolId, toolBlocks, assistantId, currentText)
+        "browser_use" -> executeBrowserUseTool(argsJson)
+        "memory_write" -> executeMemoryWriteTool(argsJson)
+        "memory_get" -> executeMemoryGetTool(argsJson)
+        "memory_rollup" -> executeMemoryRollupTool()
+        // [knowledge-pack] app_guide: built-in app UI guides (page
+        // structure / entries / traps / login pages). Read-only lookup
+        // over bundled assets — never touches the sandbox or the network.
+        AppGuideTool.NAME -> AppGuideTool.execute(argsJson, context)
+        // [U10] conversation_history: reads THIS session's persisted
+        // transcript (session id comes from the ViewModel, never from
+        // arguments) so turns dropped by compaction are still reachable.
+        com.rikkaminis.app.tools.ConversationHistoryContract.NAME -> executeConversationHistoryTool(argsJson)
+        // [T7-subagent] spawn_agent: delegate to an independent sub-agent
+        // instance running the named skill.
+        SubagentSkill.NAME -> executeSpawnAgentTool(argsJson)
+        // [audit-0916] A bare rejection names nothing the model can correct
+        // towards; hand it the real tool names instead (see
+        // UnknownToolMessage for the log that motivated this). toolTitle is
+        // filled so the block/log line isn't empty for an unknown tool.
+        else -> ToolExecutionResult(
+            UnknownToolMessage.message(name, agentTools.map { it.name }),
+            false,
+            toolTitle = toolTitle,
         )
     }
 
