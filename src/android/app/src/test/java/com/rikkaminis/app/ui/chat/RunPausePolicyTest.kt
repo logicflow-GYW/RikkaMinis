@@ -42,7 +42,57 @@ class RunPausePolicyTest {
                 "rate_wait_rate_manual_1", "rate_wait_9223372036854775808")) {
             assertNull(reason.rateDeadline())
             assertFalse(reason.canResumePause(1000) { false })
+            assertFalse(reason.canResumePause(1000, rateRouteChanged = true) { false })
         }
+    }
+
+    @Test fun manualResumeOnAnotherProviderOrModelDoesNotWaitForOldRoute() {
+        for (reason in listOf(pause.reason, pause.reason.afterRateResume())) {
+            val saved = pause.copy(reason = reason)
+            for ((model, scope) in listOf("model" to "new-scope", "new-model" to "scope")) {
+                assertTrue(saved.rateRouteChanged(model, scope))
+                assertTrue(reason.canResumePause(119999, saved.rateRouteChanged(model, scope)) {
+                    error("rate eligibility must not rehash the context projection")
+                })
+                // An explicit manual choice must not also grant an automatic
+                // wake, even though its old provider deadline is bypassed.
+                assertFalse(saved.matchesRateRequest(model, scope, "$scope:projection"))
+            }
+        }
+    }
+
+    @Test fun sameRouteStillWaitsAfterProjectionOrBudgetChanges() {
+        for (projection in listOf("projection", "different-budget-and-history")) {
+            val saved = pause.copy(conditionFingerprint = "scope:$projection")
+            assertFalse(saved.rateRouteChanged("model", "scope"))
+            assertFalse(saved.reason.canResumePause(119999, saved.rateRouteChanged("model", "scope")) { false })
+            assertTrue(saved.reason.canResumePause(120000, saved.rateRouteChanged("model", "scope")) { true })
+        }
+    }
+
+    @Test fun selectedRoutesOwnCooldownStillControlsTheResumeCard() {
+        assertEquals(0L, pause.reason.rateResumeDeadline(rateRouteChanged = true))
+        assertEquals(120000L, pause.reason.rateResumeDeadline(rateRouteChanged = false))
+        val selectedHold = MemberHealth.Cooling(180000L)
+        for (changed in listOf(false, true)) {
+            assertEquals(180000L, pause.reason.rateResumeDeadline(changed, selectedHold))
+        }
+        // A shorter new-route hold is not extended by the departed provider.
+        assertEquals(60000L, pause.reason.rateResumeDeadline(true, MemberHealth.Cooling(60000L)))
+        assertNull("rate_manual_".rateResumeDeadline(true, selectedHold))
+    }
+
+    @Test fun absentRouteMetadataCannotInventAProviderChange() {
+        for (fingerprint in listOf("", "unscoped-legacy-fingerprint", ":projection")) {
+            val saved = pause.copy(conditionFingerprint = fingerprint)
+            assertFalse(saved.rateRouteChanged("model", "scope"))
+            assertFalse(saved.reason.canResumePause(119999, saved.rateRouteChanged("model", "scope")) { false })
+            // A saved, different model remains conclusive without a scope.
+            assertTrue(saved.rateRouteChanged("new-model", "new-scope"))
+        }
+        assertFalse(pause.rateRouteChanged(null, "scope"))
+        assertFalse(pause.rateRouteChanged("new-model", ""))
+        assertFalse(pause.copy(modelId = "", conditionFingerprint = "").rateRouteChanged("model", "scope"))
     }
 
     @Test fun autoRequiresSameProviderModelAndIntactProjection() {

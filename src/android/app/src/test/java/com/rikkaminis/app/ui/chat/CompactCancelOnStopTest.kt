@@ -57,11 +57,14 @@ class CompactCancelOnStopTest {
     @Test
     fun `cancelStream kills stream compact and send shell in order`() {
         val vm = readRepoFile("app/src/main/java/com/rikkaminis/app/ui/chat/ChatViewModel.kt")
-        // The idle context-pause arm has no stream or send shell. Bound the
-        // active-run ordering pin to its own synchronized teardown branch.
-        val cancelBody = vm.substringAfter("fun cancelStream() {")
+        // Stop during edit publication defers teardown; the idle pause arm
+        // only cancels compact work. Compare jobs within the active teardown,
+        // after both early-return branches, even when all share one monitor.
+        val cancelMethod = vm.substringAfter("fun cancelStream() {")
             .substringBefore("fun resume() {")
-            .substringAfter("synchronized(_isStreaming) {")
+        val activeStart = cancelMethod.indexOf("val epochAtCancel = streamEpoch")
+        assertTrue("cancelStream missing active teardown", activeStart >= 0)
+        val cancelBody = cancelMethod.substring(activeStart)
         val atStream = cancelBody.indexOf("streamJob?.cancel()")
         val atCompact = cancelBody.indexOf("compactJob?.cancel()")
         val atShell = cancelBody.indexOf("sendShellJob?.cancel()")

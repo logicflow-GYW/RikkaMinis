@@ -56,6 +56,8 @@ import com.rikkaminis.app.util.Utf16Sanitizer
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -155,7 +157,7 @@ class ChatViewModel(
             com.rikkaminis.app.ui.chat.ChatAgentTraceObserver.MAX_TRACE_FILES_PER_SESSION
 
 
-        
+
 
         private val PREFLIGHT_EMPTY_STRING_ALLOWED_FIELDS: Map<String, Set<String>> = mapOf(
             "file_edit" to setOf("new_string"),
@@ -1621,6 +1623,7 @@ class ChatViewModel(
     // launch streamJob directly from other scopes.
     @Volatile
     internal var sendShellJob: Job? = null
+    internal val turnEditCommitGate = TurnEditCommitGate(_isStreaming)
     /**
      * [fix/thinking-level-ceiling-1118] Bumped on every replacement of
      * [currentProvider]. `currentProvider` is a plain var, so nothing downstream
@@ -3335,7 +3338,13 @@ class ChatViewModel(
      * Cancels any in-flight stream first so the UI doesn't race the wipe.
      */
     fun clearChat() {
-        if (_isStreaming.value) cancelStream()
+        synchronized(_isStreaming) {
+            if (turnEditCommitGate.deferUntilPublished { clearChat() }) {
+                sendShellJob?.cancel()
+                return
+            }
+            if (_isStreaming.value) cancelStream()
+        }
         // [fix/clearchat-compact-ce-1002] A compact with NO active stream
         // survives the guard above (cancelStream is only wired to the
         // streaming branch): its summary generation keeps burning tokens for
@@ -4552,72 +4561,91 @@ class ChatViewModel(
                 pasteStartIndex = pasteSplitInTrimmed,
             )
             val edit = if (editingId != null) truncateBeforeEdit(editingId) else null
-            val persistedUser = chatRepository.dao.withUserTurnTransaction {
-                edit?.rewind?.invoke()
-                chatRepository.appendMessage(activeSessionId, "user", userPartsJson)
+            suspend fun persistAndPublishUser(): MessageEntity {
+                val persistedUser = chatRepository.dao.withUserTurnTransaction {
+                    edit?.rewind?.invoke()
+                    chatRepository.appendMessage(activeSessionId, "user", userPartsJson)
+                }
+                sendUserPersisted = true
+                background?.persistedUser(persistedUser.id)
+                edit?.publish?.invoke()
+
+                // [feat/tool-loop-guard] A new user turn is a new chance: the session's loop ladders
+                // (repeat / no-effect / reread / failure) and its outward-pacing history start from
+                // zero, so a stop from the previous turn cannot leak into this one. Placed after the
+                // user row is durable — everything the agent loop does for this message happens
+                // after it.
+                ToolLoopScope.onUserTurn(activeSessionId)
+
+                val userMsg = ChatMessage(
+                    id = persistedUser.id,
+                    role = "user",
+                    content = trimmed,
+                    imageUris = prepared.imageUris,
+                    attachmentNames = prepared.attachmentNames,
+                    attachmentUris = prepared.nonImageUris,
+                    // [fix/fold-paste-split-1114] The live bubble must fold the same
+                    // way a reloaded one does — otherwise the just-sent message shows
+                    // the whole paste and only a session reload folds it.
+                    pasteStartIndex = pasteSplitInTrimmed,
+                )
+                _messages.update { current ->
+                    val appended = current + userMsg
+                    if (editingId != null) appended.withQueuedPrompts(_promptQueue.value) else appended
+                }
+                val imageParts = prepared.imageParts
+
+                // T132: build the user contentParts in iOS order — caption first
+                // (only if non-empty), then per image emit
+                //   text("[attached image: /var/minis/attachments/uploads/<f>]")
+                //   ImageData(<bytes>, <mime>)
+                // so the caption sits adjacent to the image in the wire payload,
+                // and the agent's read_image tool can resolve the same path back
+                // to bytes. Trailing <user-attached-files> XML block lets the
+                // model see filenames/sizes without needing tool calls.
+                val userContentParts = mutableListOf<AgentContentPart>()
+                if (trimmed.isNotEmpty()) userContentParts.add(AgentContentPart.Text(trimmed))
+                imageParts.forEachIndexed { idx, part ->
+                    val path = part.linuxPath
+                    if (path != null) userContentParts.add(AgentContentPart.Text("[attached image: $path]"))
+                    userContentParts.add(AgentContentPart.ImageData(part.data, part.mimeType, linuxPath = path))
+                }
+                prepared.attachedFilesXml?.let { userContentParts.add(AgentContentPart.Text(it)) }
+
+                // [T-consecutive-user-bridge] A fresh send usually follows a
+                // completed assistant turn (tail = assistant). But if the prior
+                // agent loop was interrupted/capped after a tool_result landed
+                // (tail = user(tool_result)), appending this user would create two
+                // consecutive user roles → deterministic 400 on Anthropic /
+                // folded-away on OpenAI. Inject an assistant bridge first
+                // (agentHistory-only, mirrors injectQueuedPromptsAsNewTurn).
+                ensureTrailingRoleAlternativeBeforeUserAppend()
+
+                agentHistory.add(LLMMessage(
+                    role = LLMMessage.Role.USER,
+                    content = trimmed,
+                    imageParts = imageParts,
+                    contentParts = userContentParts,
+                    dbMessageId = persistedUser.id,
+                ))
+                return persistedUser
             }
-            sendUserPersisted = true
-            background?.persistedUser(persistedUser.id)
-            edit?.publish?.invoke()
-
-            // [feat/tool-loop-guard] A new user turn is a new chance: the session's loop ladders
-            // (repeat / no-effect / reread / failure) and its outward-pacing history start from
-            // zero, so a stop from the previous turn cannot leak into this one. Placed after the
-            // user row is durable — everything the agent loop does for this message happens
-            // after it.
-            ToolLoopScope.onUserTurn(activeSessionId)
-
-            val userMsg = ChatMessage(
-                id = persistedUser.id,
-                role = "user",
-                content = trimmed,
-                imageUris = prepared.imageUris,
-                attachmentNames = prepared.attachmentNames,
-                attachmentUris = prepared.nonImageUris,
-                // [fix/fold-paste-split-1114] The live bubble must fold the same
-                // way a reloaded one does — otherwise the just-sent message shows
-                // the whole paste and only a session reload folds it.
-                pasteStartIndex = pasteSplitInTrimmed,
-            )
-            _messages.update { current ->
-                val appended = current + userMsg
-                if (editingId != null) appended.withQueuedPrompts(_promptQueue.value) else appended
+            val persistedUser = if (edit == null) {
+                persistAndPublishUser()
+            } else {
+                // Attachment/history preparation is cancellable. Only the local
+                // DB replacement and its complete UI/history projection must
+                // finish together; Stop must not clean up the old transcript.
+                turnEditCommitGate.commitAndPublish(
+                    ownsClaim = {
+                        _isStreaming.value && sendEpoch == streamingClaimEpoch &&
+                            claimToken === streamingClaimToken
+                    },
+                ) { persistAndPublishUser() }
             }
-            val imageParts = prepared.imageParts
-
-            // T132: build the user contentParts in iOS order — caption first
-            // (only if non-empty), then per image emit
-            //   text("[attached image: /var/minis/attachments/uploads/<f>]")
-            //   ImageData(<bytes>, <mime>)
-            // so the caption sits adjacent to the image in the wire payload,
-            // and the agent's read_image tool can resolve the same path back
-            // to bytes. Trailing <user-attached-files> XML block lets the
-            // model see filenames/sizes without needing tool calls.
-            val userContentParts = mutableListOf<AgentContentPart>()
-            if (trimmed.isNotEmpty()) userContentParts.add(AgentContentPart.Text(trimmed))
-            imageParts.forEachIndexed { idx, part ->
-                val path = part.linuxPath
-                if (path != null) userContentParts.add(AgentContentPart.Text("[attached image: $path]"))
-                userContentParts.add(AgentContentPart.ImageData(part.data, part.mimeType, linuxPath = path))
-            }
-            prepared.attachedFilesXml?.let { userContentParts.add(AgentContentPart.Text(it)) }
-
-            // [T-consecutive-user-bridge] A fresh send usually follows a
-            // completed assistant turn (tail = assistant). But if the prior
-            // agent loop was interrupted/capped after a tool_result landed
-            // (tail = user(tool_result)), appending this user would create two
-            // consecutive user roles → deterministic 400 on Anthropic /
-            // folded-away on OpenAI. Inject an assistant bridge first
-            // (agentHistory-only, mirrors injectQueuedPromptsAsNewTurn).
-            ensureTrailingRoleAlternativeBeforeUserAppend()
-
-            agentHistory.add(LLMMessage(
-                role = LLMMessage.Role.USER,
-                content = trimmed,
-                imageParts = imageParts,
-                contentParts = userContentParts,
-                dbMessageId = persistedUser.id,
-            ))
+            // A stopped edit is durable and projected, but must never call a
+            // model or create a new pending-request snapshot after the stop.
+            currentCoroutineContext().ensureActive()
 
             val pending = stageContextPendingSend()
             // Link only this shell's committed user and Room snapshot, never a replacement claim.
@@ -4885,36 +4913,40 @@ class ChatViewModel(
     }
 
     fun cancelStream() {
-        val compactAtStop = compactOperationToken
-        val pausedAtStop = _contextPause.value
-        val preparingAtStop = pendingContextSend
-        val contextOnlyStop = !_isStreaming.value && pausedAtStop != null
-        val stopPausedTurn = pausedAtStop != null || streamingClaimToken === pausedResumeClaimToken
-        _contextPause.value = null
-        pendingContextSend = null
-        if (pausedAtStop != null) {
-            _canResume.value = false
-            DispatchTasks.cancelPaused(context, pausedAtStop.sessionId, pausedAtStop.runId)
-        }
-        listOfNotNull(pausedAtStop, preparingAtStop).distinct().forEach { owned ->
-            // Stop must survive immediate navigation away and VM teardown.
-            viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
-                withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
-                    chatRepository.execution?.clearPauseIfOwned(owned.sessionId, owned.runId, owned.logicalRoundId)
-                    discardContextWorkingHistory(owned)
+        synchronized(_isStreaming) {
+            if (turnEditCommitGate.deferUntilPublished { cancelStream() }) {
+                sendShellJob?.cancel()
+                return
+            }
+            val compactAtStop = compactOperationToken
+            val pausedAtStop = _contextPause.value
+            val preparingAtStop = pendingContextSend
+            val contextOnlyStop = !_isStreaming.value && pausedAtStop != null
+            val stopPausedTurn = pausedAtStop != null || streamingClaimToken === pausedResumeClaimToken
+            _contextPause.value = null
+            pendingContextSend = null
+            if (pausedAtStop != null) {
+                _canResume.value = false
+                DispatchTasks.cancelPaused(context, pausedAtStop.sessionId, pausedAtStop.runId)
+            }
+            listOfNotNull(pausedAtStop, preparingAtStop).distinct().forEach { owned ->
+                // Stop must survive immediate navigation away and VM teardown.
+                viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                        chatRepository.execution?.clearPauseIfOwned(owned.sessionId, owned.runId, owned.logicalRoundId)
+                        discardContextWorkingHistory(owned)
+                    }
                 }
             }
-        }
-        if (contextOnlyStop) {
-            compactJob?.cancel()
-            if (compactOperationToken === compactAtStop) {
-                _isCompacting.value = false
-                compactOperationToken = null
+            if (contextOnlyStop) {
+                compactJob?.cancel()
+                if (compactOperationToken === compactAtStop) {
+                    _isCompacting.value = false
+                    compactOperationToken = null
+                }
+                SessionActivityTracker.setInactive(activeSessionId, canResumeAtEnd = false)
+                return
             }
-            SessionActivityTracker.setInactive(activeSessionId, canResumeAtEnd = false)
-            return
-        }
-        synchronized(_isStreaming) {
             AppLogger.info(TAG_STREAM, "cancelStream invoked _isStreaming=false (sid=$activeSessionId)")
             val epochAtCancel = streamEpoch
             // The job's finally can settle synchronously once cancelled.
@@ -5015,7 +5047,12 @@ class ChatViewModel(
         // or an elapsed server deadline can unblock an identical request.
         if (contextPauseAtResume != null) {
             val reason = contextPauseAtResume.reason
-            if (!reason.canResumePause(System.currentTimeMillis()) {
+            if (!reason.canResumePause(
+                    System.currentTimeMillis(),
+                    rateRouteChanged = contextPauseAtResume.rateRouteChanged(
+                        currentProvider?.model?.id, currentProvider?.contextWindowScope().orEmpty(),
+                    ),
+                ) {
                     contextPauseAtResume.conditionFingerprint == contextConditionFingerprint()
                 }) return
             if (reason.isRatePause()) {

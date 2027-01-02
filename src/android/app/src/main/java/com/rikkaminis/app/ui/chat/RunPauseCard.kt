@@ -31,16 +31,20 @@ internal fun RunPauseCard(viewModel: ChatViewModel, reason: String, switchModel:
     val canResume by viewModel.canResume.collectAsState()
     var now by remember(reason) { mutableStateOf(System.currentTimeMillis()) }
     var cooldown by remember(reason, viewModel) { mutableStateOf(viewModel.activeRateCooldown()) }
+    var routeChanged by remember(reason, viewModel) {
+        mutableStateOf(viewModel.contextPause.value?.let(viewModel::rateRouteChanged) == true)
+    }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     if (isRate) {
         LaunchedEffect(viewModel, lifecycle, reason) {
             lifecycle.pollWhileStarted {
                 now = System.currentTimeMillis()
                 cooldown = viewModel.activeRateCooldown()
+                routeChanged = viewModel.contextPause.value?.let(viewModel::rateRouteChanged) == true
             }
         }
     }
-    val until = reason.rateDeadline()?.let { maxOf(it, cooldown?.untilMs ?: 0) }
+    val until = reason.rateResumeDeadline(routeChanged, cooldown)
     val quota = cooldown?.quotaExhausted == true
     val ready = !isRate || (!quota && until != null && now >= until)
 

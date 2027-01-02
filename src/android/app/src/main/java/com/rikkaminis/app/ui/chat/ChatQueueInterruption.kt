@@ -933,6 +933,14 @@ internal fun ChatViewModel.resumeQueueAfterCancel() {
 internal fun ChatViewModel.handleUserCancelledCleanup() {
     val msgs = _messages.value.toMutableList()
     val lastIdx = msgs.indexOfLast { it.role == "assistant" }
+    val lastUserIdx = msgs.indexOfLast { it.role == "user" && !it.isQueued }
+    if (lastUserIdx > lastIdx) {
+        // Setup stopped after publishing the durable user but before creating
+        // this turn's assistant. A preceding answer belongs to the old turn;
+        // never persist it again or drop it as an empty current placeholder.
+        _canResume.value = true
+        return
+    }
     if (lastIdx < 0) return
     var last = msgs[lastIdx]
 

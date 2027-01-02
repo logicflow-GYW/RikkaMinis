@@ -22,6 +22,9 @@ internal fun ChatViewModel.rateEntry(): String? =
 internal fun ChatViewModel.activeRateCooldown(): MemberHealth.Cooling? =
     rateEntry()?.let(groupRouter::activeCooldown)
 
+internal fun ChatViewModel.rateRouteChanged(pause: ContextPauseEntity): Boolean =
+    pause.rateRouteChanged(currentProvider?.model?.id, currentProvider?.contextWindowScope().orEmpty())
+
 internal fun ChatViewModel.observeRateWaits(providerGeneration: StateFlow<Int>) {
     viewModelScope.launch {
         combine(contextPause, isStreaming, isCompacting, rateRestoreReady, providerGeneration) { pause, streaming, compacting, ready, _ ->
@@ -29,6 +32,12 @@ internal fun ChatViewModel.observeRateWaits(providerGeneration: StateFlow<Int>) 
         }.collectLatest { pause ->
             val deadline = pause?.reason?.rateDeadline() ?: return@collectLatest
             val entry = rateEntry() ?: return@collectLatest
+            if (rateRouteChanged(pause)) {
+                // A user-selected route can be resumed manually, but the old
+                // timer must never send the saved request to that new route.
+                consumeRateWake(pause, automatic = true, eligible = false)
+                return@collectLatest
+            }
             val eligible = awaitRateWake(deadline, { groupRouter.healthOf(entry) })
             // A refusal, invalid snapshot or changed provider leaves a manual
             // pause. Never silently move the saved request to a different model.

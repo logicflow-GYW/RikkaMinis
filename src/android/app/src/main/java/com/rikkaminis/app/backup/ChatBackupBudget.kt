@@ -251,6 +251,11 @@ internal fun packChatHistoryWithBudget(
  * both the local file and the WebDAV upload). With bodies pulled per session
  * and an early stop, peak heap is bounded by one session plus the kept
  * (budget-sized) output.
+ *
+ * [prepareSession] may attach metadata (the execution ledger) while loading
+ * that session's paired bounded tail. The cheap base-header gate still runs
+ * first; the exact charge runs afterwards, including the new metadata. At
+ * most one bounded tail is prepared but rejected at that final frontier.
  */
 internal suspend fun packChatHistoryWithBudgetLazily(
     skeletonBytes: Long,
@@ -260,6 +265,7 @@ internal suspend fun packChatHistoryWithBudgetLazily(
     sanitize: (String) -> String?,
     capReasoning: (String?) -> String?,
     onMessageKept: ((BudgetChatMessage) -> Unit)? = null,
+    prepareSession: (suspend (Int) -> Unit)? = null,
 ): BudgetPackResult {
     val state = newChatBudgetState(skeletonBytes, budgetTotalBytes)
     val keptSessions = mutableListOf<JSONObject>()
@@ -270,6 +276,14 @@ internal suspend fun packChatHistoryWithBudgetLazily(
         if (state.exhausted) {
             sessionsDropped++
             continue
+        }
+        if (prepareSession != null) {
+            if (ConfigBackup.utf8Length(sessionJsons[index].toString()) > state.budgetBytes) {
+                state.exhausted = true
+                sessionsDropped++
+                continue
+            }
+            prepareSession(index)
         }
         // [T-backup-lazy-chat-load] Metadata gate FIRST. packSessionIntoBudget
         // takes the body list as a plain parameter, so routing the lazy driver
