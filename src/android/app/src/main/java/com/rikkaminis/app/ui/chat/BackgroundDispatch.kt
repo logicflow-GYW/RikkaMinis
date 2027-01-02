@@ -36,6 +36,7 @@ internal fun backgroundBusyReason(
  */
 internal class BackgroundDispatch(
     val id: String,
+    private val restoredPauseRunId: String? = null,
     private val onEnterRun: (BackgroundDispatch.(String) -> Unit)? = null,
     private val onFinish: BackgroundDispatch.(String) -> Unit,
 ) : AbstractCoroutineContextElement(Key) {
@@ -71,7 +72,9 @@ internal class BackgroundDispatch(
         if (runId != null) return
         if (terminal.isCompleted) throw CancellationException("Dispatch already settled")
         try {
-            onEnterRun?.invoke(this, id)
+            // An invalidated automatic rate wake returns the original manual
+            // pause without starting a new engine. Its key is already durable.
+            if (id != restoredPauseRunId) onEnterRun?.invoke(this, id)
         } catch (failure: Exception) {
             finish("Unknown")
             throw failure

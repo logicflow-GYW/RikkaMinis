@@ -5036,7 +5036,7 @@ class ChatViewModel(
                 // The stream claim and the receipt transition belong to one winner.
                 contextPauseAtResume?.takeIf { it.sessionId == activeSessionId }?.let { pause ->
                     DispatchTasks.resume(context, pause.sessionId, pause.runId)?.let { receipt ->
-                        claimToken = BackgroundDispatch(receipt.id, onEnterRun = { actualRun ->
+                        claimToken = BackgroundDispatch(receipt.id, restoredPauseRunId = pause.runId, onEnterRun = { actualRun ->
                             DispatchTasks.bindEnteredRun(context, id, receipt.sessionId,
                                 requireNotNull(userMessageId), actualRun, receipt.generation)
                         }) { status ->

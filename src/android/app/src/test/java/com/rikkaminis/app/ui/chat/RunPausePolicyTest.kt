@@ -10,6 +10,9 @@ import com.rikkaminis.app.data.model.ProviderType
 import com.rikkaminis.app.data.repository.ChatExecutionRepository
 import com.rikkaminis.app.data.repository.FakeChatExecutionDao
 import com.rikkaminis.app.data.routing.MemberHealth
+import com.rikkaminis.app.service.DispatchTask
+import com.rikkaminis.app.service.DispatchIndex
+import org.json.JSONArray
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
@@ -70,6 +73,80 @@ class RunPausePolicyTest {
         assertEquals(listOf("Paused" to "run"), settled)
         assertEquals("rate_manual_120000", dispatch.pauseReason)
         assertNull(dispatch.assistantMessageId)
+    }
+
+    @Test fun importedChildRateTimerIsGuardedBeforeRoomMutationAndAfterSuspension() {
+        val consume = ChatSourceSlices.source("ChatRateWait.kt")
+            .substringAfter("internal fun ChatViewModel.consumeRateWake(")
+            .substringBefore("/** An automatic claim")
+        val silentGuard = "DispatchTasks.requiresRecoveryUpdate(context, pause.sessionId)"
+        assertTrue(consume.indexOf("if ($silentGuard) return") in 0 until consume.indexOf("viewModelScope.launch"))
+        val ownsPause = consume.substringAfter("fun ownsPause() =").substringBefore("viewModelScope.launch")
+        assertTrue(ownsPause.contains("!$silentGuard"))
+        val beforeWrite = consume.substringBefore("execution.replacePauseIfCurrent(pause, manual)")
+        assertTrue(beforeWrite.substringAfter("withContext(Dispatchers.IO)").contains("!ownsPause()"))
+        assertFalse("timer checks must not show a user-facing error", consume.contains("refuseImportedChildRecovery()"))
+    }
+
+    @Test fun invalidatedRateWakeReturnsTheDurablePauseWithoutBindingANewEngine() {
+        val manual = pause.copy(reason = pause.reason.afterRateResume())
+        var receipt = checkNotNull(DispatchTask("task", null, "chat", "Paused", 0,
+            userMessageId = "question", runId = manual.runId).resumed("chat", manual.runId, 1))
+        var binds = 0
+        val dispatch = BackgroundDispatch(receipt.id, restoredPauseRunId = manual.runId,
+            onEnterRun = { actualRun ->
+                binds++
+                receipt = checkNotNull(receipt.withEnteredRun(id, "chat", "question", actualRun, 1))
+            }) { status ->
+            receipt = receipt.settle(status, 2, userMessageId, runId, assistantMessageId, 1)
+        }
+        dispatch.persistedUser("question")
+        assertFalse(AutomaticRateWake(manual, null, null).admitAfterSlot(manual, dispatch, 120000) { false })
+        assertEquals("no new engine started", 0, binds)
+        assertEquals("Paused", receipt.status)
+        assertEquals(manual.runId, receipt.runId)
+        assertEquals(manual.reason, dispatch.pauseReason)
+        val restored = DispatchIndex.restored(JSONArray().put(receipt.storageJson()).toString()).single()
+        assertNotNull(restored.resumed("chat", manual.runId, 3))
+    }
+
+    @Test fun resumedNewEngineStillBindsBeforePublishingItsIdentity() {
+        val manual = pause.copy(reason = pause.reason.afterRateResume())
+        var receipt = checkNotNull(DispatchTask("task", null, "chat", "Paused", 0,
+            userMessageId = "question", runId = manual.runId).resumed("chat", manual.runId, 1))
+        var binds = 0
+        lateinit var dispatch: BackgroundDispatch
+        dispatch = BackgroundDispatch(receipt.id, restoredPauseRunId = manual.runId,
+            onEnterRun = { actualRun ->
+                assertNull(dispatch.runId)
+                binds++
+                receipt = checkNotNull(receipt.withEnteredRun(id, "chat", "question", actualRun, 1))
+            }) {}
+        dispatch.persistedUser("question")
+        assertTrue(AutomaticRateWake(manual, null, null).admitAfterSlot(manual, dispatch, 120000) { true })
+        dispatch.enterRun("new-engine")
+        assertEquals(1, binds)
+        assertEquals("new-engine", dispatch.runId)
+        val restored = DispatchIndex.restored(JSONArray().put(receipt.storageJson()).toString()).single()
+        assertNotNull(restored.resumed("chat", manual.runId, 3))
+        assertNotNull(restored.resumed("chat", "new-engine", 3))
+    }
+
+    @Test fun resumedNewEngineBindingFailureStillSettlesUnknownWithoutPublishingIdentity() = runBlocking {
+        val failure = IllegalStateException("durable bind failed")
+        val statuses = mutableListOf<String>()
+        val dispatch = BackgroundDispatch("task", restoredPauseRunId = pause.runId,
+            onEnterRun = { throw failure }) { statuses += it }
+        try {
+            dispatch.enterRun("new-engine")
+            fail("a failed durable binding must stop the engine")
+        } catch (caught: IllegalStateException) {
+            assertSame(failure, caught)
+        }
+        assertNull(dispatch.runId)
+        assertEquals("Unknown", dispatch.await())
+        dispatch.finish("Cancelled")
+        assertEquals(listOf("Unknown"), statuses)
     }
 
     @Test fun staleAutomaticClaimDoesNotReviveStoppedPauseAfterSlotWait() {
