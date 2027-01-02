@@ -4,6 +4,7 @@ import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -30,6 +31,8 @@ import kotlin.coroutines.resume
  * `suspendedSessions` 仍按 sessionId 聚合展示（同 session 多 run 时 Set/List
  * 去重是展示层行为，不影响内部按 runId 的精确并发控制）。
  */
+internal class ParentSlotDeadlineExceeded : Exception("Parent run deadline reached while waiting for a session slot")
+
 object SessionConcurrencyManager {
     // [native-rss-tool-guard / D-2] 与 ExecutionCoordinator / NativeOffloadServer
     // 三处对齐的跨会话并发上限。2026-08-19 现场：多个并发 agent 会话共享主进程
@@ -63,7 +66,9 @@ object SessionConcurrencyManager {
      * during the wait makes an outer finally after cancellation a no-op, even
      * if a foreground replacement is already running in the same session.
      */
-    internal suspend fun <T> awaitingChild(sessionId: String, block: suspend () -> T): T {
+    internal suspend fun <T> awaitingChild(
+        sessionId: String, remainingMs: (() -> Long)? = null, block: suspend () -> T,
+    ): T {
         val context = currentCoroutineContext()
         val (runId, promotion) = synchronized(this) {
             context.ensureActive()
@@ -80,7 +85,20 @@ object SessionConcurrencyManager {
             context.ensureActive()
             // Never continue a parent without its slot if admission itself fails.
             try {
-                acquireRun(sessionId, runId)
+                val left = remainingMs?.invoke()
+                val restored = if (left == null) {
+                    acquireRun(sessionId, runId)
+                    true
+                } else left > 0 && withTimeoutOrNull(left) {
+                    acquireRun(sessionId, runId)
+                    true
+                } == true
+                if (!restored || remainingMs?.invoke()?.let { it <= 0 } == true) {
+                    releaseSlot(sessionId, runId)
+                    throw ParentSlotDeadlineExceeded()
+                }
+            } catch (e: ParentSlotDeadlineExceeded) {
+                throw e
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

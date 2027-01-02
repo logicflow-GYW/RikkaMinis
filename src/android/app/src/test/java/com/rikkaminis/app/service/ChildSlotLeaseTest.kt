@@ -140,4 +140,45 @@ class ChildSlotLeaseTest {
         slots.releaseSlot("holder", holder)
         assertEquals(0, slots.occupancy().total)
     }
+
+    @Test fun `parent deadline includes FIFO reacquire and never releases the replacement`() = runTest {
+        val holder = slots.acquireSlot("holder")
+        val original = slots.acquireSlot("parent")
+        val completed = CompletableDeferred<Unit>()
+        val parent = async {
+            runCatching {
+                slots.awaitingChild("parent", remainingMs = { (100 - testScheduler.currentTime).coerceAtLeast(0) }) {
+                    completed.await()
+                }
+            }.exceptionOrNull()
+        }
+        runCurrent()
+        val replacement = slots.acquireSlot("parent")
+        completed.complete(Unit)
+        runCurrent()
+        assertTrue(slots.isSuspended("parent"))
+        val error = parent.await()
+        assertTrue(error is ParentSlotDeadlineExceeded)
+        assertEquals(100L, testScheduler.currentTime)
+        slots.releaseSlot("parent", original)
+        assertFalse(slots.isSuspended("parent"))
+        assertEquals(2, slots.occupancy().active)
+        slots.releaseSlot("parent", replacement)
+        slots.releaseSlot("holder", holder)
+        assertEquals(0, slots.occupancy().total)
+    }
+
+    @Test fun `parent deadline covers elevated memory delay before reacquire too`() = runTest {
+        val original = slots.acquireSlot("parent")
+        val error = runCatching {
+            slots.awaitingChild("parent", remainingMs = { (100 - testScheduler.currentTime).coerceAtLeast(0) }) {
+                MemoryPressureGate.metricsReader = { MemoryPressureGate.Metrics(700L, 847L) }
+                "child response"
+            }
+        }.exceptionOrNull()
+        assertTrue(error is ParentSlotDeadlineExceeded)
+        assertEquals(100L, testScheduler.currentTime)
+        slots.releaseSlot("parent", original)
+        assertEquals(0, slots.occupancy().total)
+    }
 }

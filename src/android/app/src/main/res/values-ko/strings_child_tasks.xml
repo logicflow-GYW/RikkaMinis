@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="child_task_summary">하위 작업 · %1$d · %2$s</string>
+    <string name="child_task_open">이 채팅의 하위 작업 보기</string>
+    <string name="child_task_timeout">대기 시간 초과 · 작업이 계속 실행 중일 수 있음</string>
+    <string name="child_task_unknown">상태 알 수 없음 · 원래 작업 확인</string>
+    <string name="child_task_paused">일시 중지 · 재개 대기 중</string>
+    <string name="task_list_unverified">알 수 없음</string>
+</resources>

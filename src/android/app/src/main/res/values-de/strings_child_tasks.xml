@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="child_task_summary">Unteraufgaben · %1$d · %2$s</string>
+    <string name="child_task_open">Unteraufgaben dieses Chats anzeigen</string>
+    <string name="child_task_timeout">Wartezeit abgelaufen · Aufgabe läuft möglicherweise noch</string>
+    <string name="child_task_unknown">Status unbekannt · ursprüngliche Aufgabe prüfen</string>
+    <string name="child_task_paused">Pausiert · wartet auf Fortsetzung</string>
+    <string name="task_list_unverified">Unbekannt</string>
+</resources>

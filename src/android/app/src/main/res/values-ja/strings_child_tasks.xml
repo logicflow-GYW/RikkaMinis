@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="child_task_summary">サブタスク · %1$d · %2$s</string>
+    <string name="child_task_open">このチャットのサブタスクを表示</string>
+    <string name="child_task_timeout">待機時間超過 · タスクは実行中の可能性あり</string>
+    <string name="child_task_unknown">状態不明 · 元のタスクを確認</string>
+    <string name="child_task_paused">一時停止 · 再開待ち</string>
+    <string name="task_list_unverified">状態不明</string>
+</resources>

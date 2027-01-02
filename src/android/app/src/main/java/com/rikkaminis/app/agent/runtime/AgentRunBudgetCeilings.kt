@@ -21,7 +21,12 @@ object AgentRunBudgetCeilings {
         /** Max wall-clock run time, measured from run start. */
         val deadlineMs: Long,
         val maxTurns: Int,
-        val maxEstimatedTokens: Long,
+        val maxEstimatedTokens: Long? = null,
+        val maxProviderAttempts: Int? = null,
+        val maxToolCalls: Int? = null,
+        val maxShellCommands: Int? = null,
+        val maxCompactionCalls: Int? = null,
+        val maxConcurrentTools: Int? = null,
     )
 
     private val ceilings = ConcurrentHashMap<String, Ceiling>()

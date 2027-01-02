@@ -1,6 +1,8 @@
 package com.rikkaminis.app.debug
 
 import android.content.Context
+import com.rikkaminis.app.agent.runtime.ChildDispatchPolicy
+import com.rikkaminis.app.agent.runtime.ParentRunDispatches
 import androidx.core.content.FileProvider
 import com.rikkaminis.app.MinisApp
 import com.rikkaminis.app.data.model.ThinkingLevel
@@ -15,6 +17,22 @@ import com.rikkaminis.app.ui.chat.ChatViewModelStore
 import com.rikkaminis.app.ui.chat.InputAttachment
 import org.json.JSONObject
 import java.io.File
+
+/** Session creation and parent-run admission are independent decisions. */
+internal class PromptDispatchMode(existingSessionId: String?, parentId: String?) {
+    val createSession: Boolean = existingSessionId == null
+    val childDispatch: Boolean = parentId != null
+
+    fun background(
+        id: String,
+        onEnterRun: BackgroundDispatch.(String) -> Unit,
+        onFinish: BackgroundDispatch.(String) -> Unit,
+    ): BackgroundDispatch = BackgroundDispatch(
+        id, isChild = childDispatch,
+        childCeiling = ChildDispatchPolicy.ceiling.takeIf { childDispatch },
+        onEnterRun = onEnterRun, onFinish = onFinish,
+    )
+}
 
 /**
  * Mutation handlers for `chat.*` RPC methods — Phase 2.
@@ -108,6 +126,7 @@ internal object ChatMutationMethods {
         // Internal callback only. Reserve the dispatch before the scheduler
         // creates its session and commits its own running marker.
         prepareScheduled: (suspend (java.util.UUID) -> Boolean)? = null,
+        verifyCaller: (() -> Boolean)? = null,
     ): JSONObject {
         val text = params.optString("prompt", "").ifEmpty {
             throw RPCException(-32602, "Missing 'prompt' param")
@@ -117,13 +136,15 @@ internal object ChatMutationMethods {
         // draft has a real Room ID, and an unsent draft stays with the UI.
         val existingId = params.optString("sessionId", "").ifEmpty { null }
             ?.let(ChatViewModelStore::resolveSessionId)
-        val isNew = existingId == null
+        val parentId = (params.opt("parentSessionId") as? String)?.takeIf { it.isNotBlank() }
+            ?.let(ChatViewModelStore::resolveSessionId)
+        val mode = PromptDispatchMode(existingId, parentId)
         // Title at creation time (optional). A title set on the row suppresses
         // the auto-title generator (`title == "New Chat"` is its only trigger);
         // setting it after the first turn instead races that generator.
         val createdTitle = params.optString("title", "").trim().ifEmpty { null }
         // A duplicate or full queue must not leave an empty chat behind.
-        val newSessionId = if (isNew) java.util.UUID.randomUUID() else null
+        val newSessionId = if (mode.createSession) java.util.UUID.randomUUID() else null
         val sessionId = existingId ?: requireNotNull(newSessionId).toString()
 
         val dispatchId = params.optString("dispatchId").takeIf { it.isNotBlank() && !params.isNull("dispatchId") }
@@ -136,10 +157,13 @@ internal object ChatMutationMethods {
             put("responseText", reason)
             put("userMessageId", JSONObject.NULL)
         }
-        val parentId = (params.opt("parentSessionId") as? String)?.takeIf { it.isNotBlank() }
-            ?.let(ChatViewModelStore::resolveSessionId)
-        DispatchTasks.begin(context, dispatchId, parentId, sessionId)?.let { return refusal(it) }
-        val dispatch = BackgroundDispatch(dispatchId) { status ->
+        val parentRunId = (params.opt("parentRunId") as? String)?.takeIf { it.isNotBlank() }
+        if (parentId != null && !com.rikkaminis.app.data.SubagentPrefs.isEnabled(context)) return refusal("subagent_disabled")
+        DispatchTasks.begin(context, dispatchId, parentId, sessionId, mode.childDispatch, parentRunId, verifyCaller)?.let { return refusal(it) }
+        val dispatch = mode.background(dispatchId,
+            onEnterRun = { actualRun ->
+                DispatchTasks.bindEnteredRun(context, id, sessionId, requireNotNull(userMessageId), actualRun, generation)
+            }) { status ->
             DispatchTasks.finish(app, dispatchId, status, userMessageId, runId, assistantMessageId)
         }
         try {
@@ -175,7 +199,9 @@ internal object ChatMutationMethods {
                 attachments = attachments,
                 thinkingLevel = parseThinkingLevel(params),
                 wait = wait,
-                timeoutMs = timeoutSec * 1000L,
+                timeoutMs = if (mode.childDispatch) minOf(timeoutSec * 1000L,
+                    ParentRunDispatches.remainingMs(requireNotNull(parentId), parentRunId) ?: 0L)
+                    else timeoutSec * 1000L,
                 dispatch = dispatch,
             )
             // An admitted job owns its terminal update, including async dispatch
@@ -187,7 +213,7 @@ internal object ChatMutationMethods {
             val displayedModelName = overrideName ?: app.chatRepository.dao.getSession(sessionId)?.let { resolveDisplay(context, it.modelId) }
             return JSONObject().apply {
                 put("sessionId", sessionId)
-                put("isNewSession", isNew)
+                put("isNewSession", mode.createSession)
                 put("modelName", displayedModelName ?: JSONObject.NULL)
                 put("status", result.status)
                 put("prompt", text)
