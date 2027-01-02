@@ -747,6 +747,7 @@ internal fun claimStreamingSlot(
  * as a fresh send.
  */
 internal fun ChatViewModel.resumeQueueAfterCancel() {
+    if (refuseImportedChildRecovery()) return
     // [fullscan-1119 F-07] The claim identity is minted OUTSIDE the coroutine
     // so the in-coroutine revocation guard compares a value captured BEFORE
     // the coroutine started against the live field. A token read inside the
@@ -755,6 +756,7 @@ internal fun ChatViewModel.resumeQueueAfterCancel() {
     val drainToken = Any()
     viewModelScope.launch(Dispatchers.IO) {
         kotlinx.coroutines.delay(200)
+        if (refuseImportedChildRecovery()) return@launch
         if (_contextPause.value != null || _promptQueue.value.isEmpty()) return@launch
         // [fullscan-1119 F-07] ADVISORY fast path only — it is not the
         // protection. The authoritative check-and-claim is

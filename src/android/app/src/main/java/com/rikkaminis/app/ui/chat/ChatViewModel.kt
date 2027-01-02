@@ -3568,6 +3568,7 @@ class ChatViewModel(
      * of truth.
      */
     fun rerunFromToolBlock(assistantMessageId: String, blockId: String): Boolean {
+        if (refuseImportedChildRecovery()) return false
         if (_isStreaming.value || _isCompacting.value) return false
         val messages = _messages.value
         val target = findToolRerunTarget(messages, blockId) ?: return false
@@ -3773,6 +3774,7 @@ class ChatViewModel(
      * Mirrors iOS's edit/retry behavior — no duplicate user messages.
      */
     fun retryFromMessage(messageId: String) {
+        if (refuseImportedChildRecovery()) return
         if (_isStreaming.value || _isCompacting.value) return
         val messages = _messages.value
         val index = messages.indexOfFirst { it.id == messageId }
@@ -4273,8 +4275,16 @@ class ChatViewModel(
         )
     }
 
+    /** Preserve newer child recovery state instead of starting it as an ordinary run. */
+    internal fun refuseImportedChildRecovery(): Boolean {
+        if (!DispatchTasks.requiresRecoveryUpdate(context, activeSessionId)) return false
+        _error.value = context.getString(R.string.recovery_child_update_required)
+        return true
+    }
+
     /** Called on Main before model overrides and again immediately before a background send. */
-    internal fun backgroundRefusal(): String? = backgroundBusyReason(
+    internal fun backgroundRefusal(): String? =
+        if (DispatchTasks.requiresRecoveryUpdate(context, activeSessionId)) "session_awaiting_update" else backgroundBusyReason(
         editing = _editingMessageId.value != null,
         attachments = _attachments.value.isNotEmpty(),
         pastes = _pastedTexts.value.isNotEmpty(),
@@ -4303,6 +4313,10 @@ class ChatViewModel(
     internal fun sendMessage(rawText: String, pasteStartIndex: Int? = null,
         background: BackgroundDispatch? = null, backgroundAttachments: List<InputAttachment> = emptyList(),
     ): SendAdmission {
+        if (refuseImportedChildRecovery()) {
+            if (background == null) restoreComposerAfterRefusal(rawText)
+            return SendAdmission.REJECTED
+        }
         if (background != null && backgroundRefusal() != null) return SendAdmission.REJECTED
         // [feat/paste-fold-marker] Folded pastes come back BEFORE anything else
         // reads the text: this function is the single funnel for the UI (send
@@ -4993,6 +5007,7 @@ class ChatViewModel(
     }
 
     fun resume() {
+        if (refuseImportedChildRecovery()) return
         if (_isStreaming.value || !_canResume.value) return
         val contextPauseAtResume = _contextPause.value
         val automaticWake = pendingAutomaticRateWake
@@ -5021,7 +5036,10 @@ class ChatViewModel(
                 // The stream claim and the receipt transition belong to one winner.
                 contextPauseAtResume?.takeIf { it.sessionId == activeSessionId }?.let { pause ->
                     DispatchTasks.resume(context, pause.sessionId, pause.runId)?.let { receipt ->
-                        claimToken = BackgroundDispatch(receipt.id) { status ->
+                        claimToken = BackgroundDispatch(receipt.id, onEnterRun = { actualRun ->
+                            DispatchTasks.bindEnteredRun(context, id, receipt.sessionId,
+                                requireNotNull(userMessageId), actualRun, receipt.generation)
+                        }) { status ->
                             DispatchTasks.finish(context, id, status, userMessageId, runId, assistantMessageId, receipt.generation)
                         }.apply { persistedUser(requireNotNull(receipt.userMessageId)) }
                     }

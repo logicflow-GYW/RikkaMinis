@@ -21,6 +21,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.CancellationException
 
 internal fun ChatViewModel.retryLast() {
+    if (refuseImportedChildRecovery()) return
         if (_isStreaming.value) return
         if (_contextPause.value != null) { resume(); return }
         // A deliberate retry owns this failure now; clear the explicit

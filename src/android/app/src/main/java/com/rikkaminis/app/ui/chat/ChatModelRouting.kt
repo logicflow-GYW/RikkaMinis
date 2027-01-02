@@ -258,6 +258,7 @@ internal fun ChatViewModel.applyDefaultModelFallback(): Boolean {
  * restart answers the current turn only.
  */
 internal fun ChatViewModel.switchModelAndRerun(label: String) {
+    if (refuseImportedChildRecovery()) return
     AppLogger.info(
         ChatViewModel.TAG,
         "switchModelAndRerun($label): cancelling in-flight loop, restarting on " +
