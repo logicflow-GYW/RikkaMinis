@@ -52,7 +52,8 @@ object ToolJsonRepair {
             val suffixes = listOf("", "\"", "\"}", "\"]}", "}", "}}", "]}", "]}}", "]", "]]")
             for (suffix in suffixes) {
                 val candidate = tail + suffix
-                val parsed = tryParseObject(candidate) ?: continue
+                val recovered = tryParseObject(candidate) ?: continue
+                val parsed = ToolNumberProjection.preserve(toolName, candidate, recovered, tools)
                 val keys = parsed.keys().asSequence().toList()
                 for (k in keys) args.put(k, parsed.opt(k))
                 repairs.add("truncation+" + if (suffix.isEmpty()) "noop" else suffix)

@@ -3669,12 +3669,12 @@ internal class AgentLoopEngine(
             }
 
             // Execute all tool calls
-            val resultParts = mutableListOf<AgentContentPart>()
+            val resultParts = java.util.concurrent.CopyOnWriteArrayList<AgentContentPart>()
             // [T-sensitive-transcript] tool-call id -> replacement text for the
             // PERSISTED copy only. Populated while the call is in flight (the
             // command line exists nowhere else), consumed by the
             // persistToolResultMessage call at the end of the turn.
-            val transcriptRedactions = mutableMapOf<String, String>()
+            val transcriptRedactions = java.util.concurrent.ConcurrentHashMap<String, String>()
             // Capture real returns before Pass 3: a later sibling can throw.
             val completedToolResults = java.util.concurrent.ConcurrentHashMap<String, ToolExecutionResult>()
             val failureBlockStart = loopState.unpersistedBlockStart
@@ -3802,6 +3802,22 @@ internal class AgentLoopEngine(
                 },
             )
             pendingToolTurn = toolTurnPersistence
+            val stopOwner = traceObserver.toolTurnStop
+            val turnId = loopState.assistantId
+            stopOwner.open {
+                val returned = completedToolResults.toMap()
+                val assembled = resultParts.filterIsInstance<AgentContentPart.ToolResult>().associateBy { it.id }
+                val stoppedParts = toolCalls.distinctBy { it.first }.map { (id, name, _) ->
+                    assembled[id] ?: returned[id]?.let { value ->
+                        AgentContentPart.ToolResult(
+                            id = id, name = name, content = value.output, isError = !value.success,
+                            imageData = value.imageData, imageMimeType = value.imageMimeType,
+                            imageLinuxPath = value.imageLinuxPath,
+                        )
+                    } ?: AgentContentPart.ToolResult(id = id, name = name, content = CANCELLED_MARKER, isError = true)
+                }
+                ToolTurnStop.Snapshot(turnId, stoppedParts, returned, transcriptRedactions.filterKeys { it in returned })
+            }
 
             // ------------------------------------------------------------------
             // Tool dispatch — split into passes so a batch of read-only tools
@@ -3980,21 +3996,6 @@ internal class AgentLoopEngine(
                         transcriptRedactions[id] = SensitiveCommandPolicy.redactionPlaceholder(command)
                     }
                 }
-                // [T-android-overlay-tool-title] Pull tool_title uniformly
-                // from args for ALL tools — without this browser_use's
-                // tool_title never reached the overlay (only shell_execute
-                // had a per-tool status override that surfaced it). Reading
-                // it here also means new tools added later automatically
-                // get title-in-overlay behavior without per-call plumbing.
-                val dispatchToolTitle = try {
-                    args.optString("tool_title", "").takeIf { it.isNotBlank() }
-                } catch (_: Exception) { null }
-                SessionActivityTracker.updateToolStatus(
-                    status = "Running: $name",
-                    toolName = name,
-                    isRunning = true,
-                    toolTitle = dispatchToolTitle,
-                )
                 val argsStr = args.toString()
                 val paramsMap = parseToolParams(argsStr)
                 // [deep-audit-1019 ISSUE-02] No status flip here any more. Pass 1
@@ -4159,7 +4160,9 @@ internal class AgentLoopEngine(
                                 val execStart = System.currentTimeMillis()
                                 val r = ToolLoopScope.afterCall(
                                     guardSessionId, p.name, p.argsStr,
-                                    host.executeTool(p.name, p.argsStr, p.id, callBlocks, loopState.assistantId, loopState.accumulatedText),
+                                    stopOwner.dispatch(guardSessionId, p.name, p.args) {
+                                        host.executeTool(p.name, p.argsStr, p.id, callBlocks, loopState.assistantId, loopState.accumulatedText)
+                                    },
                                     guardVerdict,
                                 )
                                 execMsById[p.id] = System.currentTimeMillis() - execStart
@@ -4262,7 +4265,10 @@ internal class AgentLoopEngine(
                             }
                             currentCoroutineContext().ensureActive()
                             val execStart = System.currentTimeMillis()
-                            resultsById[p.id] = host.executeTool(p.name, p.argsStr, p.id, loopState.allToolBlocks, loopState.assistantId, loopState.accumulatedText)
+                            stopOwner.dispatch(guardSessionId, p.name, p.args) {
+                                resultsById[p.id] = host.executeTool(p.name, p.argsStr, p.id, loopState.allToolBlocks, loopState.assistantId, loopState.accumulatedText)
+                                resultsById.getValue(p.id)
+                            }
                             resultsById[p.id] = ToolLoopScope.afterCall(
                                 guardSessionId, p.name, p.argsStr, resultsById[p.id]!!, guardVerdict,
                             )
@@ -4400,21 +4406,6 @@ internal class AgentLoopEngine(
                         result.timedOut -> ToolBlockStatus.TIMEOUT
                         else -> ToolBlockStatus.FAILED
                     }
-                    // T-bg-overlay phase 1: tool finished — drop the
-                    // notification's indeterminate progress bar so the
-                    // user can tell streaming has paused (LLM step) vs
-                    // a tool is in flight.
-                    // [T-overlay-glyph-typed-outcome] Pass the typed
-                    // outcome so the bg overlay glyph reflects the real
-                    // SUCCESS / TIMEOUT / FAILED result instead of
-                    // text-sniffing the stale "Running: foo" status.
-                    val toolOutcome = when (finalStatus) {
-                        ToolBlockStatus.SUCCESS -> com.rikkaminis.app.service.ToolOutcome.Success
-                        ToolBlockStatus.TIMEOUT -> com.rikkaminis.app.service.ToolOutcome.Timeout
-                        ToolBlockStatus.FAILED -> com.rikkaminis.app.service.ToolOutcome.Error
-                        else -> com.rikkaminis.app.service.ToolOutcome.Unknown
-                    }
-                    SessionActivityTracker.clearToolRunning(toolOutcome)
                     android.util.Log.d("ToolChain[VM]", "[turn=$turn] block[$blockIdx] status→$finalStatus title=${result.toolTitle} contentLen=${finalContent.length}")
                     loopState.allToolBlocks[blockIdx] = loopState.allToolBlocks[blockIdx].copy(
                         toolStatus = finalStatus,
@@ -4512,7 +4503,14 @@ internal class AgentLoopEngine(
                 checkNotNull(assistantDbId) { "Failed to persist tool-turn assistant" }
             }
             android.util.Log.i("ChatVMStream", "runAgentLoop turn=$turn persist assistant done (dbId=$assistantDbId), toolResult-begin")
-            val toolResultDbId = host.persistToolResultMessage(resultParts, transcriptRedactions)
+            currentCoroutineContext().ensureActive()
+            stopOwner.beginWrite()
+            // A cancellation between DB commit and receipt must not synthesize a second result row.
+            val toolResultDbId = withContext(kotlinx.coroutines.NonCancellable) {
+                // Return the failure as data across the coroutine boundary: stack recovery must
+                // not replace the exception to which the persistence barrier attaches failures.
+                runCatching { host.persistToolResultMessage(resultParts, transcriptRedactions) }
+            }.getOrThrow()
             checkNotNull(toolResultDbId) { "Failed to persist completed tool results" }
             if (assistantDbId != null) {
                 val lastIdx = host.agentHistory.indexOfLast { it.role == LLMMessage.Role.ASSISTANT && it.dbMessageId == null }
@@ -4524,6 +4522,7 @@ internal class AgentLoopEngine(
                     // this range; a later turn must not re-send its blocks.
                     loopState.unpersistedBlockStart = loopState.allToolBlocks.size
                     toolTurnPersistence.markPersisted()
+                    stopOwner.retire()
                     pendingToolTurn = null
                 }
             }
@@ -4820,7 +4819,27 @@ internal class AgentLoopEngine(
             // and the collector's own finally still wrote `cancel`.
             runCatching {
                 withContext(kotlinx.coroutines.NonCancellable) {
-                    discardTranscriptCommits(loopState)
+                    try {
+                        val stopped = traceObserver.toolTurnStop.take()
+                        // Direct cancellation without a completed sibling has no result to save.
+                        // Explicit VM Stop already claimed its snapshot before cancelling this job.
+                        if (stopped != null && stopped.completed.isNotEmpty()) {
+                            val blocks = stopped.reconcile(loopState.allToolBlocks)
+                            withContext(Dispatchers.Main) {
+                                host.updateAssistantMessage(stopped.assistantId, loopState.accumulatedText, false, blocks)
+                            }
+                            val resultPartsForPersist = mutableListOf<AgentContentPart>()
+                            resultPartsForPersist.addAll(stopped.results)
+                            val receipt = host.persistToolResultMessage(resultPartsForPersist, stopped.persistenceRedactions())
+                            host.agentHistory.add(LLMMessage(LLMMessage.Role.USER, "", contentParts = stopped.results, dbMessageId = receipt))
+                            checkNotNull(receipt) { "Missing result receipt on cancellation" }
+                        }
+                    } catch (failure: Exception) {
+                        e.addSuppressed(failure)
+                        AppLogger.error(TAG_STREAM, "Stopped tool settlement failed: ${failure.javaClass.simpleName}")
+                    } finally {
+                        discardTranscriptCommits(loopState)
+                    }
                 }
             }
             // T9: cancel is intentional — trace the interruption

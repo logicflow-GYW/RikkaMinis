@@ -1,5 +1,7 @@
 package com.rikkaminis.app.provider.gemini
 
+import com.rikkaminis.app.provider.ToolNumberProjection
+
 import android.util.Base64
 import com.rikkaminis.app.data.model.AgentContentPart
 import com.rikkaminis.app.data.model.AgentToolDefinition
@@ -384,7 +386,7 @@ class GeminiProvider(
                 }
 
                 // Extract function calls from streaming response
-                val functionCalls = extractFunctionCalls(json)
+                val functionCalls = extractFunctionCalls(json, payload, tools)
                 for ((fcName, fcArgs) in functionCalls) {
                     // [audit-s4l2] id is client-minted: Gemini's streamGenerateContent
                     // gives functionCall NO server-side id (unlike OpenAI's
@@ -848,7 +850,10 @@ class GeminiProvider(
         return out
     }
 
-    private fun extractFunctionCalls(json: JSONObject): List<Pair<String, JSONObject>> {
+    private fun extractFunctionCalls(
+        json: JSONObject, payload: String, tools: List<AgentToolDefinition>,
+    ): List<Pair<String, JSONObject>> {
+        val exactParts by lazy(LazyThreadSafetyMode.NONE) { ToolNumberProjection.geminiParts(payload) }
         val candidates = json.optJSONArray("candidates") ?: return emptyList()
         val first = candidates.optJSONObject(0) ?: return emptyList()
         val content = first.optJSONObject("content") ?: return emptyList()
@@ -860,7 +865,11 @@ class GeminiProvider(
             val fc = part.optJSONObject("functionCall") ?: continue
             val name = fc.safeOptString("name", "")
             val args = fc.optJSONObject("args") ?: JSONObject()
-            if (name.isNotEmpty()) calls.add(name to args)
+            if (name.isNotEmpty()) {
+                calls.add(name to ToolNumberProjection.preserveNested(name, args, tools) {
+                    ToolNumberProjection.geminiInput(exactParts, i)
+                })
+            }
         }
         return calls
     }

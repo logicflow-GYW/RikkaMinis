@@ -1,5 +1,7 @@
 package com.rikkaminis.app.provider.anthropic
 
+import com.rikkaminis.app.provider.ToolNumberProjection
+
 import android.util.Base64
 import com.rikkaminis.app.data.model.AgentContentPart
 import com.rikkaminis.app.data.model.AgentToolDefinition
@@ -446,6 +448,14 @@ class AnthropicProvider(
                         // block-scoped state: the previous block's initial
                         // input must never reach the next one. Called for
                         // non-tool blocks too (it then only resets).
+                        if (contentBlock?.optString("type") == "tool_use") {
+                            contentBlock.optJSONObject("input")?.let { initial ->
+                                val safe = ToolNumberProjection.preserveNested(
+                                    contentBlock.optString("name"), initial, tools,
+                                ) { ToolNumberProjection.anthropicInput(payload) }
+                                if (safe !== initial) contentBlock.put("input", safe)
+                            }
+                        }
                         toolBlock.onBlockStart(contentBlock)
                         // [Rhub-1105 F-03] The tool_use guard stays HERE (not
                         // inside AnthropicToolBlock) so the truncated-call gate
@@ -524,7 +534,9 @@ class AnthropicProvider(
                             // [Rhub-1105 F-03] Delta buffer wins; the block's own
                             // initial input is the fallback for relays that
                             // never stream `input_json_delta`.
-                            val args = toolBlock.resolveArgs()
+                            val args = ToolNumberProjection.preserveDelta(
+                                currentToolName, toolBlock.inputBuffer.toString(), toolBlock.resolveArgs(), tools,
+                            )
                             android.util.Log.d("ToolChain[Provider]", "→ ToolCallComplete id=$currentToolId name=$currentToolName fields=${args.length()}")
                             send(LLMStreamChunk.ToolCallComplete(currentToolId, currentToolName, args))
                             // [dv29 A-01] Defence in depth for a completed tool
@@ -611,7 +623,9 @@ class AnthropicProvider(
                 // [Rhub-1105 F-03] Same fallback as content_block_stop: an
                 // orphan block announced with a complete `input` and cut before
                 // its stop event still carries its arguments.
-                val args = toolBlock.resolveArgs()
+                val args = ToolNumberProjection.preserveDelta(
+                    currentToolName, toolBlock.inputBuffer.toString(), toolBlock.resolveArgs(), tools,
+                )
                 com.rikkaminis.app.logging.AppLogger.warning(
                     "AnthropicProvider",
                     "Stream ended mid-tool-call id=$currentToolId name=$currentToolName argsLen=${toolBlock.inputBuffer.length} — flushing as ToolCallComplete (B11)",

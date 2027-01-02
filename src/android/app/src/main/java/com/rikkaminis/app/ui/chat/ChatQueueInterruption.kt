@@ -930,7 +930,7 @@ internal fun ChatViewModel.resumeQueueAfterCancel() {
  * removes is the thinking-only placeholder that carries neither text nor tool
  * activity.
  */
-internal fun ChatViewModel.handleUserCancelledCleanup() {
+internal fun ChatViewModel.handleUserCancelledCleanup(stopped: ToolTurnStop.Snapshot? = null) {
     val msgs = _messages.value.toMutableList()
     val lastIdx = msgs.indexOfLast { it.role == "assistant" }
     val lastUserIdx = msgs.indexOfLast { it.role == "user" && !it.isQueued }
@@ -971,6 +971,25 @@ internal fun ChatViewModel.handleUserCancelledCleanup() {
         last = last.copy(isStreaming = false)
         msgs[lastIdx] = last
         _messages.value = msgs
+    }
+
+    if (stopped != null && stopped.assistantId == last.id) {
+        msgs[lastIdx] = last.copy(toolBlocks = stopped.reconcile(last.toolBlocks))
+        _messages.value = msgs.toList()
+        agentHistory.add(LLMMessage(LLMMessage.Role.USER, "", contentParts = stopped.results))
+        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                    checkNotNull(persistToolResultMessage(stopped.results, stopped.persistenceRedactions())) {
+                        "Missing result receipt on Stop"
+                    }
+                }
+            } catch (failure: Exception) {
+                AppLogger.error(ChatViewModel.TAG_STREAM, "Stop result persistence failed: ${failure.javaClass.simpleName}")
+            }
+        }
+        _canResume.value = true
+        return
     }
 
     // Case 1: cancel during tool execution. Flip in-flight tool blocks to

@@ -220,6 +220,116 @@ class AgentLoopToolAdmissionTest {
         } finally { job.cancelAndJoin() }
     }
 
+    @Test fun `stop after one completed read preserves exactly one paired result per call`() = runTest(dispatcher) {
+        AgentRuntimeLimitsPrefs.prime(PrefsContext(FakeSharedPreferences(mapOf(
+            AgentRuntimeLimitsPrefs.KEY_MAX_CONCURRENT_TOOLS to 1,
+        ))))
+        assertEquals(1, AgentRuntimeLimitsPrefs.maxConcurrentTools())
+        val fake = fake()
+        val secondEntered = CompletableDeferred<Unit>()
+        val rows = mutableListOf<List<AgentContentPart>>()
+        val entered = mutableListOf<String>()
+        val host = object : AgentLoopHost by fake {
+            override suspend fun executeTool(
+                name: String, argsJson: String, toolId: String,
+                toolBlocks: MutableList<AssistantBlock>, assistantId: String, currentText: String,
+            ): ToolExecutionResult {
+                entered.add(toolId)
+                if (toolId == "read-0") return ToolExecutionResult("first real result", true)
+                secondEntered.complete(Unit)
+                awaitCancellation()
+            }
+
+            override suspend fun persistToolResultMessage(
+                parts: List<AgentContentPart>, transcriptRedactions: Map<String, String>,
+            ): String {
+                rows.add(parts.toList())
+                return "stop-results"
+            }
+        }
+        val trace = observer()
+        val job = launch { AgentLoopEngine(host, trace).runAgentLoop(provider(), null) }
+        try {
+            secondEntered.await()
+            val budget = requireNotNull(trace.activeRunBudget)
+            job.cancelAndJoin()
+            assertTrue(job.isCancelled)
+            assertEquals(listOf("read-0", "read-1"), entered)
+            assertEquals(0, budget.snapshot().concurrentToolsActive)
+            assertEquals("Stop must persist one paired row", 1, rows.size)
+            val results = rows.single().filterIsInstance<AgentContentPart.ToolResult>()
+            assertEquals(ids, results.map { it.id })
+            assertEquals("first real result", results.first().content)
+            assertEquals(false, results.first().isError)
+            assertTrue(results.drop(1).all { it.isError && it.content == CANCELLED_MARKER })
+            assertEquals(results, fake.agentHistory.flatMap { it.contentParts }
+                .filterIsInstance<AgentContentPart.ToolResult>())
+        } finally { job.cancelAndJoin() }
+    }
+
+    @Test fun `VM Stop claims the paired row before cancellation without a second Engine write`() = runTest(dispatcher) {
+        AgentRuntimeLimitsPrefs.prime(PrefsContext(FakeSharedPreferences(mapOf(
+            AgentRuntimeLimitsPrefs.KEY_MAX_CONCURRENT_TOOLS to 1,
+        ))))
+        val fake = fake()
+        val trace = observer()
+        var beforeStop = emptyList<AssistantBlock>()
+        val blocked = CompletableDeferred<Unit>()
+        val writes = mutableListOf<List<AgentContentPart>>()
+        val host = object : AgentLoopHost by fake {
+            override fun updateAssistantMessage(
+                assistantId: String, text: String, isStreaming: Boolean,
+                blocks: List<AssistantBlock>, isAwaitingModelResponse: Boolean,
+            ) {
+                beforeStop = blocks.toList()
+                fake.updateAssistantMessage(assistantId, text, isStreaming, blocks, isAwaitingModelResponse)
+            }
+            override suspend fun executeTool(
+                name: String, argsJson: String, toolId: String,
+                toolBlocks: MutableList<AssistantBlock>, assistantId: String, currentText: String,
+            ): ToolExecutionResult {
+                if (toolId == "read-0") return ToolExecutionResult("finished read", true)
+                blocked.complete(Unit)
+                awaitCancellation()
+            }
+            override suspend fun persistToolResultMessage(
+                parts: List<AgentContentPart>, transcriptRedactions: Map<String, String>,
+            ): String {
+                writes.add(parts.toList())
+                return "unexpected-engine-write"
+            }
+        }
+        val tracker = com.rikkaminis.app.service.SessionActivityTracker
+        val session = host.activeSessionId
+        tracker.setActive(session)
+        val job = launch { AgentLoopEngine(host, trace).runAgentLoop(provider(), null) }
+        try {
+            blocked.await()
+            val owner = trace.toolTurnStop
+            val claim = requireNotNull(owner.take())
+            assertTrue("second read is still active", tracker.isToolRunning.value)
+            // The VM takes over the notification and drops the session before the cancelled child unwinds.
+            job.cancel()
+            tracker.setInactive(session, false)
+            job.join()
+            assertTrue("Stop must retire the session notification", !tracker.isToolRunning.value)
+            assertEquals(null, owner.take())
+            assertTrue("VM owns persistence; Engine may not duplicate the row", writes.isEmpty())
+            assertEquals(ids, claim.results.map { it.id })
+            assertEquals("finished read", claim.results.first().content)
+            assertEquals(false, claim.results.first().isError)
+            assertTrue(claim.results.drop(1).all { it.isError && it.content == CANCELLED_MARKER })
+            val cards = claim.reconcile(beforeStop).filter { it.id in ids }
+            assertEquals(ids, cards.map { it.id })
+            assertEquals(ToolBlockStatus.SUCCESS, cards.first().toolStatus)
+            assertEquals("finished read", cards.first().content)
+            assertTrue(cards.drop(1).all { it.toolStatus == ToolBlockStatus.CANCELLED })
+        } finally {
+            job.cancelAndJoin()
+            if (tracker.isActive(session)) tracker.setInactive(session, false)
+        }
+    }
+
     @Test fun `parallel sibling failure preserves the completed real result`() = runTest(dispatcher) {
         val fake = fake()
         val failSecond = CompletableDeferred<Unit>()

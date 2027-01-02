@@ -54,6 +54,11 @@ internal class ChatAgentTraceObserver(
     private val monotonicClockMs: () -> Long = System::nanoTime,
     private val warn: (String, String) -> Unit = { _, _ -> },
 ) {
+    // Late resource release and t7EndRun must stay with the captured run, not the VM's next claim.
+    internal fun forNewRun() = ChatAgentTraceObserver(traceDirResolver, wallClockMs, monotonicClockMs, warn)
+
+    internal val toolTurnStop = ToolTurnStop()
+
     /** T9: trace recorder, sunk into [appendTraceLine]. */
     internal val agentTraceRecorder =
         AgentTraceRecorder(appendLine = { line -> appendTraceLine(line) })
@@ -444,6 +449,7 @@ internal class ChatAgentTraceObserver(
                 error = recordedError,
             )
         }
+        toolTurnStop.retire()
         activeRunBudget = null
         activeRunId = null
         t7ObservedPhase = null

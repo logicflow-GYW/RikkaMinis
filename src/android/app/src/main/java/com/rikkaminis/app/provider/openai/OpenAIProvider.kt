@@ -1,5 +1,7 @@
 package com.rikkaminis.app.provider.openai
 
+import com.rikkaminis.app.provider.ToolNumberProjection
+
 import android.util.Base64
 import com.rikkaminis.app.data.model.AgentContentPart
 import com.rikkaminis.app.data.model.AgentToolDefinition
@@ -1191,7 +1193,7 @@ class OpenAIProvider constructor(
                                 }
                                 val key = responsesToolCalls.entries.firstOrNull { it.value === acc }?.key
                                 if (key != null) responsesToolCalls.remove(key)
-                                val args = try { JSONObject(acc.args.toString()) } catch (_: Exception) { JSONObject() }
+                                val args = ToolNumberProjection.parse(acc.name, acc.args.toString(), tools)
                                 val combined = combineResponsesAPIIds(acc.callId, acc.itemId)
                                 // snapshot-ok: per completed tool call, not per delta — a stream-scoped
                                 // snapshot would cross SSE awaits and miss a rotated credential.
@@ -1261,7 +1263,7 @@ class OpenAIProvider constructor(
                                 // may have corrected the payload).
                                 val authoritative = item.optString("arguments", "")
                                 val argsStr = if (authoritative.isNotEmpty()) authoritative else acc.args.toString()
-                                val args = try { JSONObject(argsStr) } catch (_: Exception) { JSONObject() }
+                                val args = ToolNumberProjection.parse(acc.name, argsStr, tools)
                                 val combined = combineResponsesAPIIds(acc.callId, acc.itemId)
                                 // snapshot-ok: per completed tool call, not per delta — a stream-scoped
                                 // snapshot would cross SSE awaits and miss a rotated credential.
@@ -1568,7 +1570,7 @@ class OpenAIProvider constructor(
             // Emit ToolCallComplete for all accumulated tool calls
             for ((_, acc) in toolCallAccumulators) {
                 if (acc.id.isNotEmpty() && acc.name.isNotEmpty()) {
-                    val args = try { JSONObject(acc.args.toString()) } catch (_: Exception) { JSONObject() }
+                    val args = ToolNumberProjection.parse(acc.name, acc.args.toString(), tools)
                     // snapshot-ok: per completed tool call, not per delta — a stream-scoped
                     // snapshot would cross SSE awaits and miss a rotated credential.
                     android.util.Log.d("ToolChain[Provider]", "→ ToolCallComplete id=${acc.id} name=${acc.name} args=${com.rikkaminis.app.data.EnvVarRedactor.redactForDiagnostics(args.toString()).text.take(300)}")
@@ -1584,7 +1586,7 @@ class OpenAIProvider constructor(
             // The map key is only for lookup: when item.id was absent it is call_id.
             for (acc in responsesToolCalls.values) {
                 if (acc.callId.isNotEmpty() && acc.name.isNotEmpty()) {
-                    val args = try { JSONObject(acc.args.toString()) } catch (_: Exception) { JSONObject() }
+                    val args = ToolNumberProjection.parse(acc.name, acc.args.toString(), tools)
                     val combined = combineResponsesAPIIds(acc.callId, acc.itemId)
                     com.rikkaminis.app.logging.AppLogger.warning(
                         "OpenAIProvider",

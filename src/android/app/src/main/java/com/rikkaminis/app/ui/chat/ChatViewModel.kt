@@ -56,6 +56,7 @@ import com.rikkaminis.app.util.Utf16Sanitizer
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.asContextElement
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
@@ -1574,7 +1575,8 @@ class ChatViewModel(
      * reducer-rejection warnings go through AppLogger with the original
      * TAG_STREAM tag so logcat filtering is unchanged.
      */
-    internal val traceObserver = ChatAgentTraceObserver(
+    @Volatile
+    internal var traceObserver = ChatAgentTraceObserver(
         traceDirResolver = { sid ->
             PRootKernel.resolveSessionHostPath(sid, "/var/minis/workspace/.traces", context)
         },
@@ -1582,6 +1584,8 @@ class ChatViewModel(
         monotonicClockMs = System::nanoTime,
         warn = { tag, msg -> AppLogger.warning(tag, msg) },
     )
+        get() = boundToolTrace.get()?.takeIf { it.first === this }?.second ?: field
+        private set
 
     /**
      * [FE-5 route C step 3] Adapter exposing exactly the surface
@@ -4727,8 +4731,16 @@ class ChatViewModel(
         // AgentLoopEngine (verbatim lift; VM member refs became host calls).
         // The VM stays the AgentLoopHost implementation so UI state,
         // persistence and routing semantics are unchanged.
-        return AgentLoopEngine(host = loopHost, traceObserver = traceObserver)
-            .runAgentLoop(provider, systemPrompt, fallbackProviders, fallbackStrategy)
+        val context = currentCoroutineContext()
+        val owner = synchronized(_isStreaming) {
+            context.ensureActive()
+            traceObserver.forNewRun().also { traceObserver = it }
+        }
+        // VM helpers read the caller's observer even after Stop admits a replacement stream.
+        return withContext(boundToolTrace.asContextElement(this@ChatViewModel to owner)) {
+            AgentLoopEngine(host = loopHost, traceObserver = owner)
+                .runAgentLoop(provider, systemPrompt, fallbackProviders, fallbackStrategy)
+        }
     }
 
     /**
@@ -4813,6 +4825,7 @@ class ChatViewModel(
             val epochAtCancel = streamEpoch
             // The job's finally can settle synchronously once cancelled.
             SessionActivityTracker.markStreamCancelled(activeSessionId)
+            val stoppedTools = traceObserver.toolTurnStop.take()
             streamJob?.cancel()
             // [fix/compact-cancel-on-stop-1002] Stop is a full-turn stop: the
             // in-flight auto-compact dies with the stream (it is turn-scoped
@@ -4886,7 +4899,7 @@ class ChatViewModel(
                 // Mid-turn rename: sweep any lingering draft shell too.
                 ExecutionCoordinator.stopCurrentCommand(sessionId)
             }
-            handleUserCancelledCleanup()
+            handleUserCancelledCleanup(stoppedTools)
 
             // T189: iOS parity (AIChatViewModel.swift L2592-2610). If the user
             // enqueued prompts during the cancelled stream, auto-resume the drain
@@ -5565,3 +5578,5 @@ internal suspend fun <T> attemptUnlessCancelled(
         null
     }
 }
+
+private val boundToolTrace = ThreadLocal<Pair<ChatViewModel, ChatAgentTraceObserver>?>()

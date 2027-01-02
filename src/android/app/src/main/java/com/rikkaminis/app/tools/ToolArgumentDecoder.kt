@@ -134,7 +134,13 @@ object ToolArgumentDecoder {
         else -> null
     }
 
-    private fun exactInt(raw: Any?): Int? {
+    internal fun strictReadFields(name: String, tools: List<AgentToolDefinition>): Set<String> {
+        if (name != "file_read") return emptySet()
+        val definition = tools.firstOrNull { it.name == name } ?: return emptySet()
+        return if (isCanonical(definition)) integerFields else emptySet()
+    }
+
+    internal fun exactInt(raw: Any?): Int? {
         if (raw is Int) return raw
         val spelling = when (raw) {
             is Number -> raw.toString()
