@@ -9,6 +9,7 @@ import com.rikkaminis.app.data.AnthropicReplayPublicProjection
 import com.rikkaminis.app.diagnostics.MemorySpikeRecorder
 import com.rikkaminis.app.logging.AppLogger
 import com.rikkaminis.app.data.db.ChatDao
+import com.rikkaminis.app.data.db.ChatHistoryExportSnapshot
 import com.rikkaminis.app.data.db.SESSION_IDS_WITH_MESSAGES_SQL
 import com.rikkaminis.app.data.db.ChatSessionEntity
 import com.rikkaminis.app.data.db.MessageEntity
@@ -626,6 +627,19 @@ class ChatRepository(
         /** Rows that exist in the DB but could not be read (never silently 0-by-0). */
         val unreadableRows: Int,
     )
+
+    /** A dispatch/clear/edit between separate ledger and tail reads must not
+     * produce an apparently complete backup of two different database states. */
+    suspend fun loadHistoryExportSnapshot(
+        sessionId: String,
+        messageLimit: Int,
+        executionLimit: Int,
+    ): ChatHistoryExportSnapshot = dao.withHistoryExportTransaction {
+        val ledger = execution?.exportSnapshot(sessionId, executionLimit)
+        val total = dao.messageCountForSession(sessionId)
+        val tail = loadMessagesTailTolerant(sessionId, messageLimit)
+        ChatHistoryExportSnapshot(ledger, total, tail.messages, tail.unreadableRows)
+    }
 
     /**
      * [fix/meta1028-d1 F-04] Tail read for the backup path, with the same

@@ -1,6 +1,7 @@
 package com.rikkaminis.app.backup
 
 import com.rikkaminis.app.data.db.ModelDispatchEntity
+import com.rikkaminis.app.data.db.ChatExecutionExportSnapshot
 import com.rikkaminis.app.data.repository.ChatExecutionRepository
 import org.json.JSONArray
 import org.json.JSONObject
@@ -14,6 +15,12 @@ internal object ChatExecutionBackup {
     suspend fun export(repository: ChatExecutionRepository, sessionId: String, budget: Int): JSONObject {
         val limit = budget.coerceIn(0, MAX_EVENTS_PER_SESSION)
         val snapshot = repository.exportSnapshot(sessionId, limit + 1)
+        return encode(snapshot, budget)
+    }
+
+    /** Encode an already-paired ledger after its message-tail transaction has ended. */
+    fun encode(snapshot: ChatExecutionExportSnapshot, budget: Int): JSONObject {
+        val limit = budget.coerceIn(0, MAX_EVENTS_PER_SESSION)
         val events = snapshot.dispatches
         val coverage = snapshot.coverage
         val truncated = events.size > limit

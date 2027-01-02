@@ -70,7 +70,8 @@ internal class ChatExportAccounting {
             val id = header.getString("id")
             val title = header.optString("title").take(96).takeIf { it.isNotBlank() }
             if (index >= packed.sessions.size) {
-                // Metadata did not fit. No bodies were read, so report a whole session, not guessed row counts.
+                // Metadata did not fit. Preparation may have read a bounded tail, but
+                // nothing was packed; report the whole omitted session, not guessed row counts.
                 return@mapIndexedNotNull BackupExportReport.SessionIssue(id, title, sessionOmitted = true)
             }
             val loss = byId[id]

@@ -243,6 +243,67 @@ class ChatBackupBudgetTest {
         assertEquals("no message body may be read", emptyList<Int>(), loaded.toList())
     }
 
+    @Test
+    fun `lazy preparation charges the full snapshot ledger before messages`() = runBlocking {
+        val header = sessionJson("a")
+        val ledger = JSONObject().put("complete", true).put("proof", "x".repeat(200))
+        val full = JSONObject(header.toString()).put(ChatExecutionBackup.KEY, ledger)
+        val budget = ConfigBackup.utf8Length(full.toString()) - 1
+        val prepared = mutableListOf<Int>()
+        val bodies = mutableListOf<Int>()
+        val result = packChatHistoryWithBudgetLazily(
+            skeletonBytes = 0L,
+            budgetTotalBytes = budget,
+            sessionJsons = listOf(header, sessionJson("b")),
+            prepareSession = { index ->
+                prepared += index
+                header.put(ChatExecutionBackup.KEY, ledger)
+            },
+            messagesAt = { bodies += it; emptyList() },
+            sanitize = ::sanitize,
+            capReasoning = ::capReasoning,
+        )
+        assertEquals(listOf(0), prepared)
+        assertTrue("ledger cannot evade the metadata byte charge", result.sessions.isEmpty())
+        assertTrue(bodies.isEmpty())
+        assertEquals(2, result.sessionsDropped)
+    }
+
+    @Test
+    fun `base metadata frontier does not start any snapshot read`() = runBlocking {
+        val prepared = mutableListOf<Int>()
+        val result = packChatHistoryWithBudgetLazily(
+            skeletonBytes = 0L,
+            budgetTotalBytes = 1L,
+            sessionJsons = listOf(sessionJson("a"), sessionJson("b")),
+            prepareSession = { prepared += it },
+            messagesAt = { error("tail must not be pulled") },
+            sanitize = ::sanitize,
+            capReasoning = ::capReasoning,
+        )
+        assertTrue(prepared.isEmpty())
+        assertEquals(2, result.sessionsDropped)
+    }
+
+    @Test
+    fun `exact prepared metadata frontier keeps header without uncharged growth`() = runBlocking {
+        val header = sessionJson("a")
+        val ledger = JSONObject().put("complete", true)
+        val full = JSONObject(header.toString()).put(ChatExecutionBackup.KEY, ledger)
+        val result = packChatHistoryWithBudgetLazily(
+            skeletonBytes = 0L,
+            budgetTotalBytes = ConfigBackup.utf8Length(full.toString()),
+            sessionJsons = listOf(header),
+            prepareSession = { header.put(ChatExecutionBackup.KEY, ledger) },
+            messagesAt = { emptyList() },
+            sanitize = ::sanitize,
+            capReasoning = ::capReasoning,
+        )
+        assertEquals(1, result.sessions.size)
+        assertEquals(full.toString(), result.sessions.single().toString())
+        assertEquals(0, result.sessionsDropped)
+    }
+
     // ── Per-part caps (sanitizeChatParts) ───────────────────────────────
 
     @Test

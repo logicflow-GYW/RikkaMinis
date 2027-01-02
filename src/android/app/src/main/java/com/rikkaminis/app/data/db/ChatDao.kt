@@ -67,8 +67,23 @@ internal const val SESSION_TOKEN_USAGES_SQL = """
     ORDER BY sort_order ASC
 """
 
+/** Bounded message tail and execution ledger observed in the same Room transaction. */
+data class ChatHistoryExportSnapshot(
+    val execution: ChatExecutionExportSnapshot?,
+    val totalMessages: Int,
+    val messages: List<MessageEntity>,
+    val unreadableRows: Int,
+)
+
 @Dao
 interface ChatDao {
+    /** Nested execution-DAO reads inherit this transaction on the same database.
+     * The block only reads one bounded session; packing and writer I/O run afterwards. */
+    @Transaction
+    suspend fun withHistoryExportTransaction(
+        block: suspend () -> ChatHistoryExportSnapshot,
+    ): ChatHistoryExportSnapshot = block()
+
     @RawQuery
     suspend fun historyMetadata(query: SupportSQLiteQuery): List<SessionHistoryRow>
 

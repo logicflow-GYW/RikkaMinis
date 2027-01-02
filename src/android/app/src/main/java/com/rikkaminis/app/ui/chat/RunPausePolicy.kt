@@ -20,9 +20,29 @@ internal fun String.rateDeadline(): Long? {
 internal fun String.afterRateResume(): String =
     if (startsWith(RATE_WAIT)) RATE_MANUAL + removePrefix(RATE_WAIT) else this
 
-internal fun String.canResumePause(now: Long, unchanged: () -> Boolean): Boolean = when {
+/** A changed projection or budget is not a changed rate-limit route. Missing
+ * old route metadata stays conservative until the saved deadline expires. */
+internal fun ContextPauseEntity.rateRouteChanged(model: String?, scope: String): Boolean {
+    if (model.isNullOrBlank() || scope.isBlank()) return false
+    val savedScope = conditionFingerprint.substringBefore(':', missingDelimiterValue = "")
+    return (modelId.isNotBlank() && modelId != model) ||
+        (savedScope.isNotBlank() && savedScope != scope)
+}
+
+/** The old server's deadline only applies to its route; the newly selected
+ * route's own hold still applies to a manual request. Null stays fail-closed. */
+internal fun String.rateResumeDeadline(
+    rateRouteChanged: Boolean,
+    cooldown: MemberHealth.Cooling? = null,
+): Long? = rateDeadline()?.let { maxOf(if (rateRouteChanged) 0L else it, cooldown?.untilMs ?: 0L) }
+
+internal fun String.canResumePause(
+    now: Long,
+    rateRouteChanged: Boolean = false,
+    unchanged: () -> Boolean,
+): Boolean = when {
     startsWith(RUN_BUDGET) -> true
-    isRatePause() -> rateDeadline()?.let { now >= it } == true
+    isRatePause() -> rateResumeDeadline(rateRouteChanged)?.let { now >= it } == true
     else -> !unchanged()
 }
 

@@ -1102,15 +1102,11 @@ object ConfigBackup {
                     put("pinnedAt", session.pinnedAt)
                     put("editCount", session.editCount)
                     put("thinkingOverride", session.thinkingOverride)
-                    chatRepo.execution?.let { execution ->
-                        val ledger = ChatExecutionBackup.export(execution, session.id, remainingExecutionEvents)
-                        remainingExecutionEvents -= ledger.getJSONArray("dispatches").length()
-                        put(ChatExecutionBackup.KEY, ledger)
-                    }
                 }
             }
 
             val accounting = ChatExportAccounting()
+            var preparedTail: BackupMessageTail<MessageEntity>? = null
             val packed = packChatHistoryWithBudgetLazily(
                 skeletonBytes = skeletonBytes,
                 // [D-C fix/backup-bootstrap-size] Bytes on both ends: the cap
@@ -1121,23 +1117,16 @@ object ConfigBackup {
                 // constant directly.
                 budgetTotalBytes = documentCapBytes - SAFETY_MARGIN_BYTES,
                 sessionJsons = sessionJsons,
-                messagesAt = { index ->
-                    // [fix/meta1028-d1 F-04] Was a bare
-                    // `chatRepo.dao.messagesLast(...)` inside
-                    // `runCatching { }.getOrDefault(emptyList())`: one
-                    // CursorWindow overflow (a single oversized parts_json /
-                    // reasoning_content row) turned into "this session has no
-                    // messages", the session header still shipped, and the
-                    // export reported success. Route through the tolerant tail
-                    // read and ACCOUNT for what it could not read.
-                    val tail = try {
-                        readBackupMessageTail(
-                            totalRows = chatRepo.dao.messageCountForSession(sessions[index].id),
-                            limit = MAX_CHAT_MESSAGES_PER_SESSION,
-                            read = {
-                                val loaded = chatRepo.loadMessagesTailTolerant(sessions[index].id, it)
-                                loaded.messages to loaded.unreadableRows
-                            },
+                prepareSession = { index ->
+                    // Ledger, count, and tolerant tail share ONE bounded Room
+                    // transaction. Encoding/byte packing (and later writer I/O)
+                    // happen only after it ends. Loading a later session cannot
+                    // pair an old upfront ledger with its newly committed reply.
+                    val snapshot = try {
+                        chatRepo.loadHistoryExportSnapshot(
+                            sessions[index].id,
+                            MAX_CHAT_MESSAGES_PER_SESSION,
+                            remainingExecutionEvents.coerceIn(0, ChatExecutionBackup.MAX_EVENTS_PER_SESSION) + 1,
                         )
                     } catch (e: CancellationException) {
                         throw e
@@ -1145,14 +1134,29 @@ object ConfigBackup {
                         runCatching {
                             Log.w(
                                 TAG,
-                                "export: could not read messages for session " +
+                                "export: could not read history snapshot for session " +
                                     "${sessions[index].id}: ${e.message}",
                             )
                         }
                         null
                     }
-                    accounting.recordRead(sessions[index].id, tail)
-                    val messages = tail?.messages ?: emptyList()
+                    snapshot?.execution?.let { execution ->
+                        val ledger = ChatExecutionBackup.encode(execution, remainingExecutionEvents)
+                        remainingExecutionEvents -= ledger.getJSONArray("dispatches").length()
+                        sessionJsons[index].put(ChatExecutionBackup.KEY, ledger)
+                    }
+                    preparedTail = snapshot?.let {
+                        BackupMessageTail(
+                            it.messages,
+                            it.unreadableRows,
+                            (it.totalMessages - MAX_CHAT_MESSAGES_PER_SESSION).coerceAtLeast(0),
+                        )
+                    }
+                    accounting.recordRead(sessions[index].id, preparedTail)
+                },
+                messagesAt = {
+                    val messages = preparedTail?.messages ?: emptyList()
+                    preparedTail = null
                     messages.map { m ->
                         BudgetChatMessage(
                             id = m.id,

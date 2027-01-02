@@ -259,6 +259,19 @@ internal fun ChatViewModel.applyDefaultModelFallback(): Boolean {
  */
 internal fun ChatViewModel.switchModelAndRerun(label: String) {
     if (refuseImportedChildRecovery()) return
+    synchronized(_isStreaming) {
+        if (turnEditCommitGate.deferUntilPublished {
+                // Stop or Clear may have preceded this selection while the
+                // edit committed. The selection then applies to the next send.
+                if (_isStreaming.value) switchModelAndRerun(label)
+            }) {
+            sendShellJob?.cancel()
+            return
+        }
+        // Cancel under the gate's monitor so an old edit cannot enter its
+        // non-cancellable commit after this switch has already taken over.
+        sendShellJob?.cancel()
+    }
     AppLogger.info(
         ChatViewModel.TAG,
         "switchModelAndRerun($label): cancelling in-flight loop, restarting on " +
