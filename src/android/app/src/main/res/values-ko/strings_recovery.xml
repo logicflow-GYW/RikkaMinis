@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="recovery_child_update_required">이 하위 작업은 보존되었습니다. 계속하려면 후속 수정 버전을 설치하거나 다른 대화를 사용하세요.</string>
+</resources>

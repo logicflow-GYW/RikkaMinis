@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="recovery_child_update_required">此子任務已保留。請安裝後續修復版本再繼續，或使用其他對話。</string>
+</resources>

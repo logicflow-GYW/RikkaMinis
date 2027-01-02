@@ -87,6 +87,7 @@ class ChatRefusedSendRestoreTest {
     private val handBack = listOf(
         "setInputText(text)",
         "restoreComposerAfterRefusal(text)",
+        "restoreComposerAfterRefusal(rawText)",
         "ComposerCommand.ReplaceText(text = text, caretOverride = text.length",
         "enqueuePrompt(",
         "pendingExhaustedText =",
@@ -120,6 +121,42 @@ class ChatRefusedSendRestoreTest {
             "these refusals returned without restoring the composer:\n" + offenders.joinToString("\n"),
             offenders.isEmpty(),
         )
+    }
+
+    private fun importedChildRefusalRestoresRawText(body: String): Boolean {
+        val guard = body.indexOf("if (refuseImportedChildRecovery()) {")
+        val expansion = body.indexOf("expandPastedText(rawText)")
+        if (guard < 0 || expansion <= guard) return false
+        val branch = braceBlockAt(body, guard)
+        if (body.indexOf('{', guard) + branch.length > expansion) return false
+        // No paste expansion or foreground composer mutation may run for a
+        // background refusal. The foreground must receive the untouched input.
+        return Regex(
+            """\{\s*if \(background == null\) restoreComposerAfterRefusal\(rawText\)\s*return SendAdmission\.REJECTED\s*}""",
+        ).matches(branch)
+    }
+
+    @Test
+    fun `an imported child refusal restores only foreground raw input before paste expansion`() {
+        val source = chatSrc("ChatViewModel.kt")
+        val body = braceBlockAt(source, source.indexOf("fun sendMessage("))
+        assertTrue("the imported-child refusal must restore raw foreground input and leave background drafts alone",
+            importedChildRefusalRestoresRawText(body))
+        val guard = body.indexOf("if (refuseImportedChildRecovery()) {")
+        val restore = body.indexOf("restoreComposerAfterRefusal(rawText)", guard)
+        val deletedRestore = body.removeRange(restore, restore + "restoreComposerAfterRefusal(rawText)".length)
+        assertTrue("deleting the imported-child restore must fail the same contract",
+            !importedChildRefusalRestoresRawText(deletedRestore))
+        assertTrue("restoring processed text before its declaration must fail the same contract",
+            !importedChildRefusalRestoresRawText(body.replace("restoreComposerAfterRefusal(rawText)",
+                "restoreComposerAfterRefusal(text)")))
+        assertTrue("a background refusal must not overwrite the foreground draft",
+            !importedChildRefusalRestoresRawText(body.replace(
+                "if (background == null) restoreComposerAfterRefusal(rawText)",
+                "restoreComposerAfterRefusal(rawText)")))
+        assertTrue("expanding pasted text before rejection must fail the same contract",
+            !importedChildRefusalRestoresRawText(body.substring(0, guard) +
+                "expandPastedText(rawText)\n" + body.substring(guard)))
     }
 
     private fun queueRejectionRestoresText(body: String): Boolean {
