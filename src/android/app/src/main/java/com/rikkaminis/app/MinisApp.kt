@@ -382,6 +382,16 @@ class MinisApp : Application(), ImageLoaderFactory {
             Log.w("MinisApp", "NativeCrashHandler install failed: ${t.message}")
         }
 
+        // Retain the system's previous native-crash tombstone after restart. Diagnostic
+        // collection runs off main, after worker branches returned, and cannot block startup.
+        applicationScope.launch(Dispatchers.IO) {
+            runCatching {
+                com.rikkaminis.app.crash.NativeExitTraceCollector.collect(this@MinisApp)
+            }.onFailure {
+                Log.w("MinisApp", "Native exit trace collection unavailable: ${it.javaClass.simpleName}")
+            }
+        }
+
         // [feat/storage-budget-loop] The DECIDE edge. Everything this app owns
         // lives in filesDir (rootfs + sessions + media + logs); until now the
         // only reader of that number was the Storage screen, i.e. the user had

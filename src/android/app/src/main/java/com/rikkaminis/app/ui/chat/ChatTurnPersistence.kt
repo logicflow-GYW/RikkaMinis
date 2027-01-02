@@ -386,6 +386,7 @@ internal fun streamClaimStillOwned(
  * owns the same monitor for cancellation and settlement, so it either sees
  * this active run or revokes the claim before activation is possible. */
 internal suspend fun ChatViewModel.activateClaimedStream(sendEpoch: Long, claimToken: Any) {
+    if (refuseImportedChildRecovery()) throw CancellationException("Child task requires a compatible update")
     val streamContext = coroutineContext
     val activated = activateStreamClaim(
         lock = _isStreaming,

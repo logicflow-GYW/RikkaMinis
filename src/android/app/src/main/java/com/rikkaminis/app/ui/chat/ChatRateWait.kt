@@ -7,6 +7,7 @@ import com.rikkaminis.app.data.model.ProviderConfig
 import com.rikkaminis.app.data.model.ProviderInstance
 import com.rikkaminis.app.data.routing.MemberHealth
 import com.rikkaminis.app.logging.AppLogger
+import com.rikkaminis.app.service.DispatchTasks
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
@@ -44,6 +45,9 @@ internal fun ChatViewModel.consumeRateWake(
     automatic: Boolean,
     eligible: Boolean = true,
 ) {
+    // The recovery runtime preserves imported child pauses byte-for-byte.
+    // A timer must not consume their automatic wake before resume refuses it.
+    if (DispatchTasks.requiresRecoveryUpdate(context, pause.sessionId)) return
     val execution = chatRepository.execution ?: return
     val provider = currentProvider ?: return
     val entry = rateEntry() ?: return
@@ -53,7 +57,8 @@ internal fun ChatViewModel.consumeRateWake(
         manual, providerRepository.config.value.modelEntries.find { it.id == entry }, provider.instanceContext,
     ) else null
     fun sameEnabledProvider() = wake?.matchesRoute(rateEntry(), providerRepository.config.value) == true
-    fun ownsPause() = _contextPause.value === pause && activeSessionId == pause.sessionId &&
+    fun ownsPause() = !DispatchTasks.requiresRecoveryUpdate(context, pause.sessionId) &&
+        _contextPause.value === pause && activeSessionId == pause.sessionId &&
         rateRestoreReady.value && !_isStreaming.value && !_isCompacting.value && _canResume.value
     viewModelScope.launch {
         try {

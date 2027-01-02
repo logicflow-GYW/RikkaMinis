@@ -80,10 +80,8 @@ object SubagentSkill {
             "Use it for delegated work that needs tools: hand it a complete, " +
             "self-contained task (goal, inputs/paths, constraints, expected output) — " +
             "it cannot see this conversation. Returns the sub-agent's final text. " +
-            "Do NOT dispatch from inside a sub-agent. Only one unresolved child per " +
-            "parent session and one child dispatch per parent run are allowed. " +
-            "For an asynchronous wait, use minis-sessions-cli send --async; " +
-            "the same admission limits apply. Parent and child have separate run budgets.",
+            "Do NOT dispatch from inside a sub-agent. For fire-and-forget or " +
+            "parallel work, use minis-sessions-cli send --async instead.",
         parameters = mapOf(
             "tool_title" to AgentToolParam(
                 "string",
@@ -91,8 +89,8 @@ object SubagentSkill {
             ),
             "task" to AgentToolParam(
                 "string",
-                "The complete task: goal, inputs/paths, constraints, allowed write paths, " +
-                    "expected output and verification. The sub-agent sees only this text.",
+                "The complete task: goal, inputs/paths, constraints, and the exact " +
+                    "output you expect. The sub-agent sees only this text.",
             ),
         ),
         required = listOf("tool_title", "task"),
@@ -122,8 +120,6 @@ object SubagentSkill {
         appendLine("## Working agreement")
         appendLine("- Prefer finishing over exploring; state what you verified and what you did not.")
         appendLine("- Do not dispatch another sub-agent and do not create new sessions.")
-        appendLine("- For file changes, obey the task scope and allowed write paths; ask the parent when they are missing.")
-        appendLine("- Parent and child use independent run budgets; no shared token quota is enforced.")
     }.trimEnd()
 
     // ── Result mapping ───────────────────────────────────────────────────

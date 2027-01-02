@@ -28,7 +28,6 @@ internal class TurnScript(
     val chunks: List<LLMStreamChunk> = emptyList(),
     val throwBefore: Throwable? = null,
     val throwAfter: Throwable? = null,
-    val afterChunks: (suspend () -> Unit)? = null,
 )
 
 /** A recorded stream request (the engine's view of what it asked for). */
@@ -81,8 +80,7 @@ internal class FakeAgentLoopHost(
     override var contextManagementPolicy = ContextManagementPolicy(true, true, true)
     override var isContextCompacting = false
     var budgetNowMs: Long = 0
-    var budgetClock: (() -> Long)? = null
-    override fun budgetClockMs() = budgetClock?.invoke() ?: budgetNowMs
+    override fun budgetClockMs() = budgetNowMs
     override var resumingPausedRun = false
     override var pendingProviderWindow: Pair<String, Int>? = null
     override var pendingContextLogicalRoundId: String? = null
@@ -170,8 +168,6 @@ internal class FakeAgentLoopHost(
      * scenario reproduces that state by setting the reason here.
      */
     var beforeExecuteTool: (() -> Unit)? = null
-    var executeToolAction: (suspend () -> Unit)? = null
-    var streamAction: (() -> Unit)? = null
     /**
      * [fix/r3-chat-1119 F-11] Fault injection at the CLEAN-COMPLETION
      * boundary: runs when the loop publishes its final (isStreaming=false)
@@ -334,7 +330,6 @@ internal class FakeAgentLoopHost(
         toolExecutions.add(ToolExecution(toolId, name, argsJson, currentText))
         record("executeTool($name)")
         beforeExecuteTool?.invoke()
-        executeToolAction?.invoke()
         toolThrowables.removeFirstOrNull()?.let { throw it }
         return toolResults.removeFirstOrNull()
             ?: ToolExecutionResult(output = "harness: no scripted result for $name", success = false, toolTitle = name)
@@ -390,10 +385,8 @@ internal class FakeAgentLoopHost(
         transcriptCommit?.let { onStreamCommitHandle?.invoke(it) }
         val script = scripts.removeFirstOrNull()
             ?: error("harness: no TurnScript queued for attempt #$attemptIndex")
-        streamAction?.invoke()
         script.throwBefore?.let { throw it }
         for (chunk in script.chunks) emit(chunk)
-        script.afterChunks?.invoke()
         script.throwAfter?.let { throw it }
     }
     override fun generateSessionTitleIfNeeded() { record("generateSessionTitleIfNeeded") }

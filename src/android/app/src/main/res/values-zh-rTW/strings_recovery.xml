@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="recovery_child_update_required">舊版子任務記錄已保留，本版本不再繼續執行。請在其他對話中繼續。</string>
+</resources>

@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="recovery_child_update_required">旧バージョンの子タスクは保持されていますが、このバージョンでは再開できません。別の会話で続けてください。</string>
+</resources>

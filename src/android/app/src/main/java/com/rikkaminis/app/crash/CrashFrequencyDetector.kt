@@ -34,6 +34,12 @@ import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
+/** A system tombstone companion adds evidence for an existing crash, not another crash. */
+internal fun countsTowardCrashFrequency(name: String): Boolean =
+    name.endsWith(".log") &&
+        (name.startsWith("crash-") || name.startsWith("native-crash-")) &&
+        !name.startsWith("native-crash-exit-")
+
 /**
  * T-android-crash-freq-share: local fallback for Crashlytics (#458).
  *
@@ -268,8 +274,7 @@ object CrashFrequencyDetector {
                 return
             }
             val all = logsDir.listFiles { f ->
-                val n = f.name
-                (n.startsWith("crash-") || n.startsWith("native-crash-")) && n.endsWith(".log")
+                countsTowardCrashFrequency(f.name)
             } ?: return
             val now = System.currentTimeMillis()
             // Dismiss is now window-scoped, not permanent. While the

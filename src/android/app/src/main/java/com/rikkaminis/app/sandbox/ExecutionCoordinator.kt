@@ -361,8 +361,7 @@ object ExecutionCoordinator {
         command: String,
         timeout: Long = 600_000L,
         /** `(line, isPartial)` — see PersistentShell.CommandCallback.lineCallback. */
-        lineCallback: ((String, Boolean) -> Unit)? = null,
-        agentRunId: String? = null,
+        lineCallback: ((String, Boolean) -> Unit)? = null
     ): CommandResult {
         val historyUse = checkNotNull(com.rikkaminis.app.ui.chat.ChatViewModelStore.historyGate.beginUse(sessionId, "shell_owner")) {
             "Session is being deleted or was deleted"
@@ -608,7 +607,6 @@ object ExecutionCoordinator {
                 command = command,
                 timeout = timeout,
                 lineCallback = lineCallback,
-                agentRunId = agentRunId,
             )
 
             val durationMs = System.currentTimeMillis() - startTime
@@ -781,7 +779,6 @@ object ExecutionCoordinator {
         timeout: Long,
         /** `(line, isPartial)` — see PersistentShell.CommandCallback.lineCallback. */
         lineCallback: ((String, Boolean) -> Unit)?,
-        agentRunId: String?,
     ): Pair<CommandResult, PersistentShell?> {
         var attempt = 0
         var lastShell: PersistentShell? = null
@@ -831,8 +828,7 @@ object ExecutionCoordinator {
             shell.ensureStarted()
             val commandDispatched = shell.isAlive
 
-            shell.commandAgentRunId = agentRunId
-            val result = try { shell.executeCommand(
+            val result = shell.executeCommand(
                 command = command,
                 timeout = timeout,
                 lineCallback = lineCallback,
@@ -861,9 +857,7 @@ object ExecutionCoordinator {
                         sessionDidTerminate(sessionId)
                     }
                 },
-            ) } finally {
-                shell.commandAgentRunId = null
-            }
+            )
 
             // [audit-0916] Two distinct needs used to be conflated here:
             //   - reclaim the SHELL when a command died or timed out (a
@@ -1033,20 +1027,6 @@ object ExecutionCoordinator {
      * which a command is still in flight on that shell.
      */
     fun hasLiveShell(sessionId: String): Boolean = shells[sessionId]?.let { it.isAlive || it.isBusy } == true
-
-    /** Only kernel peer identity may associate a native send with an agent shell. */
-    internal fun offloadOwner(peerPid: Int): HostShellOwner? {
-        if (peerPid <= 0) return null
-        val captured = shells.entries.firstNotNullOfOrNull { entry ->
-            entry.value.captureOffloadProcess(peerPid)?.let { Triple(entry.key, entry.value, it) }
-        } ?: return null
-        val (session, shell, process) = captured
-        val run = shell.commandAgentRunId
-        return HostShellOwner(session, run) {
-            shells[session] === shell && shell.offloadProcessIdentity === process &&
-                shell.commandAgentRunId == run
-        }
-    }
 
     private suspend fun getOrCreateShell(sessionId: String): PersistentShell {
         // Fast path: existing alive shell

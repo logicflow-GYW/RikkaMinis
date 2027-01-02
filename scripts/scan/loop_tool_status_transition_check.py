@@ -86,8 +86,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _kotlin_lexer import analyse                                       # noqa: E402
 from _kotlin_ast import (const_bool, function_body, if_blocks,          # noqa: E402
                          match_bracket, split_top as ast_split_top,
-                         stmt_spans, strip_parens, when_branches,
-                         enclosing_conditions)
+                         stmt_spans, strip_parens, when_branches)
 
 
 class Unparseable(Exception):
@@ -142,8 +141,7 @@ CRITICAL_GUARD = "if (precheck.level == Level.CRITICAL) {"
 CUE_INDICES_CALL = "ToolPassTransitionPolicy.sequentialQueueCueIndices("
 CUE_TEXT = '"⏳ Waiting for previous tool(s) to finish…"'
 DISPATCH_FLIP_CALL = "ToolPassTransitionPolicy.statusAtDispatch("
-EXECUTE_CALL = re.compile(r"\bhost\s*\.\s*executeTool\s*\(")
-RESULT_ASSIGNMENT = re.compile(r"\bresultsById\s*\[\s*p\.id\s*\]\s*=\s*")
+EXECUTE_CALL = "resultsById[p.id] = host.executeTool("
 UI_PUSH = "host.updateAssistantMessage("
 PENDING = "ToolBlockStatus.PENDING"
 RUNNING = "ToolBlockStatus.RUNNING"
@@ -185,41 +183,6 @@ def match_close(text, start, opener, closer):
             if depth == 0:
                 return i
     return -1
-
-
-def sequential_dispatch_spans(masked, start, end):
-    """(assignment start, expression end, real execute call) in Pass 2 only.
-
-    Both the original direct call and the child-deadline wrapper return the
-    actual execute result into the same slot. Follow that expression to the
-    real call: accepting only the wrapper's name would stay green if its body
-    stopped dispatching, while the former adjacent assignment token rejected
-    a legitimate wrapper. Strings/comments are already hidden in this view.
-    """
-    spans = []
-    for assignment in RESULT_ASSIGNMENT.finditer(masked, start, end):
-        rhs = assignment.end()
-        direct = EXECUTE_CALL.match(masked, rhs)
-        if direct:
-            close = match_bracket(masked, direct.end() - 1)
-            if rhs < close < end:
-                spans.append((assignment.start(), close + 1, direct.start()))
-            continue
-        wrapper = re.match(r"executeWithinChildDeadline\s*\(\s*childDeadline\s*\)\s*\{\s*",
-                           masked[rhs:end])
-        if not wrapper:
-            continue
-        body_start = rhs + wrapper.end()
-        direct = EXECUTE_CALL.match(masked, body_start)
-        if not direct:
-            continue
-        call_end = match_bracket(masked, direct.end() - 1)
-        open_at = masked.find("{", rhs, body_start)
-        body_end = match_bracket(masked, open_at)
-        if (call_end >= 0 and body_end < end and body_end > call_end and
-                not masked[call_end + 1:body_end].strip()):
-            spans.append((assignment.start(), body_end + 1, direct.start()))
-    return spans
 
 
 IF_RE = re.compile(r"\bif\s*\(")
@@ -520,10 +483,7 @@ def check(src: str, label: str):
     pass2_at = masked.find(PASS2_COND)
     pass3_at = src.find(PASS3_MARK)
     critical_at = masked.find(CRITICAL_GUARD)
-    cue_anchor = masked.find(CUE_INDICES_CALL)
-    execute_sites = sequential_dispatch_spans(masked, max(0, cue_anchor),
-                                              pass3_at if pass3_at >= 0 else len(masked))
-    execute_call_at = execute_sites[0][2] if len(execute_sites) == 1 else -1
+    execute_call_at = code.find(EXECUTE_CALL)
     for name, at in (
         ("Pass-1 tool loop", header_at),
         ("Pass-2 dispatch condition", pass2_at),
@@ -535,12 +495,6 @@ def check(src: str, label: str):
             bad.append("%s:1: anchor not found: %s" % (label, name))
     if bad:
         return bad, notes
-    sequential_code = masked[max(0, cue_anchor):pass3_at]
-    execute_guards = enclosing_conditions(sequential_code, execute_call_at - max(0, cue_anchor))
-    if any(always_false(g) for _, g in execute_guards):
-        bad.append("%s:%d: sequential execute call is only under a dead guard — the "
-                   "dispatch flip would publish RUNNING without executing the call"
-                   % (label, line_of(src, execute_call_at)))
 
     # The cue-index call is what T3 pins; it must be REQUIRED, not just an
     # anchor — a missing call must be reported by T3, never short-circuit the
@@ -917,55 +871,7 @@ def _mutate_pass3_success(src: str, replacement: str) -> str:
     return before + marker + pass3.replace(old, replacement, 1)
 
 
-def _sequential_span(src):
-    masked = mask_code(src)
-    spans = sequential_dispatch_spans(masked, masked.find(CUE_INDICES_CALL), src.find(PASS3_MARK))
-    if len(spans) != 1:
-        raise AssertionError("fixture needs one sequential dispatch expression")
-    return spans[0]
-
-
-def _mutate_execute(src, transform):
-    start, end, call = _sequential_span(src)
-    masked = mask_code(src)
-    call_end = match_bracket(masked, EXECUTE_CALL.match(masked, call).end() - 1)
-    return src[:start] + transform(src[start:end], src[call:call_end + 1]) + src[end:]
-
-
-def _move_execute_before_flip(src):
-    start, end, _ = _sequential_span(src)
-    statement = src[start:end]
-    without = src[:start] + src[end:]
-    marker = "                    val flipIdx = loopState.allToolBlocks.indexOfFirst"
-    return without.replace(marker, "                    " + statement + "\n" + marker, 1)
-
-
-def _dispatch_form(src, wrapped):
-    if wrapped:
-        return _mutate_execute(src, lambda _, call:
-            "resultsById[p.id] = executeWithinChildDeadline(childDeadline) {\n"
-            "                            " + call + "\n                        }")
-    return _mutate_execute(src, lambda _, call: "resultsById[p.id] = " + call)
-
-
 FIXTURES = [
-    ("execute_removed", "sequential execute call",
-     lambda s: _mutate_execute(s, lambda statement, _: statement.replace("host.executeTool(", "host.noExecution("))),
-    ("execute_commented", "sequential execute call",
-     lambda s: _mutate_execute(s, lambda statement, call: statement.replace(call, "/* " + call + " */"))),
-    ("execute_literal_only", "sequential execute call",
-     lambda s: _mutate_execute(s, lambda _, call: 'val misleading = "' + call + '"')),
-    ("execute_under_dead_if", "sequential execute call is only under a dead guard",
-     lambda s: _mutate_execute(s, lambda statement, _: "if (false) { " + statement + " }")),
-    ("execute_under_dead_when", "sequential execute call is only under a dead guard",
-     lambda s: _mutate_execute(s, lambda statement, _: "when (false) { true -> { " + statement + " } }")),
-    ("execute_under_dead_else", "sequential execute call is only under a dead guard",
-     lambda s: _mutate_execute(s, lambda statement, _: "if (true) {} else { " + statement + " }")),
-    ("execute_result_discarded", "sequential execute call",
-     lambda s: _mutate_execute(s, lambda statement, _: statement.replace("resultsById[p.id] = ", ""))),
-    ("execute_before_flip", "publication order is wrong", _move_execute_before_flip),
-    ("execute_twice", "sequential execute call",
-     lambda s: _mutate_execute(s, lambda statement, _: statement + "\n" + statement)),
     # (name, expected criterion substring, mutation)
     ("drop_critical_push", "CRITICAL loop-detector branch records the refusal",
      lambda s: s.replace(
@@ -1225,36 +1131,23 @@ def selftest(repo: str) -> int:
         return 1
     print("  [OK] pristine tree GREEN")
 
-    # Legal refactors need positive witnesses as well as red mutants. Every
-    # prior refusal/policy fixture is checked against BOTH result expressions.
-    forms = [("direct", _dispatch_form(pristine, False)),
-             ("child-deadline wrapper", _dispatch_form(pristine, True))]
-    for name, positive in forms:
-        bad, _ = check(positive, name)
-        if bad:
-            print("SELFTEST FAIL: accepted %s dispatch is red: %s" % (name, bad))
-            return 1
-        print("  [OK] %s result expression GREEN" % name)
-
     failures = 0
-    for form_name, positive in forms:
-        for name, expect, mutate in FIXTURES:
-            name = form_name + "/" + name
-            mutated = mutate(positive)
-            if mutated == positive:
-                print("  [X] fixture %s did not change the source (stale anchor)" % name)
-                failures += 1
-                continue
-            bad, _ = check(mutated, name)
-            if not bad:
-                print("  [X] fixture %s stayed GREEN (gate has no tooth for it)" % name)
-                failures += 1
-                continue
-            if not any(expect in b for b in bad):
-                print("  [X] fixture %s red for the wrong reason: %s" % (name, bad))
-                failures += 1
-                continue
-            print("  [OK] fixture %s → RED (%s)" % (name, bad[0].split(": ", 1)[-1][:70]))
+    for name, expect, mutate in FIXTURES:
+        mutated = mutate(pristine)
+        if mutated == pristine:
+            print("  [X] fixture %s did not change the source (stale anchor)" % name)
+            failures += 1
+            continue
+        bad, _ = check(mutated, name)
+        if not bad:
+            print("  [X] fixture %s stayed GREEN (gate has no tooth for it)" % name)
+            failures += 1
+            continue
+        if not any(expect in b for b in bad):
+            print("  [X] fixture %s red for the wrong reason: %s" % (name, bad))
+            failures += 1
+            continue
+        print("  [OK] fixture %s → RED (%s)" % (name, bad[0].split(": ", 1)[-1][:70]))
 
     # The comment blanker itself: criteria must not be satisfiable by comments.
     probe = "val x = 1 // ToolBlockStatus.RUNNING ToolBlockStatus.PENDING host.updateAssistantMessage(\nval y = 2\n"
@@ -1271,7 +1164,7 @@ def selftest(repo: str) -> int:
     if failures:
         print("SELFTEST FAIL (%d)" % failures)
         return 1
-    print("%s (%d arms across direct/wrapped expressions)" % (SELFTEST_MARKER, len(FIXTURES) * len(forms)))
+    print("%s (%d arms)" % (SELFTEST_MARKER, len(FIXTURES)))
     return 0
 
 

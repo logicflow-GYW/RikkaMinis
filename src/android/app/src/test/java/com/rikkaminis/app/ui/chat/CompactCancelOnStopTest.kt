@@ -61,7 +61,7 @@ class CompactCancelOnStopTest {
         // active-run ordering pin to its own synchronized teardown branch.
         val cancelBody = vm.substringAfter("fun cancelStream() {")
             .substringBefore("fun resume() {")
-            .substringAfter("val epochAtCancel = streamEpoch")
+            .substringAfter("synchronized(_isStreaming) {")
         val atStream = cancelBody.indexOf("streamJob?.cancel()")
         val atCompact = cancelBody.indexOf("compactJob?.cancel()")
         val atShell = cancelBody.indexOf("sendShellJob?.cancel()")
