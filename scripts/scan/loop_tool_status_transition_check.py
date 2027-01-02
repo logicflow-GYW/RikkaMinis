@@ -134,7 +134,7 @@ def mask_code(src):
 
 REL = "src/android/app/src/main/java/com/rikkaminis/app/ui/chat/AgentLoopEngine.kt"
 
-LOOP_HEADER = "for ((id, name, args) in toolCalls) {"
+LOOP_HEADER = "for ((id, name, rawArgs) in toolCalls) {"
 PASS2_COND = "if (pending.size > 1 && pending.all {"
 PASS3_MARK = "// ============================ Pass 3 ============================"
 CRITICAL_GUARD = "if (precheck.level == Level.CRITICAL) {"
@@ -977,11 +977,11 @@ FIXTURES = [
         current""", 1)),
     ("flip_keeps_cue_text", "no longer retires the queue cue",
      lambda s: s.replace(
-         """                                content = ToolPassTransitionPolicy.contentAtDispatchFlip(
-                                    flippingBlock.content,
-                                    ToolPassTransitionPolicy.QUEUE_CUE_TEXT,
-                                ),""",
-         "                                content = flippingBlock.content,", 1)),
+         """                                        content = ToolPassTransitionPolicy.contentAtDispatchFlip(
+                                            flippingBlock.content,
+                                            ToolPassTransitionPolicy.QUEUE_CUE_TEXT,
+                                        ),""",
+         "                                        content = flippingBlock.content,", 1)),
     # ── wide4 witnesses: identical defects, the DECISION removed instead of the
     #    spelling (literal folding / inverted polarity / branch values / a
     #    template-brace that used to shift the block extents) ─────────────────

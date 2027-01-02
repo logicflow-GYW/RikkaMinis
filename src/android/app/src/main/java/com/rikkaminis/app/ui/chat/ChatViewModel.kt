@@ -119,160 +119,22 @@ class ChatViewModel(
 
     companion object {
         internal const val TAG = "ChatViewModel"
-        // [T-preflight-tool-title-nonblocking] Fields kept in each tool's
-        // `required` list (so the schema keeps nudging the model to emit them —
-        // tool_title drives the live pill header) but which must NOT block the
-        // call when absent: they carry no execution semantics, so rejecting the
-        // whole call over a missing one is pure downside. Preflight skips these
-        // when checking for missing required fields. Mirrors iOS
-        // AIChatViewModel.preflightNonBlockingFields.
-        private val PREFLIGHT_NON_BLOCKING_FIELDS = setOf("tool_title")
-        // [T-preflight-enum-and-type] Types published to the model as JSON
-        // scalars. Every AgentToolParam in the codebase currently declares one of
-        // these (string/integer/boolean). A future container parameter
-        // (array/object) needs the structural check in
-        // preflightValidateToolCallImpl extended — widening this set would let a
-        // container slip through unexamined.
-        private val PREFLIGHT_SCALAR_TYPES = setOf("string", "integer", "number", "boolean")
-
-        /**
-         * (tool name → field names) where an EMPTY STRING is a semantically
-         * valid value and must not be treated as "missing".
-         *
-         * Distinct from [PREFLIGHT_NON_BLOCKING_FIELDS], which skips the
-         * missing-field check entirely: these fields must still be PRESENT in
-         * args — they are just allowed to hold "" as their content.
-         *
-         * The canonical case is `file_edit.new_string`, whose schema documents
-         * "Use empty string to delete old_string". Blocking it broke a promised
-         * deletion workflow and pushed the model into shell_execute + python
-         * file-rewrite workarounds. Mirrors iOS
-         * AIChatViewModel.preflightEmptyStringAllowedFields.
-         * [T-preflight-empty-string-allowed]
-         */
         /** T9: trace retention cap per session (oldest pruned first).
          *  Moved to ChatAgentTraceObserver.Companion — kept here as an alias
          *  because runAgentLoop's inline docs reference it. */
         const val MAX_TRACE_FILES_PER_SESSION =
             com.rikkaminis.app.ui.chat.ChatAgentTraceObserver.MAX_TRACE_FILES_PER_SESSION
 
-
-
-
-        private val PREFLIGHT_EMPTY_STRING_ALLOWED_FIELDS: Map<String, Set<String>> = mapOf(
-            "file_edit" to setOf("new_string"),
-        )
-
-        /** True when "" is a legal value for this exact (tool, field) pair. */
+        /** Kept for callers/tests; the decoder owns the shared validation rules. */
         internal fun preflightEmptyStringAllowed(tool: String, field: String): Boolean =
-            PREFLIGHT_EMPTY_STRING_ALLOWED_FIELDS[tool]?.contains(field) == true
+            com.rikkaminis.app.tools.ToolArgumentDecoder.emptyStringAllowed(tool, field)
 
-        /**
-         * Reject tool calls that have empty args or are missing required fields
-         * BEFORE [executeTool] runs. Returns null when the call is well-formed,
-         * or a human-readable reason string when it should be blocked.
-         *
-         * Driven off the canonical [AgentToolDefinition.required] list so the
-         * validator never drifts from the schema published to the model. For
-         * string fields we additionally require non-blank content — the model
-         * occasionally emits `{"path": ""}` which passes the "key exists" check
-         * but is just as broken as a missing key.
-         *
-         * Also consumes the two schema facts that need no tool-specific context
-         * and were previously published but never read: `enum` membership and
-         * scalar-vs-container shape — see the [T-preflight-enum-and-type] block
-         * below. Constraints that DO need tool context (integer range, regex,
-         * cross-field rules) stay in each tool's own helper, as before.
-         *
-         * Mirror of iOS preflightValidateToolCall in AIChatViewModel.swift.
-         *
-         * Lives in the companion (and is `internal`) because it is PURE — it reads
-         * only its parameters and companion constants — so unit tests can exercise
-         * it without constructing a ChatViewModel and its dependency graph. Mirrors
-         * the same `nonisolated static` move on iOS.
-         */
+        /** Validate against the same rules used before Engine tool admission. */
         internal fun preflightValidateToolCallImpl(
             name: String,
             args: JSONObject,
             tools: List<AgentToolDefinition>,
-        ): String? {
-            // Unknown tool names go through to the existing `else` branch in
-            // executeTool() which returns "Unknown tool: …". Preflight stays
-            // silent so we don't double-fail.
-            val toolDef = tools.firstOrNull { it.name == name } ?: return null
-            // Required fields that actually gate execution (everything except the
-            // non-blocking ones like tool_title — see PREFLIGHT_NON_BLOCKING_FIELDS).
-            val enforced = toolDef.required.filter { it !in PREFLIGHT_NON_BLOCKING_FIELDS }
-            // Empty args on a tool that requires anything → block. Gate on
-            // `enforced` so a tool whose only required field is non-blocking isn't
-            // rejected for empty args, and the message lists only real blockers.
-            if (args.length() == 0 && enforced.isNotEmpty()) {
-                return "Tool '$name' was called with empty arguments {} but requires: ${enforced.joinToString(", ")}."
-            }
-            val missing = mutableListOf<String>()
-            for (field in enforced) {
-                // Absent — or present as an explicit JSON null. org.json reports
-                // has() == true for `{"x": null}` and opt() hands back
-                // JSONObject.NULL, which is not a String, so a null previously
-                // slipped through BOTH checks and reached the tool as a non-String
-                // value. Both spellings are genuinely missing.
-                if (!args.has(field) || args.isNull(field)) {
-                    missing.add(field)
-                    continue
-                }
-                val raw = args.opt(field)
-                // Only the truly-empty literal "" is rejected — NOT whitespace.
-                // The earlier `.trim().isEmpty()` over-rejected legitimate payloads,
-                // most notably file_edit with `new_string: "\n"` (replace a block
-                // with a newline) or `old_string: "  "` (match consecutive spaces).
-                // Both are valid edits, neither is stream corruption.
-                //
-                // And even "" is legal for whitelisted (tool, field) pairs:
-                // file_edit.new_string == "" is the documented "delete old_string"
-                // form, not a missing value. [T-preflight-empty-string-allowed]
-                if (raw is String && raw.isEmpty() &&
-                    !preflightEmptyStringAllowed(name, field)
-                ) {
-                    missing.add(field)
-                }
-            }
-            if (missing.isNotEmpty()) {
-                return "Tool '$name' is missing required parameter(s): ${missing.joinToString(", ")}."
-            }
-            // [T-preflight-enum-and-type] The schema published to the model has
-            // always carried `type` and `enum` (AgentToolParam.toJson), but this
-            // validator only ever read `required` — so an off-schema payload
-            // reached the tool and was resolved by whatever fallback that tool
-            // happened to have. Two families are worth refusing here:
-            //
-            //  * Enum membership. memory_get's `scope` is the canonical case:
-            //    only `scope == "all"` takes the all-logs branch
-            //    (MemoryRepository), so "ALL" or "al" silently searched dailies
-            //    only while the answer still looked complete.
-            //  * A scalar parameter handed an object/array. ToolJsonRepair used
-            //    to `toString()` those into JSON text; it now leaves them alone
-            //    precisely so this check can refuse them (see Strategy 2 there).
-            //
-            // Deliberately NOT policed: integer/number/boolean spelling. org.json
-            // reports Integer/Long/Double/BigDecimal by parse path, and the
-            // coercion above exists to accept `30` for a string field.
-            for ((field, param) in toolDef.parameters) {
-                if (!args.has(field) || args.isNull(field)) continue
-                val raw = args.opt(field)
-                if (raw is JSONObject || raw is JSONArray) {
-                    if (param.type in PREFLIGHT_SCALAR_TYPES) {
-                        val shape = if (raw is JSONObject) "an object" else "an array"
-                        return "Tool '$name' parameter '$field' expects ${param.type} but received $shape."
-                    }
-                    continue
-                }
-                val allowed = param.enumValues ?: continue
-                if (raw is String && raw !in allowed) {
-                    return "Tool '$name' parameter '$field' must be one of ${allowed.joinToString(", ")} but was '$raw'."
-                }
-            }
-            return null
-        }
+        ): String? = com.rikkaminis.app.tools.ToolArgumentDecoder.validate(name, args, tools)
         // [T-android-stream-flush-dualpath] Newline fast-path thresholds (iOS parity).
         internal const val NEWLINE_FLUSH_MIN_CHARS = 50
         internal const val NEWLINE_FLUSH_MAX_LEN = 5_000

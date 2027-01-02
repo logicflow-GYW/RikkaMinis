@@ -2,10 +2,11 @@ package com.rikkaminis.app.ui.chat
 
 import com.rikkaminis.app.agent.Level
 import com.rikkaminis.app.data.model.AgentContentPart
+import com.rikkaminis.app.data.model.AgentToolDefinition
 import com.rikkaminis.app.data.model.AnthropicReplay
 import com.rikkaminis.app.guard.GuardVerdict
 import com.rikkaminis.app.guard.ToolLoopScope
-import com.rikkaminis.app.provider.ToolJsonRepair
+import com.rikkaminis.app.tools.ToolArgumentDecoder
 import com.rikkaminis.app.service.SessionActivityTracker
 import com.rikkaminis.app.tools.ToolConcurrencyPolicy
 import com.rikkaminis.app.tools.ToolExecutionResult
@@ -892,6 +893,9 @@ internal class AgentLoopEngine(
             }
 
             val toolCalls = mutableListOf<Triple<String, String, JSONObject>>() // id, name, args
+            // The decoder must use the definitions this attempt actually sent,
+            // even if settings rebuild the host's dynamic tool list mid-stream.
+            var requestTools = emptyList<AgentToolDefinition>()
 
             // Stream the response — with auto-retry on transient errors, then fallback.
             // callbackFlow wraps throws into CancellationException(cause=LLMError),
@@ -1058,6 +1062,15 @@ internal class AgentLoopEngine(
                         host.addAssistantPlaceholder(loopState.assistantId, requestThinkingLevel)
                         placeholderCreated = true
                     }
+                    requestTools = host.agentTools.map { definition ->
+                        definition.copy(
+                            parameters = definition.parameters.mapValues { (_, param) ->
+                                param.copy(enumValues = param.enumValues?.toList())
+                            },
+                            required = definition.required.toList(),
+                            propertyOrdering = definition.propertyOrdering?.toList(),
+                        )
+                    }
                     host.streamChatTurnOffloaded(
                         provider = loopState.currentProvider,
                         messages = preflightMessages,
@@ -1065,7 +1078,7 @@ internal class AgentLoopEngine(
                         maxTokens = maxTokens,
                         temperature = null,
                         imageParts = emptyList(),
-                        tools = host.agentTools,
+                        tools = requestTools,
                         // [T-thinking-effective-level] host.thinkingLevel is
                         // already the EFFECTIVE level (supportsReasoning + ceiling
                         // folded in by the host), so no guard belongs here. The
@@ -3836,53 +3849,7 @@ internal class AgentLoopEngine(
             // balanced and the model is told not to re-issue. Cross-turn
             // duplicates remain ToolLoopDetector's job (10-warn / 20-block).
             val sameTurnFingerprints = mutableMapOf<String, String>()
-            for ((id, name, args) in toolCalls) {
-                // [T-android-tool-dedupe] Same-turn dedupe check FIRST —
-                // identical calls are dropped before any preflight, tool
-                // status flip, or loop-detector bookkeeping runs.
-                val dedupeFingerprint = toolCallDedupeFingerprint(name, args)
-                val firstId = sameTurnFingerprints[dedupeFingerprint]
-                if (firstId != null && firstId != id) {
-                    AppLogger.warning(
-                        TAG_STREAM,
-                        "[ToolDedupe] same-call duplicate tool dropped: name=$name id=$id dup-of=$firstId",
-                    )
-                    // Skip ALL Pass 1 logic for the duplicate — no preflight,
-                    // no pending, no loop-detector record.
-                    val dupBlockIdx = loopState.allToolBlocks.indexOfFirst { it.id == id }
-                    if (dupBlockIdx >= 0) {
-                        loopState.allToolBlocks[dupBlockIdx] = loopState.allToolBlocks[dupBlockIdx].copy(
-                            // [T-dedup-neutral-status] DEDUPLICATED (not FAILED):
-                            // the call was dropped on purpose because an
-                            // identical call already ran — rendering it as a
-                            // red error misled users into thinking the tool
-                            // broke. Neutral grey "skipped" styling matches
-                            // the intent; the model-facing synthetic
-                            // tool_result below is unchanged.
-                            toolStatus = ToolBlockStatus.DEDUPLICATED,
-                            content = host.string(R.string.tool_dedup_skipped),
-                            durationMs = 0,
-                        )
-                        // [T-dedup-neutral-status] PUSH the flip immediately —
-                        // the loop-detector and preflight blocked branches both
-                        // publish their terminal flip, but this branch used to
-                        // fall through silently, leaving the dropped block
-                        // stuck on PENDING (spinner / "waiting") on screen
-                        // until the turn's next bulk publish — the exact
-                        // "occupying space, never runs" symptom.
-                        withContext(Dispatchers.Main) {
-                            host.updateAssistantMessage(loopState.assistantId, loopState.accumulatedText, true, loopState.allToolBlocks)
-                        }
-                    }
-                    resultParts.add(AgentContentPart.ToolResult(
-                        id = id,
-                        name = name,
-                        content = "Deduplicated: identical tool call already executed as $firstId (its result was returned above). Do not re-issue this tool call.",
-                        isError = false,
-                    ))
-                    continue
-                }
-                sameTurnFingerprints[dedupeFingerprint] = id
+            for ((id, name, rawArgs) in toolCalls) {
                 // [T-truncated-tool-call-guard] A turn that hit the output
                 // ceiling (finish_reason=length / max_tokens) may have been cut
                 // off WHILE this call's arguments were still streaming. Until
@@ -3941,6 +3908,65 @@ internal class AgentLoopEngine(
                     ))
                     continue
                 }
+                // Decode a private copy. Transcript ToolUse and provider-owned
+                // input retain the original payload; only execution is repaired.
+                // The raw truncation guard above must remain before this step.
+                val decoded = ToolArgumentDecoder.decode(
+                    name, rawArgs, loopState.toolInputChunkRings[id]?.lastOrNull(), requestTools,
+                )
+                val args = decoded.args
+                if (decoded.repairs.isNotEmpty()) {
+                    turnReplay = null
+                    AppLogger.warning(
+                        "ToolPreflight",
+                        "[ToolRepair] REPAIRED tool=$name id=$id strategies=[${decoded.repairs.joinToString(", ")}]",
+                    )
+                }
+                // Fingerprint the exact normalized dispatch payload. Invalid
+                // calls retain their own field error instead of a neutral skip.
+                val dedupeFingerprint = toolCallDedupeFingerprint(name, args)
+                val firstId = if (decoded.error == null) sameTurnFingerprints[dedupeFingerprint] else null
+                if (firstId != null && firstId != id) {
+                    AppLogger.warning(
+                        TAG_STREAM,
+                        "[ToolDedupe] same-call duplicate tool dropped: name=$name id=$id dup-of=$firstId",
+                    )
+                    // Skip ALL Pass 1 logic for the duplicate — no preflight,
+                    // no pending, no loop-detector record.
+                    val dupBlockIdx = loopState.allToolBlocks.indexOfFirst { it.id == id }
+                    if (dupBlockIdx >= 0) {
+                        loopState.allToolBlocks[dupBlockIdx] = loopState.allToolBlocks[dupBlockIdx].copy(
+                            // [T-dedup-neutral-status] DEDUPLICATED (not FAILED):
+                            // the call was dropped on purpose because an
+                            // identical call already ran — rendering it as a
+                            // red error misled users into thinking the tool
+                            // broke. Neutral grey "skipped" styling matches
+                            // the intent; the model-facing synthetic
+                            // tool_result below is unchanged.
+                            toolStatus = ToolBlockStatus.DEDUPLICATED,
+                            content = host.string(R.string.tool_dedup_skipped),
+                            durationMs = 0,
+                        )
+                        // [T-dedup-neutral-status] PUSH the flip immediately —
+                        // the loop-detector and preflight blocked branches both
+                        // publish their terminal flip, but this branch used to
+                        // fall through silently, leaving the dropped block
+                        // stuck on PENDING (spinner / "waiting") on screen
+                        // until the turn's next bulk publish — the exact
+                        // "occupying space, never runs" symptom.
+                        withContext(Dispatchers.Main) {
+                            host.updateAssistantMessage(loopState.assistantId, loopState.accumulatedText, true, loopState.allToolBlocks)
+                        }
+                    }
+                    resultParts.add(AgentContentPart.ToolResult(
+                        id = id,
+                        name = name,
+                        content = "Deduplicated: identical tool call already executed as $firstId (its result was returned above). Do not re-issue this tool call.",
+                        isError = false,
+                    ))
+                    continue
+                }
+                if (decoded.error == null) sameTurnFingerprints[dedupeFingerprint] = id
                 // [T-sensitive-transcript] Record this call's provenance while
                 // the command line is still in hand — ToolResult carries no
                 // command and the persisted parts JSON never sees one, so
@@ -3969,23 +3995,6 @@ internal class AgentLoopEngine(
                     isRunning = true,
                     toolTitle = dispatchToolTitle,
                 )
-                // JSON repair (T-tool-json-repair b2c4f8a6): salvage truncated /
-                // type-mismatched / typo'd args BEFORE preflight rejects them.
-                // Mutates `args` in place; downstream argsStr and preflight see
-                // the repaired payload. Mirrors iOS repairToolArgs in
-                // AIChatViewModel.swift.
-                val repairs = com.rikkaminis.app.provider.ToolJsonRepair.repair(
-                    name, args, loopState.toolInputChunkRings[id]?.lastOrNull(), host.agentTools,
-                )
-                if (repairs.isNotEmpty()) {
-                    turnReplay = null
-                    AppLogger.warning(
-                        "ToolPreflight",
-                        "[ToolRepair] REPAIRED tool=$name id=$id strategies=[${repairs.joinToString(", ")}] " +
-                            "argsKeys=[${args.keys().asSequence().toList().sorted().joinToString(",")}] " +
-                            "rawTail=<<<${loopState.toolInputChunkRings[id]?.lastOrNull()?.take(500) ?: ""}>>>"
-                    )
-                }
                 val argsStr = args.toString()
                 val paramsMap = parseToolParams(argsStr)
                 // [deep-audit-1019 ISSUE-02] No status flip here any more. Pass 1
@@ -4046,22 +4055,14 @@ internal class AgentLoopEngine(
                 // the flip runs in Pass 2, below both refusal gates. Until this
                 // audit the flip sat ABOVE this check, so "before the UI flips to
                 // RUNNING" described a state the code never reached.
-                val preflightError = host.preflightValidateToolCall(name, args, host.agentTools)
+                val preflightError = decoded.error
+                    ?: host.preflightValidateToolCall(name, args, requestTools)
                 if (preflightError != null) {
-                    val chunkRing: List<String> = loopState.toolInputChunkRings.remove(id) ?: emptyList()
+                    val chunkCount = loopState.toolInputChunkRings.remove(id)?.size ?: 0
                     AppLogger.warning(
                         "ToolPreflight",
-                        "BLOCKED tool=$name id=$id reason=\"$preflightError\" " +
-                            "argsKeys=[${args.keys().asSequence().toList().sorted().joinToString(",")}] " +
-                            "chunkCount=${chunkRing.size} " +
-                            "lastChunk=<<<${chunkRing.lastOrNull()?.take(500) ?: ""}>>>"
+                        "BLOCKED tool=$name id=$id reason=\"$preflightError\" chunkCount=$chunkCount",
                     )
-                    chunkRing.forEachIndexed { i, snap ->
-                        AppLogger.warning(
-                            "ToolPreflight",
-                            "  chunk[$i] bytes=${snap.toByteArray(Charsets.UTF_8).size} raw=<<<${snap.take(500)}>>>"
-                        )
-                    }
                     // English literal — string resource lookup intentionally
                     // avoided to keep this commit independent of any in-flight
                     // strings.xml refactor in other sessions. Promote to a

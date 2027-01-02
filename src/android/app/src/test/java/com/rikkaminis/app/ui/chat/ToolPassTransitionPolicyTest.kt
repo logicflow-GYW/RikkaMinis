@@ -178,7 +178,7 @@ class ToolPassTransitionPolicyTest {
     // ── helpers ─────────────────────────────────────────────────────────────
 
     private fun pass1Start(engine: String): Int =
-        engine.indexOf("for ((id, name, args) in toolCalls) {", engine.indexOf("// Pass 1 (sequential)"))
+        engine.indexOf("for ((id, name, rawArgs) in toolCalls) {", engine.indexOf("// Pass 1 (sequential)"))
 
     private fun pass2Start(engine: String): Int = engine.indexOf("if (pending.size > 1 && pending.all {")
 
