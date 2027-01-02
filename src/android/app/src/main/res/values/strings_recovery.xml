@@ -1,4 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="recovery_child_update_required">This child task is preserved. Install a fixed update to continue it, or use another conversation.</string>
+    <string name="recovery_child_update_required">This legacy child task is preserved and cannot resume in this version. Continue in another conversation.</string>
 </resources>

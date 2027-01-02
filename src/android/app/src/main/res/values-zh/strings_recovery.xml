@@ -1,4 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="recovery_child_update_required">此子任务已保留。请安装后续修复版本再继续，或使用其他会话。</string>
+    <string name="recovery_child_update_required">旧版子任务记录已保留，本版本不再继续执行。请在其他会话中继续。</string>
 </resources>
