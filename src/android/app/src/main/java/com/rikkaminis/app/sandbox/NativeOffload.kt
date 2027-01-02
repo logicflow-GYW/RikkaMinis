@@ -95,8 +95,6 @@ data class NativeOffloadRequest(
      * to `OFFLOAD_GLOBAL_SESSION_ID` in that case.
      */
     val sessionId: String? = null,
-    /** Host-owned shell identity from kernel peer credentials; never derived from guest env. */
-    val hostOwner: HostShellOwner? = null,
 )
 
 data class NativeOffloadResult(
@@ -122,7 +120,6 @@ data class NativeOffloadResult(
 class OffloadCallContext internal constructor(
     val requestId: Long,
     val ownerSessionId: String?,
-    val hostOwner: HostShellOwner? = null,
 ) {
     private val state = java.util.concurrent.atomic.AtomicInteger(ACCEPTED)
     private val listenerLock = Any()
@@ -546,8 +543,7 @@ object NativeOffloadServer {
             // (the worker reads it) so a hang-up cannot arrive without an
             // owner. Its id is the accept counter; the owner session comes from
             // the decoded frame.
-            val owner = ExecutionCoordinator.offloadOwner(runCatching { client.peerCredentials.pid }.getOrDefault(0))
-            val context = OffloadCallContext(counter.incrementAndGet(), ownerSessionId = null, hostOwner = owner)
+            val context = OffloadCallContext(counter.incrementAndGet(), ownerSessionId = null)
             val descriptor = localSocketDescriptor(client)
             // Each generation owns only its accepted sockets. Stop/HUP closes
             // this socket, interrupting a queued/frame-reading request as well.
@@ -654,7 +650,6 @@ object NativeOffloadServer {
                     env = env,
                     cwd = cwd,
                     sessionId = env["MINIS_CHAT_SESSION_ID"]?.takeIf { it.isNotEmpty() },
-                    hostOwner = context.hostOwner,
                 ))
             } catch (e: Exception) {
                 Log.w(TAG, "handler '$name' threw: ${e.message}", e)

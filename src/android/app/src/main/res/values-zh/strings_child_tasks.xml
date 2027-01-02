@@ -1,9 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string name="child_task_summary">子任务 · %1$d · %2$s</string>
-    <string name="child_task_open">查看此会话的子任务</string>
-    <string name="child_task_timeout">等待超时 · 任务可能仍在运行</string>
-    <string name="child_task_unknown">状态未知 · 请核对原任务</string>
-    <string name="child_task_paused">已暂停 · 待恢复</string>
-    <string name="task_list_unverified">状态未知</string>
-</resources>

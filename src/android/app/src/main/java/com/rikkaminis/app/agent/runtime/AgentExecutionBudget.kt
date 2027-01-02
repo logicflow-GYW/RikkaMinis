@@ -3,11 +3,8 @@ package com.rikkaminis.app.agent.runtime
 /**
  * T2 — 贯穿整轮 Agent Run 的共享资源预算（纯 JVM，无 Android 依赖）。
  *
- * 同一 run 的 turn、provider attempt（retry/fallback 共用）、tool call、shell
- * command 和 compact 计数。派发 child 原子消费父级一次 provider attempt 与
- * 一次 child dispatch 许可；child 用独立预算及 immutable ceiling。下列 token
- * reservation API 是纯策略能力，当前 engine 未接入 token consume/reconcile，
- * 不代表生产路径具有共享父子 token 总账。
+ * 把 turn、provider attempt（retry/fallback 共用）、tool call、shell command、
+ * compact 和 child/subagent 的资源消耗统一到一个父预算。
  *
  * 设计规则（见 docs/stability/runtime-contract.md §5 与蓝图 §T2）：
  *  1. 预算不会出现负数（计数消耗到上限即拒绝，snapshot 恒 >= 0）。
@@ -64,25 +61,6 @@ class AgentExecutionBudget(
     private var estimatedTokensUsed: Long? = if (maxEstimatedTokens != null) 0L else null
     // null = token 预算未启用 / 未知；非 null 时初始为 0L
     private var reservedChildTokens = 0L // 已预留给 child 但尚未消耗
-
-    private var childDispatchStarted = false
-
-    /** One child per parent run, with the existing single provider-attempt charge.
-     * Admission and its durable receipt commit are atomic. A refused/failed
-     * reservation spends neither quota nor provider attempts. */
-    internal fun admitChildDispatch(reserve: () -> Unit): String? = synchronized(lock) {
-        when {
-            isExpiredLocked() -> "parent_deadline_reached"
-            childDispatchStarted -> "parent_run_child_capacity"
-            providerAttemptsUsed >= maxProviderAttempts -> "parent_provider_attempt_limit"
-            else -> {
-                reserve()
-                providerAttemptsUsed++
-                childDispatchStarted = true
-                null
-            }
-        }
-    }
 
     // ─── 计数消耗（不可回退） ───────────────────────────────────────────────
 

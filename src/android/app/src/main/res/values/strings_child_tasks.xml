@@ -1,9 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string name="child_task_summary">Subtasks · %1$d · %2$s</string>
-    <string name="child_task_open">View subtasks for this chat</string>
-    <string name="child_task_timeout">Wait timed out · task may still be running</string>
-    <string name="child_task_unknown">Unknown · check the original task</string>
-    <string name="child_task_paused">Paused · awaiting resume</string>
-    <string name="task_list_unverified">Unknown</string>
-</resources>
